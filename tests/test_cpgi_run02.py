@@ -13,7 +13,7 @@ def context():
     return CognitiveContext(turn_id=uuid4(), created_at=datetime.now(timezone.utc),
                             speaker_id="PERSON_BK", target_id="ENTITY_AMORA",
                             user_text="Explique a pesquisa",
-                            web_research={"sources": [{"text": "evidence " * 4000}]})
+                            web_research={"sources": [{"text": "evidence " * 2000}]})
 
 
 def payload(ctx):
@@ -39,4 +39,19 @@ def test_hard_body_limit_rejects_without_losing_evidence(monkeypatch, provider):
     before = ctx.model_copy(deep=True)
     with pytest.raises(ContextBudgetExceeded):
         fit_adaptive_dialogue(ctx, payload, descriptor=None, provider=provider)
+    assert ctx == before
+
+
+def test_optional_projection_measurably_reduces_payload(monkeypatch):
+    from amora.cognition.context_budget import estimate_payload
+    ctx = context()
+    ctx.web_research = None
+    ctx.specialist_support = {"text": "optional " * 3000}
+    ctx.token_budget = 12000
+    def build(c):
+        return {"user": c.user_text, "support": c.specialist_support}
+    before = ctx.model_copy(deep=True)
+    _, result = fit_adaptive_dialogue(ctx, build, descriptor=None, provider="numes")
+    assert estimate_payload(result) < estimate_payload(build(before))
+    assert result["user"] == before.user_text
     assert ctx == before
