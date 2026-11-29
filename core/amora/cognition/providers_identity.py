@@ -313,8 +313,8 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
                     }
                 },
             }
-        projected, payload = fit_provider_payload(context, build, descriptor=self.descriptor,
-                                                   preserve_evidence=True)
+        from .context_budget import fit_adaptive_dialogue
+        projected, payload = fit_adaptive_dialogue(context, build, descriptor=self.descriptor, provider="groq")
         started = perf_counter()
         try:
             root, response = await self._post_responses(payload, api_key=api_key, error_label="structured realization")
