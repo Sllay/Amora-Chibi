@@ -158,7 +158,8 @@ class NumesCognitiveProvider:
                              "require_parameters": True},
             }
 
-        _, payload = fit_provider_payload(projected, build, ceiling=12000, descriptor=self.descriptor)
+        from .context_budget import fit_adaptive_dialogue
+        projected, payload = fit_adaptive_dialogue(projected, build, descriptor=self.descriptor, provider="numes")
         # Keep the original transport call contract when no Realtime sink is
         # explicitly bound. Legacy callers and payload probes need no new argument.
         if CANDIDATE_SINK.get() is None:
