@@ -267,3 +267,56 @@ def compact_groq_rejected_payload(context,make_payload,rejected_payload,*,descri
         descriptor=descriptor,preserve_evidence=True,
         min_reduction=GROQ_REBUDGET_MIN_REDUCTION,
         min_saved_bytes=GROQ_REBUDGET_MIN_SAVED_BYTES)
+
+
+def fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
+    """Evidence-preserving dialogue projection; soft targets never force loss.
+
+    Optional account-specific hard limits are operator supplied, not inferred
+    from a single 413. No changes to persistent context or reflection.
+    """
+    import logging
+    import os
+    from .surface_performance import detailed_output_requested
+
+    prefix = "AMORA_CPGI_" + provider.upper()
+    def configured(suffix):
+        raw = os.getenv(prefix + suffix, "").strip()
+        if not raw:
+            return None
+        value = int(raw)
+        if value <= 0:
+            raise ValueError("INVALID_CPGI_LIMIT")
+        return value
+
+    hard = configured("_INPUT_LIMIT")
+    body = configured("_BODY_LIMIT")
+    baseline = make_payload(context)
+    before = measure_envelope(context, baseline, descriptor=descriptor,
+                              ceiling=hard, body_ceiling=body)
+    complex_turn = bool(detailed_output_requested(context) or context.causal_followups
+                        or context.web_research or context.visual_observation
+                        or context.temporal_opportunity or context.memories)
+    target = (12000 if provider == "numes" else 12288) if complex_turn else (
+        4000 if provider == "numes" else 5200)
+    target = min(target, hard) if hard is not None else target
+    try:
+        projected, payload = fit_provider_payload(
+            context, make_payload, ceiling=target, strict=True,
+            descriptor=descriptor, preserve_evidence=True, body_ceiling=body)
+    except ContextBudgetExceeded:
+        if not before.fits:
+            # Try the actual hard envelope before rejecting a soft-target miss.
+            projected, payload = fit_provider_payload(
+                context, make_payload, ceiling=before.input_limit_tokens,
+                strict=True, descriptor=descriptor, preserve_evidence=True,
+                body_ceiling=body)
+        else:
+            projected, payload = context, baseline
+    after = measure_envelope(projected, payload, descriptor=descriptor,
+                             ceiling=hard, body_ceiling=body)
+    logging.getLogger(__name__).info(
+        "adaptive_context provider=%s complex=%s input_before=%d input_after=%d bytes_before=%d bytes_after=%d",
+        provider, complex_turn, before.estimated_input_tokens,
+        after.estimated_input_tokens, before.body_bytes, after.body_bytes)
+    return projected, payload
