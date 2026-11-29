@@ -289,7 +289,9 @@ def fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
             raise ValueError("INVALID_CPGI_LIMIT")
         return value
 
-    hard = configured("_INPUT_LIMIT")
+    configured_hard = configured("_INPUT_LIMIT")
+    default_hard = {"numes": 12000, "groq": 16384 if context.expression_profile == "amora-v3" else 7200}.get(provider)
+    hard = min(configured_hard, default_hard) if configured_hard is not None and default_hard is not None else (configured_hard or default_hard)
     body = configured("_BODY_LIMIT")
     baseline = make_payload(context)
     before = measure_envelope(context, baseline, descriptor=descriptor,
