@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import math
 from collections.abc import Awaitable, Callable, Mapping
@@ -15,6 +16,8 @@ from .providers import ProviderError
 from .durable_realization import DURABLE_REALIZATION
 from .realization import RealizationError, RealizationValidator, response_semantic_filter_enabled
 
+
+_logger = logging.getLogger(__name__)
 
 _NON_RETRYABLE_STATUS = {400, 401, 403, 404, 405, 409, 422}
 
@@ -205,6 +208,11 @@ class ResilientProviderProxy:
                         enforce_dialogue_plan=self.enforce_dialogue_plan,
                     )
                 except RealizationError as exc:
+                    _logger.warning(
+                        "structured_validation_rejected provider=%s code=%s attempt=%d retry=%s",
+                        self.descriptor.name, exc.code, validation_attempt + 1,
+                        validation_attempt < self.max_validation_retries,
+                    )
                     if validation_attempt >= self.max_validation_retries:
                         self._last_structured_error_code = exc.code
                         raise StructuredRealizationProviderError(exc.code) from exc
