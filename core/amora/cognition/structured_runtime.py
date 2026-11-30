@@ -642,7 +642,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 continue
             except RealizationError as exc:
                 from .realtime_candidates import invalidate_completed_attempt
-                invalidate_completed_attempt(usage.get("request_id"))
+                invalidate_completed_attempt(usage.get("request_id"), usage.get("candidate_sequence"))
                 logging.getLogger(__name__).warning(
                     "core_realization_rejected provider=%s code=%s", descriptor.name, exc.code)
                 last_failure = exc.code
