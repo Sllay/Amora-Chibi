@@ -553,7 +553,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 raw = dict(raw_result)
                 usage = raw.pop("_usage", {}) if isinstance(raw.get("_usage"), dict) else {}
                 with span("realization_validate"):
-                    validated = RealizationValidator.parse_and_validate(
+                    validate = (RealizationValidator.validate_with_local_recovery
+                                if descriptor.name == "numes" and (detail is None or adaptive)
+                                else RealizationValidator.parse_and_validate)
+                    validated = validate(
                         context, raw, enforce_dialogue_plan=response_semantic_filter_enabled(),
                     )
             except (DeferredRealization, InboundGenerationLost):
@@ -615,26 +618,6 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     model=descriptor.model,
                     error_code=last_failure,
                     payload={"candidate_index": provider_index, "timeout_seconds": timeout},
-                )
-                continue
-            except ContextBudgetExceeded as exc:
-                # A local envelope rejection is turn-specific, not provider
-                # downtime. Preserve the context classification for the
-                # existing adaptive/full-source routing decision.
-                last_failure = exc.code
-                failures.append(("context", None))
-                self._last_realization_rejection = {
-                    "provider": descriptor.name,
-                    "model": descriptor.model,
-                    "code": exc.code,
-                    "turn_id": str(request.turn_id),
-                }
-                await self._journal_async(
-                    request, JournalStage.ERROR,
-                    summary="local provider envelope exceeded before dispatch",
-                    reason_codes=[exc.code, "NO_SPEECH_EMITTED"],
-                    provider=descriptor.name, model=descriptor.model,
-                    error_code=exc.code,
                 )
                 continue
             except RealizationError as exc:
