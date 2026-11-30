@@ -179,3 +179,19 @@ def test_draft_never_keeps_previous_provider_text_under_new_attempt():
     assert draft.status == "writing" and draft.text.startswith("replacement")
     draft(CandidateEvent("second", 3, "invalidated"))
     assert draft.status == "retrying" and "replacement" not in draft.text
+
+
+@pytest.mark.asyncio
+async def test_durable_lag_sampler_records_and_stops():
+    from amora.latency_trace import bind_latency_trace, sample_durable_loop_lag
+    with bind_latency_trace() as trace:
+        with sample_durable_loop_lag(interval=0.005):
+            await asyncio.sleep(0.035)
+        assert trace["event_loop_samples"] >= 1
+        assert trace["event_loop_lag_max_ms"] >= 0
+        count = sum(v for k, v in trace.items() if k.startswith("event_loop_lag_le_")
+                    or k == "event_loop_lag_gt_5000_ms")
+        assert count == trace["event_loop_samples"]
+        saved = dict(trace)
+        await asyncio.sleep(0.015)
+        assert trace == saved
