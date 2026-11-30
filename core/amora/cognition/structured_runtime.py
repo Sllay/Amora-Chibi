@@ -617,6 +617,26 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     payload={"candidate_index": provider_index, "timeout_seconds": timeout},
                 )
                 continue
+            except ContextBudgetExceeded as exc:
+                # A local envelope rejection is turn-specific, not provider
+                # downtime. Preserve the context classification for the
+                # existing adaptive/full-source routing decision.
+                last_failure = exc.code
+                failures.append(("context", None))
+                self._last_realization_rejection = {
+                    "provider": descriptor.name,
+                    "model": descriptor.model,
+                    "code": exc.code,
+                    "turn_id": str(request.turn_id),
+                }
+                await self._journal_async(
+                    request, JournalStage.ERROR,
+                    summary="local provider envelope exceeded before dispatch",
+                    reason_codes=[exc.code, "NO_SPEECH_EMITTED"],
+                    provider=descriptor.name, model=descriptor.model,
+                    error_code=exc.code,
+                )
+                continue
             except RealizationError as exc:
                 logging.getLogger(__name__).warning(
                     "core_realization_rejected provider=%s code=%s", descriptor.name, exc.code)
