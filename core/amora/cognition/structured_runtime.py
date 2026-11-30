@@ -553,6 +553,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 last_failure = "PROVIDERS_IN_BACKOFF"
                 continue
             provider_started = perf_counter()
+            usage = {}
             try:
                 if timeout is not None:
                     if (descriptor.name == "numes"
@@ -640,6 +641,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 )
                 continue
             except RealizationError as exc:
+                from .realtime_candidates import invalidate_completed_attempt
+                invalidate_completed_attempt(usage.get("request_id"))
                 logging.getLogger(__name__).warning(
                     "core_realization_rejected provider=%s code=%s", descriptor.name, exc.code)
                 last_failure = exc.code
