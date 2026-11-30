@@ -86,3 +86,27 @@ def test_run04_anchor_timestamp_tie_blocks_followup_attachment():
     history,followups,state=causal_partition(req,[anchor,tied,later],allowed=lambda _:True)
     assert state=="partitioned" and not followups
     assert [m.turn_id for m in history]==[anchor.turn_id]
+
+
+def test_cpgi_explicit_continuation_grouping_preserves_independent_requests():
+    from amora.cognition.causal_conversation import GROUP_RELATED_TURN
+    now = datetime(2026, 11, 24, tzinfo=timezone.utc)
+    req = CognitiveRequest(text="Economia sem moeda", speaker_id="PERSON_BK",
+                           session_id="dm", remote_processing_allowed=True)
+    anchor = _input(req, req.text, now, turn_id=req.turn_id,
+                    dedupe_key=f"cognitive-input:{req.turn_id}")
+    related = _input(req, "Adiciona também armazenamento na economia.", now+timedelta(seconds=1))
+    independent = _input(req, "E também explica como funciona a economia?",
+                         now+timedelta(seconds=2))
+    assert followup_kind(req.text, "Adiciona também Blender.") == "uncertain_continuation"
+    token = GROUP_RELATED_TURN.set(str(req.turn_id))
+    try:
+        _, followups, state = causal_partition(req, [anchor, related, independent],
+                                                allowed=lambda _: True)
+        assert state == "partitioned"
+        assert [f["turn_id"] for f in followups] == [str(related.turn_id), str(independent.turn_id)]
+        assert followups[0]["literal_text"] == related.raw_text
+        assert not followups[0]["independent_reply_still_pending"]
+        assert followups[1]["independent_reply_still_pending"]
+    finally:
+        GROUP_RELATED_TURN.reset(token)
