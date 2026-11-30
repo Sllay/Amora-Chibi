@@ -91,6 +91,8 @@ O planejamento antigo V0.9/V0.95 foi dividido; itens movidos não foram cancelad
 
 ## Desenvolvimento
 
+A [política permanente de validação por impacto](docs/engineering/IMPACT_BASED_VALIDATION.md) rege todas as RUNs. Durante desenvolvimento, selecionar testes por impacto direto e transitivo comprovado; na ausência de seleção automatizada confiável, manter CI integral. Não dispensar gates obrigatórios, segurança ou regressão integral antes de promoção. Registrar evidências e exclusões no checkpoint.
+
 Para mudanças relevantes:
 
 1. ler canon e ADRs;
