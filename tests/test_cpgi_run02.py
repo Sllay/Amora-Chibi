@@ -55,3 +55,38 @@ def test_optional_projection_measurably_reduces_payload(monkeypatch):
     assert estimate_payload(result) < estimate_payload(build(before))
     assert result["user"] == before.user_text
     assert ctx == before
+
+
+@pytest.mark.parametrize("provider", ["numes", "groq", "gemini"])
+def test_fitting_envelope_renders_once(provider, monkeypatch):
+    from amora.latency_trace import bind_latency_trace
+    monkeypatch.delenv("AMORA_CPGI_" + provider.upper() + "_INPUT_LIMIT", raising=False)
+    monkeypatch.delenv("AMORA_CPGI_" + provider.upper() + "_BODY_LIMIT", raising=False)
+    ctx = context()
+    ctx.web_research = None
+    ctx.user_text = "Olá, coração 🌿"
+    before = ctx.model_copy(deep=True)
+    calls = []
+    def build(c):
+        calls.append(c)
+        return {"user": c.user_text}
+    with bind_latency_trace() as trace:
+        _, result = fit_adaptive_dialogue(ctx, build, descriptor=None, provider=provider)
+    assert result == {"user": before.user_text}
+    assert ctx == before
+    assert len(calls) == 1
+    assert trace["provider_envelope_measurements"] == 1
+    assert trace["adaptive_dialogue_baseline_reused"] == 1
+    assert trace["adaptive_dialogue_budget_cpu_ms"] >= 0
+
+
+def test_envelope_single_serialization_preserves_unicode_measurements():
+    import json
+    from amora.cognition.context_budget import measure_envelope, estimate_payload
+    ctx = context()
+    raw = {"text": "ação 🌿", "max_tokens": 300}
+    measured = measure_envelope(ctx, raw)
+    assert measured.estimated_input_tokens == estimate_payload(raw)
+    assert measured.body_bytes == len(json.dumps(raw, ensure_ascii=False,
+        separators=(",", ":")).encode("utf-8"))
+    assert measured.output_reserve_tokens == 300
