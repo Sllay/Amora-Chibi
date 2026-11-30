@@ -139,3 +139,43 @@ async def test_interactive_grace_does_not_consume_reserved_window():
         await _await_numes_adaptive(provider(), timeout=0.03, available_seconds=0.06,
             reserve_seconds=0, require_progress_for_grace=True)
     assert stopped.is_set()
+
+
+def test_core_rejection_revokes_completed_candidate_in_order():
+    import json
+    from amora.cognition.realtime_candidates import (
+        CANDIDATE_SINK, CandidateEmitter, invalidate_completed_attempt)
+    from amora.messaging.realtime_projection import CandidateAudit
+    audit = CandidateAudit()
+    events = []
+    def sink(event):
+        events.append(event)
+        audit(event)
+    token = CANDIDATE_SINK.set(sink)
+    try:
+        emitter = CandidateEmitter(sink, "first", ["answer"])
+        raw = {"moves": [{"kind": "answer", "text": "synthetic"}]}
+        emitter.feed(json.dumps(raw))
+        emitter.complete(raw)
+        assert emitter.transport_completed
+        invalidate_completed_attempt("first", emitter.seq)
+        assert [e.status for e in events] == ["candidate", "transport_complete", "invalidated"]
+        assert [e.seq for e in events] == [1, 2, 3]
+        assert audit.finish()["protocol_errors"] == 0
+    finally:
+        CANDIDATE_SINK.reset(token)
+
+
+def test_draft_never_keeps_previous_provider_text_under_new_attempt():
+    from amora.cognition.realtime_candidates import CandidateEvent
+    from amora.messaging.realtime_bridge import Draft
+    draft = Draft("turn", "primary", "channel", "source", 1, "binding", "session", None)
+    draft(CandidateEvent("first", 1, "candidate", "original"))
+    assert draft.status == "writing" and draft.text.startswith("original")
+    draft(CandidateEvent("second", 1, "candidate", "x" * 2000))
+    assert draft.status == "retrying" and "original" not in draft.text
+    draft(CandidateEvent("second", 2, "candidate", "replacement"))
+    draft(CandidateEvent("first", 3, "invalidated"))
+    assert draft.status == "writing" and draft.text.startswith("replacement")
+    draft(CandidateEvent("second", 3, "invalidated"))
+    assert draft.status == "retrying" and "replacement" not in draft.text
