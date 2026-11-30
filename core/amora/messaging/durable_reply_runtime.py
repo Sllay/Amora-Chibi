@@ -547,11 +547,12 @@ class DurableReplyRuntime:
 
     async def _execute_observed(self, claim):
         from amora.resource_metrics import resource_sample,resource_delta
-        from amora.latency_trace import bind_latency_trace,log_trace
+        from amora.latency_trace import bind_latency_trace,log_trace,sample_durable_loop_lag
         with bind_latency_trace() as trace:
             before=resource_sample()
             try:
-                await self._execute_observed_inner(claim)
+                with sample_durable_loop_lag():
+                    await self._execute_observed_inner(claim)
             finally:
                 log_trace("durable_reply_resources",resource_delta(before,resource_sample()),turn_id=claim.turn_id)
                 log_trace("durable_reply",trace,turn_id=claim.turn_id)
