@@ -268,3 +268,19 @@ class CandidateEmitter:
         if not self.closed:
             self._emit("transport_complete" if completed else "invalidated")
             self.closed = True
+
+
+def invalidate_completed_attempt(attempt_id: object) -> None:
+    """Revoke a transport-complete candidate when Core rejects its frame.
+
+    A transport terminator is not authorization. The attempt ID fences
+    delayed invalidations from a later provider's draft.
+    """
+    sink = CANDIDATE_SINK.get()
+    if sink is None or not isinstance(attempt_id, str) or not attempt_id:
+        return
+    try:
+        sink(CandidateEvent(attempt_id, 0, "invalidated"))
+    except Exception:
+        # Observation must never block canonical failover.
+        pass
