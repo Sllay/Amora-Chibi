@@ -95,3 +95,47 @@ def test_local_recovery_does_not_modify_temporal_decisions(temporal, reasons):
     raw = {"moves": [{"kind": "answer", "text": "ok"}], "closing": None}
     with pytest.raises(RealizationError):
         RealizationValidator.validate_with_local_recovery(ctx, raw)
+
+
+@pytest.mark.asyncio
+async def test_interactive_grace_rejects_heartbeat_only():
+    from amora.cognition.numes_stream_diagnostics import ACTIVE_NUMES_LIVENESS
+    from amora.cognition.structured_runtime import _await_numes_adaptive
+    stopped = asyncio.Event()
+
+    async def provider():
+        watch = ACTIVE_NUMES_LIVENESS.get()
+        watch.headers(200)
+        try:
+            while True:
+                watch.keepalive()
+                await asyncio.sleep(0.005)
+        finally:
+            stopped.set()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _await_numes_adaptive(provider(), timeout=0.03, available_seconds=0.5,
+            reserve_seconds=0, require_progress_for_grace=True)
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_interactive_grace_does_not_consume_reserved_window():
+    from amora.cognition.numes_stream_diagnostics import ACTIVE_NUMES_LIVENESS
+    from amora.cognition.structured_runtime import _await_numes_adaptive
+    stopped = asyncio.Event()
+
+    async def provider():
+        watch = ACTIVE_NUMES_LIVENESS.get()
+        watch.headers(200)
+        try:
+            while True:
+                watch.progress()
+                await asyncio.sleep(0.005)
+        finally:
+            stopped.set()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _await_numes_adaptive(provider(), timeout=0.03, available_seconds=0.06,
+            reserve_seconds=0, require_progress_for_grace=True)
+    assert stopped.is_set()
