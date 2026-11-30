@@ -26,7 +26,8 @@ from .speech import SpeechSegmenter
 from .service import SegmentSink
 from .durable_realization import (durable_realization, DeferredRealization, DURABLE_AUTHORIZATION,
     DURABLE_CAUSAL_CHECK, CausalReplanRequired, adaptive_context_allowed)
-from .provider_resilience import classify_provider_failure, context_rejection
+from .provider_resilience import (classify_provider_failure, context_rejection,
+    CORE_OWNS_REALIZATION_VALIDATION)
 from .provider_quota import ProviderQuotaDeferred
 from .surface_performance import attempt_window, ProviderPerformance, detailed_output_requested, INTERACTIVE_PROVIDER_ATTEMPT
 
@@ -409,6 +410,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
             nonlocal provider_elapsed
             attempt_started = perf_counter()
             surface_token=INTERACTIVE_PROVIDER_ATTEMPT.set(empirical)
+            validation_token = CORE_OWNS_REALIZATION_VALIDATION.set(
+                descriptor.name == "numes" and (detail is None or adaptive))
             try:
                 async with self._provider_quota.admission(descriptor.name, model=descriptor.model):
                     with span("provider_attempt"):
@@ -416,6 +419,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             return await detail.run(realize,descriptor)
                         return await realize(context)
             finally:
+                CORE_OWNS_REALIZATION_VALIDATION.reset(validation_token)
                 INTERACTIVE_PROVIDER_ATTEMPT.reset(surface_token)
                 elapsed = max(0.0, perf_counter() - attempt_started)
                 provider_elapsed += elapsed
@@ -614,6 +618,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 )
                 continue
             except RealizationError as exc:
+                logging.getLogger(__name__).warning(
+                    "core_realization_rejected provider=%s code=%s", descriptor.name, exc.code)
                 last_failure = exc.code
                 failures.append(("temporary", None))
                 self._last_realization_rejection = {
