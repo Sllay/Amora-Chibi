@@ -62,3 +62,36 @@ async def test_validation_ownership_is_task_local():
     release.set()
     await task
     assert not CORE_OWNS_REALIZATION_VALIDATION.get()
+
+
+@pytest.mark.parametrize("field", ["closing", "self_choices"])
+def test_optional_null_recovery_preserves_words_and_input(field):
+    ctx = SimpleNamespace(temporal_opportunity=None, reason_codes=[],
+                          dialogue_plan={"response_moves": ["answer"]})
+    raw = {"moves": [{"kind": "answer", "text": "Conteúdo original."}], field: None}
+    validated = RealizationValidator.validate_with_local_recovery(
+        ctx, raw, enforce_dialogue_plan=False)
+    assert validated.text == "Conteúdo original."
+    assert raw[field] is None
+    assert "REALIZATION_OPTIONAL_NULL_RECOVERED" in validated.reason_codes
+
+
+@pytest.mark.parametrize("invalid", [
+    {"moves": [{"kind": "answer", "text": ""}], "closing": None},
+    {"moves": [{"kind": "answer", "text": "ok", "action": "unknown"}], "closing": None},
+    {"moves": [{"kind": "answer", "text": "ok"}], "self_choices": [{"key": "x"}]},
+    {"moves": [{"kind": "unknown", "text": "ok"}], "closing": None},
+])
+def test_local_recovery_does_not_relax_contract(invalid):
+    ctx = SimpleNamespace(temporal_opportunity=None, reason_codes=[],
+                          dialogue_plan={"response_moves": ["answer"]})
+    with pytest.raises(RealizationError):
+        RealizationValidator.validate_with_local_recovery(ctx, invalid)
+
+
+@pytest.mark.parametrize("temporal,reasons", [(True, []), (None, ["SCHEDULED_REMINDER"])])
+def test_local_recovery_does_not_modify_temporal_decisions(temporal, reasons):
+    ctx = SimpleNamespace(temporal_opportunity=temporal, reason_codes=reasons)
+    raw = {"moves": [{"kind": "answer", "text": "ok"}], "closing": None}
+    with pytest.raises(RealizationError):
+        RealizationValidator.validate_with_local_recovery(ctx, raw)
