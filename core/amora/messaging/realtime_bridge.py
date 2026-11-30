@@ -55,6 +55,9 @@ class Draft:
         if event.status != "candidate":
             return
         if self.attempt != event.attempt_id:
+            # Never retain the previous provider's text under a new attempt ID.
+            if self.text and self.status == "writing":
+                self.pause()
             self.attempt = event.attempt_id
         # Only complete schema-shaped moves. Never truncate an arbitrary
         # grapheme/Markdown fragment. The final outbox can contain more blocks.
