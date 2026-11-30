@@ -430,6 +430,7 @@ class NumesCognitiveProvider:
             "remaining_requests": response_headers.get("x-ratelimit-remaining-requests"),
             "remaining_tokens": response_headers.get("x-ratelimit-remaining-tokens"),
             "transport": "sse", "request_id": request_id,
+            "candidate_sequence": candidates.seq if candidates is not None and candidates.transport_completed else None,
             **{k: metrics[k] for k in ("headers_ms", "first_event_ms", "first_reasoning_ms", "first_content_ms")},
         }
         return parsed
