@@ -36,6 +36,7 @@ async def _await_numes_adaptive(
     awaitable, *, timeout: float, available_seconds: float,
     grace_cap_seconds: float = 12.0, reserve_seconds: float = 5.0,
     progress_extension_seconds: float = 0.0, progress_idle_seconds: float = 23.0,
+    require_progress_for_grace: bool = False,
 ):
     """One bounded extra window only for a verifiably live Numes stream.
 
@@ -79,7 +80,10 @@ async def _await_numes_adaptive(
                         if task.done():
                             return task.result()
                 raise
-            if not liveness.healthy():
+            if require_progress_for_grace:
+                if not liveness.progressing(max_silence_seconds=progress_idle_seconds):
+                    raise
+            elif not liveness.healthy():
                 raise
             reserve = 0.75 if liveness.progress_deltas else reserve_seconds
             grace = min(grace_cap_seconds, max(0.0, available_seconds - timeout - reserve))
@@ -96,6 +100,21 @@ async def _await_numes_adaptive(
                     "reason": "model_progress" if liveness.progress_deltas else "keepalive_only",
                 },
             )
+            if require_progress_for_grace:
+                # Grace stays within the assigned window and stops on stale
+                # inference; heartbeat traffic cannot reset the deadline.
+                deadline = min(started + available_seconds, perf_counter() + grace)
+                while liveness.progressing(max_silence_seconds=progress_idle_seconds):
+                    remaining = deadline - perf_counter()
+                    idle = progress_idle_seconds - (perf_counter() - liveness.last_progress)
+                    if min(remaining, idle) <= 0:
+                        break
+                    try:
+                        return await asyncio.wait_for(asyncio.shield(task), timeout=min(remaining, idle))
+                    except asyncio.TimeoutError:
+                        if task.done():
+                            return task.result()
+                raise
             return await asyncio.wait_for(asyncio.shield(task), timeout=grace)
     finally:
         if not task.done():
@@ -544,7 +563,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             timeout=max(0.001, timeout), available_seconds=attempt_available,
                             # Progress grace may use only the assigned window,
                             # never the fallback reserve or an uncharged extension.
-                            reserve_seconds=0.0,
+                            reserve_seconds=0.0, require_progress_for_grace=True,
                         )
                     else:
                         raw_result = await asyncio.wait_for(timed_realize(realize), timeout=max(0.001, timeout))
