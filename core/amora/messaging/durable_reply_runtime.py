@@ -89,6 +89,8 @@ class DurableReplyRuntime:
     async def start(self, *, background=True):
         if self.active:
             return
+        from amora.cognition.activity_timeout import activity_settings
+        activity_settings()  # Fail closed on invalid opt-in before admission.
         self.service.start_storage_lane()
         # Missing candidate table/registry fails closed before accepting a turn.
         await self.call("verify_schema")
@@ -345,14 +347,27 @@ class DurableReplyRuntime:
         draft=None
         sink_token=None
         completed=False
+        from amora.cognition.activity_timeout import ACTIVE_DURABLE_ACTIVITY, new_activity_budget
+        activity_token = None
         try:
             if bridge is not None and bridge.binding(message) is not None:
                 draft=await bridge.begin(claim,message,request,live_guard)
                 if draft is not None:
                     sink_token=CANDIDATE_SINK.set(draft)
             started = monotonic()
-            deadline = started + self.service.cognition_timeout_seconds + 120.0
-            total_budget = float(request.metadata["provider_total_budget_seconds"])
+            activity = new_activity_budget(request.text)
+            activity_token = ACTIVE_DURABLE_ACTIVITY.set(activity)
+            if activity is not None:
+                total_budget = activity.remaining()
+                deadline = started + total_budget
+                request = request.model_copy(update={"metadata": {
+                    **request.metadata, "provider_total_budget_seconds": total_budget,
+                    "provider_attempt_budget_seconds": activity.idle_seconds}})
+                _LOG.info("durable_activity_budget turn_id=%s level=%s idle_seconds=%.0f hard_seconds=%.0f",
+                          claim.turn_id, activity.level, activity.idle_seconds, total_budget)
+            else:
+                deadline = started + self.service.cognition_timeout_seconds + 120.0
+                total_budget = float(request.metadata["provider_total_budget_seconds"])
             for index in range(2):
                 remaining = deadline - monotonic()
                 if remaining <= 0:
@@ -398,6 +413,8 @@ class DurableReplyRuntime:
                 completed=True
                 return plan
         finally:
+            if activity_token is not None:
+                ACTIVE_DURABLE_ACTIVITY.reset(activity_token)
             if sink_token is not None:
                 CANDIDATE_SINK.reset(sink_token)
             if bridge is not None:

@@ -270,10 +270,16 @@ class NumesCognitiveProvider:
         diagnostics.start_sampler()
         try:
             async with self._client_scope() as client:
+                options = {}
+                if liveness is not None and liveness.activity_read_timeout is not None:
+                    # Per-request override, not shared client mutation. The rolling
+                    # watchdog owns the earlier inference-idle decision.
+                    options["timeout"] = httpx.Timeout(self.timeout_seconds, connect=10,
+                        read=liveness.activity_read_timeout)
                 async with client.stream("POST", self.API_URL,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                  "Accept": "text/event-stream", "X-Request-Id": request_id},
-                        json=payload, extensions={"trace": diagnostics.http_trace}) as response:
+                        json=payload, extensions={"trace": diagnostics.http_trace}, **options) as response:
                     metrics["headers_ms"] = elapsed()
                     metrics["status_code"] = response.status_code
                     if liveness is not None:
@@ -349,7 +355,11 @@ class NumesCognitiveProvider:
                             if delta.get("reasoning") or delta.get("reasoning_content") or delta.get("reasoning_details"):
                                 diagnostics.reasoning(delta)
                                 if liveness is not None:
-                                    liveness.progress()
+                                    # In the new policy only observable nonempty
+                                    # reasoning text renews the idle deadline.
+                                    from .numes_stream_diagnostics import _reasoning_chars
+                                    if liveness.activity_read_timeout is None or _reasoning_chars(delta):
+                                        liveness.progress()
                                 if metrics["first_reasoning_ms"] is None:
                                     metrics["first_reasoning_ms"] = elapsed()
                                     if metrics["first_content_ms"] is None:
