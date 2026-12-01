@@ -21,3 +21,12 @@ Existing C07 concurrent synthetic workload: two DM turns 689.787 / 694.456 ms, m
 5. Review: zero avoidable 413 and same-payload regeneration in tested scope, preserve identity/memory/tools, aim for simple turns 5–15s subject to upstream and p95 loop lag <100 ms. Document failures and unsupported evidence. Regress full combined candidate before main promotion, including any independently merged work.
 
 Access limitation: GitHub connector can read CI results but has not established authenticated Numes/Northflank/Aiven staging access or a controlled live Discord test. No provider calls, deployment changes, schema changes or production activation performed for this certification. Gate stays open; do not claim actual latency improvement or exact historical GLM rejection cause.
+
+## RUN04 focused certification — candidate 30d4c18
+All eight workflows successful on 30d4c18d560c3cfafa82b803f02f93c51ac792f8. Focused workflow 46564212149, job 142358968618: PostgreSQL 18.7 disposable service; three pytest commands exited successfully (CPGI/realtime/causal contracts, selected durable queue and receipt contracts, PG Discord pipeline). No external Discord, provider or production DB access. A/B medians, 12 samples per arm/provider, equal payload for every pair:
+| Provider | baseline wall ms | candidate wall ms | baseline CPU ms | candidate CPU ms |
+|---|---:|---:|---:|---:|
+| Numes | 0.823911 | 0.348159 | 0.824233 | 0.348365 |
+| Groq | 0.810776 | 0.340634 | 0.811366 | 0.340962 |
+| Gemini | 0.806074 | 0.334333 | 0.806554 | 0.334534 |
+Each pair: 2 -> 1 renders, 3 -> 1 envelope measurements. About 58% savings in this local function only, sub-millisecond absolute gain in this runner; not a 58% end-to-end improvement. Offline functional/PG18 gate PASS. Live latency, physical Discord and production flag/schema audit OPEN. Do not claim event-loop target met or promote solely on this checkpoint.
