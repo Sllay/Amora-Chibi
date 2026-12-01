@@ -25,7 +25,7 @@ MAX_FOLLOWUP_CHARS = 1800
 WINDOW_SECONDS = .65
 
 _CORRECTION = re.compile(r"^(?:amora[, ]+)?(?:corrigindo|correcao|na verdade|quer dizer|quis dizer|digo|retificando)\b")
-_CONTINUATION = re.compile(r"^(?:amora[, ]+)?(?:e tambem|alem disso|complementando|continuando|e mais uma coisa|esqueci de dizer)\b")
+_CONTINUATION = re.compile(r"^(?:amora[, ]+)?(?:e tambem|alem disso|complementando|continuando|acrescentando|adicionando|(?:acrescenta|adiciona|inclui) tambem|e mais uma coisa|esqueci de dizer)\b")
 _INTERRUPTION = re.compile(r"^(?:amora[, ]+)?(?:espera|pera(?:i)?|calma|nao responde ainda|para|pare|cancela)\b")
 _TOPIC_CHANGE = re.compile(r"^(?:amora[, ]+)?(?:mudando de assunto|outro assunto|agora outra coisa|outra coisa|outra pergunta)\b")
 _OPEN_END = re.compile(r"(?:\.\.\.|…|[,;:]|\b(?:e|mas|porque|tipo|seguinte))\s*$", re.I)

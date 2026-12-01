@@ -2,6 +2,9 @@
 import json
 import math
 from dataclasses import dataclass
+from time import thread_time
+
+from amora.latency_trace import add_ms, increment, trace_stage
 
 
 class ContextBudgetExceeded(ValueError):
@@ -57,9 +60,10 @@ def measure_envelope(context, payload, *, descriptor=None, ceiling=None, body_ce
         if type(body_ceiling) is not int or body_ceiling<1:
             raise ValueError("INVALID_BODY_CEILING")
         byte_limit = min(byte_limit,body_ceiling) if byte_limit is not None else body_ceiling
-    body_bytes = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
-                                allow_nan=False).encode("utf-8"))
-    return EnvelopeBudget(estimate_payload(payload), reserve, body_bytes, max(0, limit), byte_limit)
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    body_bytes = len(serialized.encode("utf-8"))
+    increment("provider_envelope_measurements")
+    return EnvelopeBudget(math.ceil(len(serialized) / 4), reserve, body_bytes, max(0, limit), byte_limit)
 
 
 def ensure_payload(context, payload, *, descriptor=None):
@@ -267,3 +271,75 @@ def compact_groq_rejected_payload(context,make_payload,rejected_payload,*,descri
         descriptor=descriptor,preserve_evidence=True,
         min_reduction=GROQ_REBUDGET_MIN_REDUCTION,
         min_saved_bytes=GROQ_REBUDGET_MIN_SAVED_BYTES)
+
+
+@trace_stage("adaptive_dialogue_budget")
+def fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
+    started_cpu = thread_time()
+    try:
+        return _fit_adaptive_dialogue(context, make_payload, descriptor=descriptor, provider=provider)
+    finally:
+        add_ms("adaptive_dialogue_budget_cpu_ms", (thread_time() - started_cpu) * 1000)
+
+
+def _fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
+    """Evidence-preserving dialogue projection; soft targets never force loss.
+
+    Optional account-specific hard limits are operator supplied, not inferred
+    from a single 413. No changes to persistent context or reflection.
+    """
+    import logging
+    import os
+    from .surface_performance import detailed_output_requested
+
+    prefix = "AMORA_CPGI_" + provider.upper()
+    def configured(suffix):
+        raw = os.getenv(prefix + suffix, "").strip()
+        if not raw:
+            return None
+        value = int(raw)
+        if value <= 0:
+            raise ValueError("INVALID_CPGI_LIMIT")
+        return value
+
+    configured_hard = configured("_INPUT_LIMIT")
+    default_hard = {"numes": 12000, "groq": 16384 if context.expression_profile == "amora-v3" else 7200}.get(provider)
+    hard = min(configured_hard, default_hard) if configured_hard is not None and default_hard is not None else (configured_hard or default_hard)
+    body = configured("_BODY_LIMIT")
+    baseline = make_payload(context)
+    before = measure_envelope(context, baseline, descriptor=descriptor,
+                              ceiling=hard, body_ceiling=body)
+    complex_turn = bool(detailed_output_requested(context) or context.causal_followups
+                        or context.web_research or context.visual_observation
+                        or context.temporal_opportunity or context.memories)
+    target = (12000 if provider == "numes" else 12288) if complex_turn else (
+        4000 if provider == "numes" else 5200)
+    target = min(target, hard) if hard is not None else target
+    if before.fits and before.estimated_input_tokens <= target:
+        # No projection is needed: avoid a redundant deep copy, complete
+        # prompt render, and repeat JSON serialization on the event loop.
+        projected, payload, after = context, baseline, before
+        increment("adaptive_dialogue_baseline_reused")
+    else:
+        try:
+            projected, payload = fit_provider_payload(
+                context, make_payload, ceiling=target, strict=True,
+                descriptor=descriptor, preserve_evidence=True, body_ceiling=body)
+        except ContextBudgetExceeded:
+            if not before.fits:
+                if target >= before.input_limit_tokens:
+                    raise
+                # Try the actual hard envelope only if it is less restrictive.
+                projected, payload = fit_provider_payload(
+                    context, make_payload, ceiling=before.input_limit_tokens,
+                    strict=True, descriptor=descriptor, preserve_evidence=True,
+                    body_ceiling=body)
+            else:
+                projected, payload = context, baseline
+        after = before if payload is baseline else measure_envelope(
+            projected, payload, descriptor=descriptor, ceiling=hard, body_ceiling=body)
+    logging.getLogger(__name__).info(
+        "adaptive_context provider=%s complex=%s input_before=%d input_after=%d bytes_before=%d bytes_after=%d",
+        provider, complex_turn, before.estimated_input_tokens,
+        after.estimated_input_tokens, before.body_bytes, after.body_bytes)
+    return projected, payload

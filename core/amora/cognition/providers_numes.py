@@ -158,7 +158,8 @@ class NumesCognitiveProvider:
                              "require_parameters": True},
             }
 
-        _, payload = fit_provider_payload(projected, build, ceiling=12000, descriptor=self.descriptor)
+        from .context_budget import fit_adaptive_dialogue
+        projected, payload = fit_adaptive_dialogue(projected, build, descriptor=self.descriptor, provider="numes")
         # Keep the original transport call contract when no Realtime sink is
         # explicitly bound. Legacy callers and payload probes need no new argument.
         if CANDIDATE_SINK.get() is None:
@@ -429,6 +430,7 @@ class NumesCognitiveProvider:
             "remaining_requests": response_headers.get("x-ratelimit-remaining-requests"),
             "remaining_tokens": response_headers.get("x-ratelimit-remaining-tokens"),
             "transport": "sse", "request_id": request_id,
+            "candidate_sequence": candidates.seq if candidates is not None and candidates.transport_completed else None,
             **{k: metrics[k] for k in ("headers_ms", "first_event_ms", "first_reasoning_ms", "first_content_ms")},
         }
         return parsed

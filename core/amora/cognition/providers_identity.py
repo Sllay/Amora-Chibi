@@ -313,8 +313,8 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
                     }
                 },
             }
-        projected, payload = fit_provider_payload(context, build, descriptor=self.descriptor,
-                                                   preserve_evidence=True)
+        from .context_budget import fit_adaptive_dialogue
+        projected, payload = fit_adaptive_dialogue(context, build, descriptor=self.descriptor, provider="groq")
         started = perf_counter()
         try:
             root, response = await self._post_responses(payload, api_key=api_key, error_label="structured realization")
@@ -375,7 +375,8 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
         return parsed
 
     async def _responses_stream_realize(self, context: CognitiveContext, *, api_key: str) -> dict[str, object]:
-        _, payload = fit_provider_payload(context, lambda projected: {
+        from .context_budget import fit_adaptive_dialogue
+        _, payload = fit_adaptive_dialogue(context, lambda projected: {
             "model": self.model,
             "instructions": self._realization_instructions(projected),
             "input": _responses_input(projected),
@@ -387,7 +388,7 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
             "reasoning": {"effort": "none"},
             # Progressive preview is locally validated before it is committed.
             "text": {"format": {"type": "json_object"}},
-        }, descriptor=self.descriptor)
+        }, descriptor=self.descriptor, provider="groq")
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

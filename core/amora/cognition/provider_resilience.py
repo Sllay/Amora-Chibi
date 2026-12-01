@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -15,6 +17,13 @@ from .providers import ProviderError
 from .durable_realization import DURABLE_REALIZATION
 from .realization import RealizationError, RealizationValidator, response_semantic_filter_enabled
 
+
+_logger = logging.getLogger(__name__)
+
+# Only the structured runtime may opt in; standalone proxy callers retain
+# their historical validation contract.
+CORE_OWNS_REALIZATION_VALIDATION: ContextVar[bool] = ContextVar(
+    "core_owns_realization_validation", default=False)
 
 _NON_RETRYABLE_STATUS = {400, 401, 403, 404, 405, 409, 422}
 
@@ -196,7 +205,8 @@ class ResilientProviderProxy:
                     await self._sleep(delay)
                 continue
 
-            if self.max_validation_retries and isinstance(result, Mapping):
+            if (self.max_validation_retries and isinstance(result, Mapping)
+                    and not CORE_OWNS_REALIZATION_VALIDATION.get()):
                 validation_raw = dict(result)
                 validation_raw.pop("_usage", None)
                 try:
@@ -205,6 +215,11 @@ class ResilientProviderProxy:
                         enforce_dialogue_plan=self.enforce_dialogue_plan,
                     )
                 except RealizationError as exc:
+                    _logger.warning(
+                        "structured_validation_rejected provider=%s code=%s attempt=%d retry=%s",
+                        self.descriptor.name, exc.code, validation_attempt + 1,
+                        validation_attempt < self.max_validation_retries,
+                    )
                     if validation_attempt >= self.max_validation_retries:
                         self._last_structured_error_code = exc.code
                         raise StructuredRealizationProviderError(exc.code) from exc
