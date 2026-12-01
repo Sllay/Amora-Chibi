@@ -234,6 +234,7 @@ class CandidateEmitter:
         self.extractor = MoveExtractor(allowed_moves)
         self.seq = 0
         self.closed = False
+        self.transport_completed = False
 
     def _emit(self, status, text=""):
         self.seq += 1
@@ -267,4 +268,22 @@ class CandidateEmitter:
     def close(self, completed=False):
         if not self.closed:
             self._emit("transport_complete" if completed else "invalidated")
+            self.transport_completed = completed and not self.closed
             self.closed = True
+
+
+def invalidate_completed_attempt(attempt_id: object, sequence: object) -> None:
+    """Revoke a transport-complete candidate when Core rejects its frame.
+
+    A transport terminator is not authorization. The attempt ID fences
+    delayed invalidations from a later provider's draft.
+    """
+    sink = CANDIDATE_SINK.get()
+    if (sink is None or not isinstance(attempt_id, str) or not attempt_id
+            or type(sequence) is not int or sequence < 1):
+        return
+    try:
+        sink(CandidateEvent(attempt_id, sequence + 1, "invalidated"))
+    except Exception:
+        # Observation must never block canonical failover.
+        pass

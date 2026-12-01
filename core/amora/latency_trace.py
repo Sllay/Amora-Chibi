@@ -309,3 +309,48 @@ def trace_messaging_turn(fn):
                                   outbound_id=outbound.id if outbound is not None else None,
                                   outcome=outcome)
     return wrapped
+
+
+@contextmanager
+def sample_durable_loop_lag(*, interval: float = 0.1):
+    """Bounded numeric-only lag samples for the durable execution path.
+
+    A single scheduled callback per observed job, no background worker,
+    content, stack snapshots or remote requests. Buckets permit approximate
+    distribution analysis without retaining individual samples.
+    """
+    loop = asyncio.get_running_loop()
+    due = loop.time() + interval
+    handle = None
+    buckets = (10, 25, 50, 100, 250, 500, 1000, 5000)
+    trace = current_trace()
+
+    def record(now):
+        lag = max(0.0, (now - due) * 1000)
+        increment("event_loop_samples")
+        max_ms("event_loop_lag_max_ms", lag)
+        bucket = next((b for b in buckets if lag <= b), None)
+        increment("event_loop_lag_le_" + str(bucket) + "_ms" if bucket is not None
+                  else "event_loop_lag_gt_5000_ms")
+        if lag > 100:
+            increment("event_loop_lag_over_100ms")
+
+    def sample():
+        nonlocal due, handle
+        now = loop.time()
+        record(now)
+        due = now + interval
+        handle = loop.call_at(due, sample)
+
+    if trace is not None:
+        handle = loop.call_at(due, sample)
+    try:
+        yield
+    finally:
+        if handle is not None:
+            handle.cancel()
+            # Capture an overdue callback when synchronous work finished
+            # before the event loop could dispatch the timer.
+            now = loop.time()
+            if now >= due:
+                record(now)

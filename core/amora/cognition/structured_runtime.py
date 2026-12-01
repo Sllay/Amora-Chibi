@@ -26,7 +26,8 @@ from .speech import SpeechSegmenter
 from .service import SegmentSink
 from .durable_realization import (durable_realization, DeferredRealization, DURABLE_AUTHORIZATION,
     DURABLE_CAUSAL_CHECK, CausalReplanRequired, adaptive_context_allowed)
-from .provider_resilience import classify_provider_failure, context_rejection
+from .provider_resilience import (classify_provider_failure, context_rejection,
+    CORE_OWNS_REALIZATION_VALIDATION)
 from .provider_quota import ProviderQuotaDeferred
 from .surface_performance import attempt_window, ProviderPerformance, detailed_output_requested, INTERACTIVE_PROVIDER_ATTEMPT
 
@@ -35,6 +36,7 @@ async def _await_numes_adaptive(
     awaitable, *, timeout: float, available_seconds: float,
     grace_cap_seconds: float = 12.0, reserve_seconds: float = 5.0,
     progress_extension_seconds: float = 0.0, progress_idle_seconds: float = 23.0,
+    require_progress_for_grace: bool = False,
 ):
     """One bounded extra window only for a verifiably live Numes stream.
 
@@ -78,7 +80,10 @@ async def _await_numes_adaptive(
                         if task.done():
                             return task.result()
                 raise
-            if not liveness.healthy():
+            if require_progress_for_grace:
+                if not liveness.progressing(max_silence_seconds=progress_idle_seconds):
+                    raise
+            elif not liveness.healthy():
                 raise
             reserve = 0.75 if liveness.progress_deltas else reserve_seconds
             grace = min(grace_cap_seconds, max(0.0, available_seconds - timeout - reserve))
@@ -95,6 +100,21 @@ async def _await_numes_adaptive(
                     "reason": "model_progress" if liveness.progress_deltas else "keepalive_only",
                 },
             )
+            if require_progress_for_grace:
+                # Grace stays within the assigned window and stops on stale
+                # inference; heartbeat traffic cannot reset the deadline.
+                deadline = min(started + available_seconds, perf_counter() + grace)
+                while liveness.progressing(max_silence_seconds=progress_idle_seconds):
+                    remaining = deadline - perf_counter()
+                    idle = progress_idle_seconds - (perf_counter() - liveness.last_progress)
+                    if min(remaining, idle) <= 0:
+                        break
+                    try:
+                        return await asyncio.wait_for(asyncio.shield(task), timeout=min(remaining, idle))
+                    except asyncio.TimeoutError:
+                        if task.done():
+                            return task.result()
+                raise
             return await asyncio.wait_for(asyncio.shield(task), timeout=grace)
     finally:
         if not task.done():
@@ -409,6 +429,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
             nonlocal provider_elapsed
             attempt_started = perf_counter()
             surface_token=INTERACTIVE_PROVIDER_ATTEMPT.set(empirical)
+            validation_token = CORE_OWNS_REALIZATION_VALIDATION.set(
+                descriptor.name == "numes" and (detail is None or adaptive))
             try:
                 async with self._provider_quota.admission(descriptor.name, model=descriptor.model):
                     with span("provider_attempt"):
@@ -416,6 +438,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             return await detail.run(realize,descriptor)
                         return await realize(context)
             finally:
+                CORE_OWNS_REALIZATION_VALIDATION.reset(validation_token)
                 INTERACTIVE_PROVIDER_ATTEMPT.reset(surface_token)
                 elapsed = max(0.0, perf_counter() - attempt_started)
                 provider_elapsed += elapsed
@@ -530,6 +553,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 last_failure = "PROVIDERS_IN_BACKOFF"
                 continue
             provider_started = perf_counter()
+            usage = {}
             try:
                 if timeout is not None:
                     if (descriptor.name == "numes"
@@ -540,7 +564,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             timeout=max(0.001, timeout), available_seconds=attempt_available,
                             # Progress grace may use only the assigned window,
                             # never the fallback reserve or an uncharged extension.
-                            reserve_seconds=0.0,
+                            reserve_seconds=0.0, require_progress_for_grace=True,
                         )
                     else:
                         raw_result = await asyncio.wait_for(timed_realize(realize), timeout=max(0.001, timeout))
@@ -549,7 +573,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 raw = dict(raw_result)
                 usage = raw.pop("_usage", {}) if isinstance(raw.get("_usage"), dict) else {}
                 with span("realization_validate"):
-                    validated = RealizationValidator.parse_and_validate(
+                    validate = (RealizationValidator.validate_with_local_recovery
+                                if descriptor.name == "numes" and (detail is None or adaptive)
+                                else RealizationValidator.parse_and_validate)
+                    validated = validate(
                         context, raw, enforce_dialogue_plan=response_semantic_filter_enabled(),
                     )
             except (DeferredRealization, InboundGenerationLost):
@@ -614,6 +641,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 )
                 continue
             except RealizationError as exc:
+                from .realtime_candidates import invalidate_completed_attempt
+                invalidate_completed_attempt(usage.get("request_id"), usage.get("candidate_sequence"))
+                logging.getLogger(__name__).warning(
+                    "core_realization_rejected provider=%s code=%s", descriptor.name, exc.code)
                 last_failure = exc.code
                 failures.append(("temporary", None))
                 self._last_realization_rejection = {

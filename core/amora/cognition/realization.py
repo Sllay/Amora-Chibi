@@ -98,6 +98,34 @@ class RealizationValidator:
         return cls.validate(context, frame)
 
     @classmethod
+    def validate_with_local_recovery(
+        cls, context: CognitiveContext, raw: object, *, enforce_dialogue_plan: bool = True
+    ) -> ValidatedRealization:
+        """Recover only explicit nulls in fields with existing schema defaults.
+
+        Never repair speech, acts, self-choice entries, unknown fields or
+        scheduled/temporal decisions. The full validator remains authoritative.
+        """
+        try:
+            return cls.parse_and_validate(context, raw, enforce_dialogue_plan=enforce_dialogue_plan)
+        except RealizationError as exc:
+            if (exc.code != "REALIZATION_SCHEMA_INVALID" or not isinstance(raw, dict)
+                    or context.temporal_opportunity or "SCHEDULED_REMINDER" in context.reason_codes):
+                raise
+            candidate = dict(raw)
+            for key in ("closing", "self_choices"):
+                if key in candidate and candidate[key] is None:
+                    del candidate[key]
+            if candidate == raw:
+                raise
+            validated = cls.parse_and_validate(
+                context, candidate, enforce_dialogue_plan=enforce_dialogue_plan)
+            return ValidatedRealization(
+                validated.frame, validated.text,
+                (*validated.reason_codes, "REALIZATION_OPTIONAL_NULL_RECOVERED"),
+            )
+
+    @classmethod
     def accept_without_semantic_filter(
         cls, context: CognitiveContext, frame: RealizationFrame
     ) -> ValidatedRealization:

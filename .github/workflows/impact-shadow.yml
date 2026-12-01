@@ -1,0 +1,32 @@
+name: Impact planner shadow
+
+on:
+  pull_request:
+    paths:
+      - 'tools/ci/impact_shadow.py'
+      - 'tests/test_ci_impact_shadow.py'
+      - '.github/workflows/impact-shadow.yml'
+      - 'core/amora/cognition/**'
+      - 'core/amora/messaging/**'
+      - 'docs/engineering/IMPACT_BASED_VALIDATION.md'
+
+permissions:
+  contents: read
+
+jobs:
+  advisory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_ci_impact_shadow.py
+      - name: Advisory plan against PR base (not yet a certified reuse base)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python tools/ci/impact_shadow.py --base "$BASE_SHA" --head HEAD

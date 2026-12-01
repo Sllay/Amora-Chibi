@@ -153,7 +153,7 @@ class GroqCognitiveProvider(BaseGroqCognitiveProvider):
         effective_context = context.model_copy(
             update={"specialist_support": specialist_support}
         ) if specialist_support else context
-        from .context_budget import fit_provider_payload, estimate_payload
+        from .context_budget import fit_adaptive_dialogue, estimate_payload
 
         def build_payload(projected):
             messages = self._messages(projected)
@@ -172,7 +172,7 @@ class GroqCognitiveProvider(BaseGroqCognitiveProvider):
                 "response_format": {"type": "json_object"},
             }
 
-        _, payload = fit_provider_payload(effective_context, build_payload, descriptor=self.descriptor)
+        _, payload = fit_adaptive_dialogue(effective_context, build_payload, descriptor=self.descriptor, provider="groq")
         messages = payload["messages"]
         started = perf_counter()
         timeout = httpx.Timeout(self.timeout_seconds, connect=10.0)
@@ -319,25 +319,29 @@ class GeminiCognitiveProvider(BaseGeminiCognitiveProvider):
         if not key:
             raise ProviderError("GEMINI_API_KEY is not configured")
 
-        payload = self._payload(context)
-        generation = dict(payload.get("generationConfig") or {})
-        generation.update(
-            {
-                "temperature": 0.64,
-                "topP": 0.88,
-                "maxOutputTokens": _dialogue_token_budget(context),
-                "responseMimeType": "application/json",
-            }
-        )
-        payload["generationConfig"] = generation
-        system_instruction = payload.get("systemInstruction") or {"parts": [{"text": ""}]}
-        parts = system_instruction.get("parts") or [{"text": ""}]
-        current = render_trusted_protocol(context, compact_acir=True)
-        parts[0] = {"text": current + "\n\n" + realization_instruction(context, compact_support=True)}
-        system_instruction["parts"] = parts
-        payload["systemInstruction"] = system_instruction
-        from .context_budget import ensure_payload
-        ensure_payload(context, payload, descriptor=self.descriptor)
+        def build(context):
+            payload = self._payload(context)
+            generation = dict(payload.get("generationConfig") or {})
+            generation.update(
+                {
+                    "temperature": 0.64,
+                    "topP": 0.88,
+                    "maxOutputTokens": _dialogue_token_budget(context),
+                    "responseMimeType": "application/json",
+                }
+            )
+            payload["generationConfig"] = generation
+            system_instruction = payload.get("systemInstruction") or {"parts": [{"text": ""}]}
+            parts = system_instruction.get("parts") or [{"text": ""}]
+            current = render_trusted_protocol(context, compact_acir=True)
+            parts[0] = {"text": current + "\n\n" + realization_instruction(context, compact_support=True)}
+            system_instruction["parts"] = parts
+            payload["systemInstruction"] = system_instruction
+    
+            return payload
+
+        from .context_budget import fit_adaptive_dialogue
+        _, payload = fit_adaptive_dialogue(context, build, descriptor=self.descriptor, provider="gemini")
 
         url = f"{self.API_ROOT}/{self.model}:generateContent"
         started = perf_counter()
