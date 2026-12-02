@@ -37,17 +37,22 @@ class EnvelopeBudget:
                 and (self.body_limit_bytes is None or self.body_bytes <= self.body_limit_bytes))
 
 
+def _output_reserve(payload):
+    reserve = next((value for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")
+                    if (value := _positive_int(payload.get(key))) is not None), 0)
+    generation = payload.get("generationConfig")
+    if not reserve and isinstance(generation, dict):
+        reserve = _positive_int(generation.get("maxOutputTokens")) or 0
+    return reserve
+
+
 def measure_envelope(context, payload, *, descriptor=None, ceiling=None, body_ceiling=None):
     """Measure actual JSON bytes, reserve requested output and honor known limits.
 
     Local token budgets are input-only; provider context windows include output.
     Unknown provider limits remain unknown. This estimate is not a tokenizer.
     """
-    reserve = next((value for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")
-                    if (value := _positive_int(payload.get(key))) is not None), 0)
-    generation = payload.get("generationConfig")
-    if not reserve and isinstance(generation, dict):
-        reserve = _positive_int(generation.get("maxOutputTokens")) or 0
+    reserve = _output_reserve(payload)
     limit = int(context.token_budget)
     if ceiling is not None:
         limit = min(limit, int(ceiling))
@@ -91,6 +96,9 @@ GROQ_PAYLOAD_SOFT_CEILING_TOKENS = 5_200
 GROQ_PAYLOAD_HARD_CEILING_TOKENS = 16_384
 GROQ_BASELINE_HARD_CEILING_TOKENS = 7_200
 GROQ_V3_SOFT_CEILING_TOKENS = 12_288
+# Conservative local byte cap below the 43–46 KB field rejections.
+# This is not asserted to be the account's actual API limit.
+GROQ_QWEN_DIALOGUE_BODY_CEILING_BYTES = 40_000
 
 
 def fit_provider_payload(context, make_payload, *, ceiling=GROQ_PAYLOAD_SOFT_CEILING_TOKENS,
@@ -307,13 +315,10 @@ def _fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
     hard = min(configured_hard, default_hard) if configured_hard is not None and default_hard is not None else (configured_hard or default_hard)
     body = configured("_BODY_LIMIT")
     baseline = make_payload(context)
-    # Public free-plan TPM for this exact model is 8000, not the model's
-    # context window. Reserve output and leave a local estimation margin.
-    # The 413 incident does NOT prove the account's actual token quota.
-    if provider == "groq" and baseline.get("model") == "qwen/qwen3.8-27b":
-        preliminary = measure_envelope(context, baseline, descriptor=descriptor)
-        conservative = max(0, min(7200, 7600 - preliminary.output_reserve_tokens))
-        hard = min(hard, conservative) if hard is not None else conservative
+    groq_qwen = provider == "groq" and baseline.get("model") == "qwen/qwen3.8-27b"
+    if groq_qwen:
+        local_body = GROQ_QWEN_DIALOGUE_BODY_CEILING_BYTES
+        body = min(body, local_body) if body is not None else local_body
     before = measure_envelope(context, baseline, descriptor=descriptor,
                               ceiling=hard, body_ceiling=body)
     complex_turn = bool(detailed_output_requested(context) or context.causal_followups
@@ -321,6 +326,13 @@ def _fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
                         or context.temporal_opportunity or context.memories)
     target = (12000 if provider == "numes" else 12288) if complex_turn else (
         4000 if provider == "numes" else 5200)
+    # The public free-tier TPM is a shared rate budget, not proof of this
+    # account's per-request cap. Prefer a small projection when possible,
+    # but do not reject protected evidence solely on that assumption.
+    # Configured input/body limits and known provider limits still bind.
+    if groq_qwen:
+        reserve = max(_output_reserve(baseline), 1400)  # projected Groq dialogue output
+        target = min(target, max(0, min(7200, 7600 - reserve)))
     target = min(target, hard) if hard is not None else target
     if before.fits and before.estimated_input_tokens <= target:
         # No projection is needed: avoid a redundant deep copy, complete
