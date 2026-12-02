@@ -307,6 +307,13 @@ def _fit_adaptive_dialogue(context, make_payload, *, descriptor, provider):
     hard = min(configured_hard, default_hard) if configured_hard is not None and default_hard is not None else (configured_hard or default_hard)
     body = configured("_BODY_LIMIT")
     baseline = make_payload(context)
+    # Public free-plan TPM for this exact model is 8000, not the model's
+    # context window. Reserve output and leave a local estimation margin.
+    # The 413 incident does NOT prove the account's actual token quota.
+    if provider == "groq" and baseline.get("model") == "qwen/qwen3.8-27b":
+        preliminary = measure_envelope(context, baseline, descriptor=descriptor)
+        conservative = max(0, min(7200, 7600 - preliminary.output_reserve_tokens))
+        hard = min(hard, conservative) if hard is not None else conservative
     before = measure_envelope(context, baseline, descriptor=descriptor,
                               ceiling=hard, body_ceiling=body)
     complex_turn = bool(detailed_output_requested(context) or context.causal_followups

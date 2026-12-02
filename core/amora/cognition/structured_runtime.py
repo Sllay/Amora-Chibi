@@ -694,7 +694,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 failure = classify_provider_failure(exc, now=self.clock.now())
                 if empirical and not adaptive and (status is None or status >= 500) and not context_rejection(exc):
                     self._surface_performance.observe(descriptor,workload,perf_counter()-provider_started,False)
-                last_failure = failure.code if is_durable else type(exc).__name__
+                # Keep canonical failure classification even on legacy HTTP.
+                # Raw provider error strings may echo private input.
+                last_failure = failure.code if isinstance(exc, ProviderError) or is_durable else type(exc).__name__
                 category = ("context" if context_rejection(exc) else
                             "configuration" if status in {401, 403, 404} else "temporary")
                 failures.append((category, failure.retry_after_seconds))
