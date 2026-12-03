@@ -393,7 +393,7 @@ class GeminiCognitiveProvider(BaseGeminiCognitiveProvider):
 
 def _dialogue_token_budget(context: CognitiveContext) -> int:
     from .surface_performance import detailed_output_requested
-    if context._fiction_scene is not None:
+    if getattr(context, "_fiction_scene", None) is not None:
         return 2400
     if detailed_output_requested(context):
         return 2200

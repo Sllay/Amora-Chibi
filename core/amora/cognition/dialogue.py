@@ -207,7 +207,7 @@ class DialogueOrchestrator:
                 reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "REFLECTION_MODE"],
             )
 
-        if context._fiction_scene is not None:
+        if getattr(context, "_fiction_scene", None) is not None:
             return DialoguePlan(
                 act=DialogueAct.CONTINUE_TOPIC,
                 objective="write a complete fictional scene segment; keep the owner's agency",

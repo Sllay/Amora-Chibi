@@ -93,7 +93,7 @@ class RealizationValidator:
                     raise RealizationError("TEMPORAL_SILENCE_INVALID", "silence must be a single nonverbal decision")
                 return ValidatedRealization(frame, "", ("TEMPORAL_SILENCE_CHOSEN",))
             return cls.validate(context, frame)
-        if context._fiction_scene is not None:
+        if getattr(context, "_fiction_scene", None) is not None:
             from .fiction_scene import RENDERED_REASON
             kinds = [move.kind for move in frame.moves]
             if frame.self_choices or frame.closing == RealizationClosing.QUESTION:
@@ -315,7 +315,7 @@ class RealizationValidator:
 
 
 def realization_instruction(context: CognitiveContext, *, compact_support: bool = False) -> str:
-    if context._fiction_scene is not None:
+    if getattr(context, "_fiction_scene", None) is not None:
         capsule = json.dumps(context._fiction_scene, ensure_ascii=False, separators=(",", ":"))
         return (
             "Modo Cena: escreva ficção em português brasileiro, na voz da Amora em primeira pessoa. "
