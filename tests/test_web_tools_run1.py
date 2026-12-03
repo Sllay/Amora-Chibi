@@ -238,6 +238,17 @@ async def test_quick_search_tries_another_result_after_an_empty_redirect():
         (1, "failed"), (2, "read"), (3, "read"), (4, "found")]
     assert (await navigator.research("abre o link 2", "owner-dm"))["sources"][0]["url"] == links[1]
 
+    # With no time left for another fetch, retain the verified first result.
+    class TightBudgetNavigator(WebNavigator):
+        def research_timeout_seconds(self, intent):
+            return 0.5
+
+    tight = TightBudgetNavigator(fetch_page=fetch, search=lookup)
+    partial = await tight.research("Pesquisa Godot no Android e me manda dois links", "owner-dm")
+    assert [s["url"] for s in partial["sources"]] == links[1:2]
+    assert [(r["number"], r["state"]) for r in partial["references"]] == [
+        (1, "failed"), (2, "read"), (3, "found"), (4, "found")]
+
 
 @pytest.mark.asyncio
 async def test_private_and_missing_web_requests_do_not_fetch():

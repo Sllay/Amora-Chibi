@@ -1000,13 +1000,18 @@ class WebNavigator:
             _LOG.warning("WEB_WORKSPACE_READ_FAILED")
             return {}
 
+    def research_timeout_seconds(self, intent: WebIntent | None) -> float:
+        return 16.0 if (self.reader is not None or self.browser is not None
+                        or (intent is not None and intent.depth == "deep")) else 11.0
+
     async def research(self, text: str, session_id: str | None) -> dict[str, Any] | None:
         intent = parse_web_intent(text)
         if intent is None:
             return None
+        deadline = asyncio.get_running_loop().time() + self.research_timeout_seconds(intent)
         if session_id:
             self._hydrate_workspace(session_id)
-        result = await self._research_intent(text, session_id, intent)
+        result = await self._research_intent(text, session_id, intent, deadline=deadline)
         if result is not None and session_id:
             notebook = self._workspace_notebook(session_id)
             if notebook:
@@ -1014,7 +1019,7 @@ class WebNavigator:
         return result
 
     async def _research_intent(self, text: str, session_id: str | None,
-                               intent: WebIntent) -> dict[str, Any] | None:
+                               intent: WebIntent, *, deadline: float) -> dict[str, Any] | None:
         if not session_id:
             return {"action": intent.action, "status": "unavailable", "reason": "WEB_SESSION_REQUIRED",
                     "sources": [], "references": []}
@@ -1370,9 +1375,12 @@ class WebNavigator:
             # failed, was an empty redirect, or resolved to the same source.
             # Keep the original list numbering and never count unread pages.
             extra = next((i for i in range(len(validated)) if i not in states), None)
-            if len(sources) < 2 and extra is not None:
+            # Reserve time to record and project the evidence we already have.
+            extra_budget = min(5.0, deadline - asyncio.get_running_loop().time() - 1.0)
+            if len(sources) < 2 and extra is not None and extra_budget > 0:
                 try:
-                    page = await asyncio.wait_for(self._read_page(validated[extra]["url"]), timeout=5.0)
+                    page = await asyncio.wait_for(
+                        self._read_page(validated[extra]["url"]), timeout=extra_budget)
                 except Exception as exc:
                     # As with gather(return_exceptions=True), a failed
                     # alternate must not discard previously verified pages.

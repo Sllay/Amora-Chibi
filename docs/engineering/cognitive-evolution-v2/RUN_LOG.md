@@ -477,7 +477,8 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   escopo, exclusão da mensagem atual e estados terminais. Sem migração.
 - Web: a busca rápida agora rejeita páginas curtas de redirecionamento sem conteúdo
   e tenta até uma referência alternativa já ranqueada (5 s) se faltarem duas
-  fontes distintas. Preserva a numeração e não conta páginas não lidas.
+  fontes distintas, apenas se houver margem no orçamento global. Preserva a
+  numeração e não conta páginas não lidas.
   A pesquisa real ainda requer revalidação; não há garantia de uma segunda
   fonte quando a busca só retorna uma.
 - Testes locais focados SQLite/PG18: 158 passaram. CI e Discord físico pendentes
