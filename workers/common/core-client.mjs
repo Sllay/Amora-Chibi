@@ -119,7 +119,7 @@ export class MessagingCoreClient {
     });
   }
 
-  presenceControl({ action, senderIdentifiers, timeoutMs = MIN_PRESENCE_CONTROL_TIMEOUT_MS }) {
+  presenceControl({ action, senderIdentifiers, verifyDiscordOwner = false, timeoutMs = MIN_PRESENCE_CONTROL_TIMEOUT_MS }) {
     const effectiveTimeoutMs = Math.max(
       MIN_PRESENCE_CONTROL_TIMEOUT_MS,
       Number(timeoutMs) || MIN_PRESENCE_CONTROL_TIMEOUT_MS,
@@ -132,6 +132,7 @@ export class MessagingCoreClient {
         account_scope: this.accountScope,
         action,
         sender_identifiers: senderIdentifiers,
+        ...(verifyDiscordOwner ? { verify_discord_owner: true } : {}),
       },
     });
   }

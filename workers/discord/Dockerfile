@@ -9,6 +9,9 @@ RUN apk add --no-cache vips-tools ffmpeg && \
     command -v vipsthumbnail && command -v ffmpeg && \
     addgroup -g 10001 amora && adduser -D -u 10001 -G amora amora
 
+COPY workers/discord/package*.json ./workers/discord/
+RUN npm ci --prefix workers/discord --omit=dev --ignore-scripts --no-audit --no-fund
+
 COPY --chown=10001:10001 workers/common ./workers/common
 COPY --chown=10001:10001 workers/discord ./workers/discord
 # Copy only encrypted payload from a BuildKit secret mount; never a raw .env.

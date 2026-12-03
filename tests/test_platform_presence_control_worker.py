@@ -88,3 +88,36 @@ def test_worker_presence_control_resolves_canonical_person_and_never_grants_auth
             ).status_code == 403
     finally:
         core.close()
+
+
+def test_voice_pilot_verification_rejects_untrusted_bindings_and_non_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", "m" * 48)
+    core = AmoraCore.bootstrap(clock=SimulatedClock())
+    try:
+        verified, observed, nonowner = "111111111111111111", "222222222222222222", "333333333333333333"
+        _bind(core, "PERSON_BK", verified)
+        _bind(core, "PERSON_LUCAS", nonowner)
+        core.profiles.upsert_binding(PlatformIdentityBinding(
+            platform=PlatformKind.DISCORD, identifier_type="discord_user_id",
+            external_actor_id=observed, entity_id="PERSON_BK", account_scope="primary",
+            trust=BindingTrust.OBSERVED, confidence=0.8,
+        ))
+        route = "/v1/messaging/worker/presence-control"
+        headers = {"Authorization": "Bearer " + "m" * 48}
+        with TestClient(create_api(core)) as client:
+            verify = lambda actor, action="status", **kwargs: client.post(
+                route, headers=headers,
+                json={**_payload(actor, action), "verify_discord_owner": True, **kwargs},
+            )
+            assert verify(verified).json() == {"verified_discord_owner": True}
+            assert verify(observed).json() == {"verified_discord_owner": False}
+            assert verify(nonowner).json() == {"verified_discord_owner": False}
+            assert verify(verified, "connect").json() == {"verified_discord_owner": False}
+            assert verify(verified, account_scope="other").json() == {"verified_discord_owner": False}
+            assert verify(verified, sender_identifiers=_payload(verified, "status")["sender_identifiers"] * 2).json() == {
+                "verified_discord_owner": False,
+            }
+            assert core.platform_presence.snapshot(MessagingPlatform.DISCORD).desired_connected is False
+    finally:
+        core.close()

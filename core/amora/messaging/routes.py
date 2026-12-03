@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from .explicit_memory import OWNER_ENTITY_ID
 from .generation_lifecycle import InboundGenerationBusy
 from .models import (
     ExternalActorRef,
@@ -73,6 +74,7 @@ class WorkerPresenceControlRequest(BaseModel):
     account_scope: str = Field(default="primary", min_length=1, max_length=96)
     action: PresenceControlAction
     sender_identifiers: list[ExternalActorRef] = Field(min_length=1, max_length=6)
+    verify_discord_owner: bool = False
 
 
 class PresenceAuthorityRequest(BaseModel):
@@ -249,6 +251,31 @@ def register_messaging_routes(app, core, require_auth) -> None:
 
     @app.post("/v1/messaging/worker/presence-control", dependencies=[Depends(require_auth)])
     def messaging_worker_presence_control(payload: WorkerPresenceControlRequest):
+        if payload.verify_discord_owner:
+            # A narrow, read-only request used by the off-by-default Discord
+            # call pilot. A general presence authority is not the owner.
+            ref = payload.sender_identifiers[0]
+            actor = None
+            if (payload.platform == MessagingPlatform.DISCORD and len(payload.sender_identifiers) == 1
+                    and ref.identifier_type == "discord_user_id"):
+                actor = core.profiles.resolve_actor(
+                    platform="discord", identifier_type=ref.identifier_type,
+                    external_actor_id=ref.external_actor_id, account_scope=payload.account_scope,
+                )
+            verified = (
+                payload.platform == MessagingPlatform.DISCORD
+                and payload.action == PresenceControlAction.STATUS
+                and len(payload.sender_identifiers) == 1
+                and ref.identifier_type == "discord_user_id"
+                and actor is not None
+                and actor.id == OWNER_ENTITY_ID
+                and core.profiles.has_verified_discord_binding(
+                    entity_id=OWNER_ENTITY_ID, identifier_type=ref.identifier_type,
+                    external_actor_id=ref.external_actor_id, account_scope=payload.account_scope,
+                )
+                and core.profiles.can_control_platform_presence(OWNER_ENTITY_ID)
+            )
+            return {"verified_discord_owner": verified}
         speaker_entity_id = None
         for ref in sorted(payload.sender_identifiers, key=lambda item: item.confidence, reverse=True):
             entity = core.profiles.resolve_actor(

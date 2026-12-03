@@ -333,3 +333,41 @@ Somente depois desta matriz passar com rede real o status muda de `STAGING PENDI
 ## Fora de escopo: Discord Voice
 
 Call/voz exige subsistema próprio (Voice Gateway, transporte de mídia, speaker streams, Opus e requisitos atuais de criptografia do Discord). Não adicionar áudio improvisado neste worker textual.
+
+### Piloto de chamada (Run 5, desativado)
+
+O comando existente `/amora` só oferece **Piloto de chamada: entrar/sair**
+quando as quatro variáveis abaixo são válidas. O piloto permite estabelecer
+uma conexão em um único canal de voz de staging, sem tocar ou receber áudio.
+Não altera o fluxo textual nem o TTS para mensagens.
+
+| Variável | Requisito |
+| --- | --- |
+| `AMORA_DISCORD_VOICE_PILOT_ENABLED` | `1` explicitamente; ausência mantém desligado |
+| `AMORA_DISCORD_VOICE_PILOT_GUILD_ID` | Snowflake do servidor, igual a `DISCORD_TEST_GUILD_ID` |
+| `AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID` | Snowflake do único canal de voz de staging |
+| `AMORA_DISCORD_VOICE_PILOT_OWNER_ID` | Snowflake do dono, associado ao perfil proprietário e confirmado no Core |
+
+Os IDs devem ser reais; não inclua exemplos numéricos nem use a produção como
+staging. O canal não é selecionado a partir de texto ou de um argumento do
+comando. O Discord deve conceder ao bot `View Channel` e `Connect` somente
+no canal de teste desejado. O Worker entra com microfone e escuta desligados
+e encerra a sessão em até cinco minutos. Uma perda de conexão não inicia
+outra sessão automaticamente. As respostas do comando são efêmeras.
+
+Validação sem Discord:
+
+```sh
+npm ci --prefix workers/discord --omit=dev --ignore-scripts
+AMORA_DAVE_NATIVE_SMOKE=1 node --test tests/discord_voice_pilot.test.mjs
+pytest tests/test_platform_presence_control_worker.py
+```
+
+Em staging, uma sessão controlada precisa confirmar DAVE, acesso ao gateway
+de voz e tráfego UDP; nenhum teste local certifica a rede do host. Não há
+integração com Fish para call. O envio de áudio Fish no chat é independente.
+`voice-segments.mjs` só é exercitado com pacotes sintéticos e não é chamado
+no Worker: para habilitar escuta seria necessário conceder e verificar
+consentimento individual, informado e limitado à chamada e ao provedor STT,
+com cancelamento em mudanças de participantes, revogação ou perda de
+conexão. Não há gravação, persistência ou envio para STT.
