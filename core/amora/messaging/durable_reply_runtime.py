@@ -485,13 +485,15 @@ class DurableReplyRuntime:
             if decision is None:
                 await self.call("block", claim, ReplyReason.AUTHORIZATION_REVOKED)
                 return
+            from amora.cognition.fiction_scene import SCENE_KEY
+            request._fiction_authorized = SCENE_KEY in request.metadata
             prepared = await self.call("prepared", claim.turn_id, claim.token)
             if prepared is None:
                 await self.service.cognition.record_turn_decision_async(request,
                     "TAKE_TURN", ["DURABLE_REPLY_REAUTHORIZED"], 1.0)
                 if claim.attempts == 1:
                     appraise = getattr(self.service.conversation, "_appraise_interaction", None)
-                    if callable(appraise):
+                    if SCENE_KEY not in request.metadata and callable(appraise):
                         await appraise(request.text, speaker_id=request.speaker_id,
                             addressee_id="ENTITY_AMORA", source_event_id=request.turn_id,
                             privacy_scope=request.privacy_scope, metadata=request.metadata)

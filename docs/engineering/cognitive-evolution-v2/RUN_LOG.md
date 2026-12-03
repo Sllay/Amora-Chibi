@@ -569,3 +569,12 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   indisponível, pulando OneAI e preservando o contexto para Groq. Sem alterar
   modelo preferido, ampliar compartilhamento ou migrar/apagar dados.
   CI e reteste físico são gates independentes.
+
+### Modo Cena na DM do proprietário — continuidade ficcional V1
+
+- Solicitação: cenas detalhadas em português, com percurso narrado e retomada a partir do ponto já entregue, sem transferir essa extensão para a conversa comum.
+- O Core distingue abertura explícita de cena, continuação de uma cena realmente entregue e conversa comum. O início fica restrito a texto na DM Discord verificada e consentida de BK; nenhum novo acesso a grupo, visão, web ou provider.
+- A ficha traz a premissa e o trecho final do último envio confirmado naquela DM; não lê rascunho, outra sessão, mensagem invalidada ou resposta de falha. O contexto comum não trata a ficção como fato. O turno não solicita reflexão nem avaliação afetiva; estado canônico, banco e providers não mudam.
+- Transporte mantém os parágrafos; o plano autoriza narração e uma resposta curta de indisponibilidade. Testes usam dados fictícios e exercitam o começo/fim na praia, o ACK, retomada, isolamento entre DMs, metadados falsificados e o caminho de geração durável.
+- Certificação live: pendente até CI e prova de uso na DM. O conteúdo e a qualidade criativa de uma geração real não são provados por uma resposta simulada.
+- Correção de CI no PR #415: o novo ramo de narração respeita os contextos mínimos legados usados pelo validador de recuperação; ausência do campo ficcional não altera o contrato preexistente.

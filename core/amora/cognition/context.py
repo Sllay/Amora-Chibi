@@ -196,6 +196,8 @@ class ContextCompiler:
                               MEMORY_ONLY_REASON,
                               "REMOTE_CONTEXT_ALLOWED" if remote else "REMOTE_CONTEXT_BLOCKED"],
             )
+        from .fiction_scene import SCENE_KEY, SCENE_REASON, scene_payload
+        fiction = scene_payload(request) if remote and visibility == "private" else None
         profile = configured_profile()
         profile_text(profile)  # integrity and configuration validated before provider work
         shared = visibility != "private"
@@ -205,6 +207,8 @@ class ContextCompiler:
         if shared:
             profile = "core-v1"
         reasons = ["CANONICAL_STATE_OUTSIDE_PROVIDER", "REMOTE_CONTEXT_ALLOWED" if remote else "REMOTE_CONTEXT_BLOCKED"]
+        if fiction:
+            reasons.append(SCENE_REASON)
         if shared and configured != profile:
             reasons.append("SHARED_PROFILE_ISOLATED")
         if (not shared and request.speaker_id == "PERSON_BK"
@@ -350,7 +354,9 @@ class ContextCompiler:
                 "durable_memory_reflection", "explicit_memory_request",
                 "memory_disclosure_request", "explicit_memory_recall", "speech_device_id"))
         )
-        hits = projection.recall(query) if use_projection else self.memory.recall(query)
+        # A fictional premise isn't a factual recall query. Keep the character's
+        # normal voice but don't retrieve real episodic memories for the scene.
+        hits = [] if fiction else (projection.recall(query) if use_projection else self.memory.recall(query))
         from amora.memory.behavioral_resolution import resolve_behavioral_guidance
         feedback_candidates = []
         guidance: list[ContextMemory] = []
@@ -455,6 +461,8 @@ class ContextCompiler:
                 message, remote=remote, recipient_id=request.speaker_id
             ):
                 continue
+            if message.metadata.get(SCENE_KEY) or message.metadata.get("fictional_output"):
+                continue  # Fiction never becomes ordinary evidence or factual dialogue context.
             if message.metadata.get("cognitive_mode") == "autonomous_initiation" and message.speaker_id != "ENTITY_AMORA":
                 continue
             text = message.spoken_text or message.normalized_text or message.raw_text
@@ -624,6 +632,8 @@ class ContextCompiler:
         # Trusted speaker identity is application-generated metadata. It contains
         # no platform handle/snowflake and therefore gives providers the canonical
         # person/name without leaking the external account identifier.
+        if fiction:
+            context._fiction_scene = fiction
         if speaker_identity is not None:
             context.dialogue_plan["speaker_identity"] = speaker_identity
         with span("dialogue_initial"):

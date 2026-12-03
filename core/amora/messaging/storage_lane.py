@@ -41,6 +41,9 @@ class MessagingStorageWorker:
     def get_audit(self, **kwargs):
         return self.store.get_audit(**kwargs)
 
+    def get_outbound(self, outbound_id):
+        return self.store.get_outbound(outbound_id)
+
     def append_audit(self, audit):
         return self.store.append_audit(audit)
 
@@ -91,7 +94,7 @@ class MessagingStorageWorker:
 
 class MessagingStorageLane(OwnedStorageLane):
     trace_name = "messaging_db_lane"
-    allowed = frozenset({"claim", "renew", "release", "prepared", "get_audit", "append_audit", "persist_reply", "reply_job", "visual_checkpoint", "realtime_receipt"})
+    allowed = frozenset({"claim", "renew", "release", "prepared", "get_audit", "get_outbound", "append_audit", "persist_reply", "reply_job", "visual_checkpoint", "realtime_receipt"})
 
     def __init__(self, database, clock):
         super().__init__(thread_name="amora-messaging-db")
