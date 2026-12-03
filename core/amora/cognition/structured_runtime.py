@@ -304,8 +304,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
             try:
                 evidence = await asyncio.wait_for(
                     navigator.research(request.text, request.session_id),
-                    timeout=16.0 if (navigator.reader is not None or navigator.browser is not None
-                                     or (web_intent is not None and web_intent.depth == "deep")) else 11.0,
+                    timeout=navigator.research_timeout_seconds(web_intent),
                 )
             except Exception:
                 evidence = {"action": "unknown", "status": "failed",

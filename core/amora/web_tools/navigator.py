@@ -792,7 +792,9 @@ class WebNavigator:
             "enable javascript", "javascript is required",
             "ativar o javascript", "habilite javascript",
             "loading...", "just a moment", "checking your browser",
-        ))
+        )) or (len(text) <= 300 and re.match(
+            r"^\s*(?:redirecting\b|you are being redirected\b|redirecionando\b)", text,
+        ) is not None)
 
     async def _read_page(self, url: str, *, force_browser: bool = False) -> dict[str, Any]:
         _public_url(url)  # Private literals fail before invoking any vendor.
@@ -998,13 +1000,18 @@ class WebNavigator:
             _LOG.warning("WEB_WORKSPACE_READ_FAILED")
             return {}
 
+    def research_timeout_seconds(self, intent: WebIntent | None) -> float:
+        return 16.0 if (self.reader is not None or self.browser is not None
+                        or (intent is not None and intent.depth == "deep")) else 11.0
+
     async def research(self, text: str, session_id: str | None) -> dict[str, Any] | None:
         intent = parse_web_intent(text)
         if intent is None:
             return None
+        deadline = asyncio.get_running_loop().time() + self.research_timeout_seconds(intent)
         if session_id:
             self._hydrate_workspace(session_id)
-        result = await self._research_intent(text, session_id, intent)
+        result = await self._research_intent(text, session_id, intent, deadline=deadline)
         if result is not None and session_id:
             notebook = self._workspace_notebook(session_id)
             if notebook:
@@ -1012,7 +1019,7 @@ class WebNavigator:
         return result
 
     async def _research_intent(self, text: str, session_id: str | None,
-                               intent: WebIntent) -> dict[str, Any] | None:
+                               intent: WebIntent, *, deadline: float) -> dict[str, Any] | None:
         if not session_id:
             return {"action": intent.action, "status": "unavailable", "reason": "WEB_SESSION_REQUIRED",
                     "sources": [], "references": []}
@@ -1343,23 +1350,42 @@ class WebNavigator:
                 *(self._read_page(validated[i]["url"]) for i in chosen),
                 return_exceptions=True,
             )
-            sources = [
-                {
-                    **{key: page[key] for key in ("url", "title", "text", "fetched_at", "status")},
-                    **({"retrieval": page["retrieval"]} if page.get("retrieval") else {}),
-                }
-                for page in fetched if isinstance(page, dict) and page.get("status") == "opened"
-                and not self._needs_browser(page)
-            ]
+            sources = []
+            read_urls = set()
             states = {}
-            for i, page in zip(chosen, fetched):
+
+            def record_read(i, page):
                 if isinstance(page, dict) and page.get("status") == "opened" and not self._needs_browser(page):
                     states[i] = {"state": "read"}
+                    if page["url"] not in read_urls:
+                        read_urls.add(page["url"])
+                        sources.append({
+                            **{key: page[key] for key in ("url", "title", "text", "fetched_at", "status")},
+                            **({"retrieval": page["retrieval"]} if page.get("retrieval") else {}),
+                        })
                 else:
                     states[i] = {"state": "failed", "failure_reason":
                                  page.code if isinstance(page, WebFetchError) else
                                  "WEB_TIMEOUT" if isinstance(page, TimeoutError) else
                                  "WEB_PAGE_CONTENT_UNAVAILABLE"}
+
+            for i, page in zip(chosen, fetched):
+                record_read(i, page)
+            # One short attempt on another ranked listing if a selected page
+            # failed, was an empty redirect, or resolved to the same source.
+            # Keep the original list numbering and never count unread pages.
+            extra = next((i for i in range(len(validated)) if i not in states), None)
+            # Reserve time to record and project the evidence we already have.
+            extra_budget = min(5.0, deadline - asyncio.get_running_loop().time() - 1.0)
+            if len(sources) < 2 and extra is not None and extra_budget > 0:
+                try:
+                    page = await asyncio.wait_for(
+                        self._read_page(validated[extra]["url"]), timeout=extra_budget)
+                except Exception as exc:
+                    # As with gather(return_exceptions=True), a failed
+                    # alternate must not discard previously verified pages.
+                    page = exc
+                record_read(extra, page)
             # Each selected reference has its own evidence state, including redirects.
             # Unselected search listings remain found, not read.
             return self._record_delivery(session_id, {

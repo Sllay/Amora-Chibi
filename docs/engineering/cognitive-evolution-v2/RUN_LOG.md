@@ -463,3 +463,23 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   provar áudio recebido e resposta de voz Fish. Calls de grupo vêm depois
   com identidade por falante, sobreposição, consentimento e áudio real.
   Agente auxiliar de tarefas é experimento separado, não requisito do piloto.
+
+### Regressões da bateria física no Discord (03/12)
+
+- Visão: dois anexos em mensagens distintas foram analisados. A descrição da segunda
+  chegou à resposta, mas a realização a tratou como revisão da primeira e trocou
+  o referente da legenda. O protocolo agora ancora o anexo no turno atual e não
+  infere identidade pela semelhança. Sem repassar pixels ao modelo de diálogo.
+- Grupo: a entrada real falhou com HTTP 500 / PostgresRuntimeError. Reproduzido no
+  PG18 sintético com duas mensagens diretas no mesmo canal: faltavam duas formas
+  estáticas do UPDATE que encerra turnos pendentes no registro SQL revisado.
+  Adicionadas as formas por falante e por sessão (mudança de foco), conservando
+  escopo, exclusão da mensagem atual e estados terminais. Sem migração.
+- Web: a busca rápida agora rejeita páginas curtas de redirecionamento sem conteúdo
+  e tenta até uma referência alternativa já ranqueada (5 s) se faltarem duas
+  fontes distintas, apenas se houver margem no orçamento global. Preserva a
+  numeração e não conta páginas não lidas.
+  A pesquisa real ainda requer revalidação; não há garantia de uma segunda
+  fonte quando a busca só retorna uma.
+- Testes locais focados SQLite/PG18: 158 passaram. CI e Discord físico pendentes
+  na revisão publicada para validação.

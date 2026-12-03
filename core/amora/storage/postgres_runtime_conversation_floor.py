@@ -102,4 +102,29 @@ def conversation_floor_statements() -> dict[str, ReviewedStatement]:
                expires_at=NULL,anchor_message_id=NULL,
                response_source_message_id=NULL,reason=NULL""",3,
     )
+    # The social floor retires older pending turns on a new direct
+    # message or a shift away from Amora. The actor-specific form must not
+    # retire somebody else's pending turn, and neither touches terminal turns.
+    add(
+        """UPDATE conversation_runtime_turns
+           SET state=?, revision=revision+1, updated_at=?, cancellation_reason=?
+           WHERE session_id=? AND source_message_id<>?
+             AND state NOT IN ('delivered', 'cancelled', 'superseded', 'failed')""",
+        """UPDATE amora_pg_v18_lab.conversation_runtime_turns
+           SET state=%s, revision=revision+1, updated_at=%s, cancellation_reason=%s
+           WHERE session_id=%s AND source_message_id<>%s
+             AND state NOT IN ('delivered', 'cancelled', 'superseded', 'failed')""",5,
+    )
+    add(
+        """UPDATE conversation_runtime_turns
+           SET state=?, revision=revision+1, updated_at=?, cancellation_reason=?
+           WHERE session_id=? AND source_message_id<>?
+             AND state NOT IN ('delivered', 'cancelled', 'superseded', 'failed')
+             AND speaker_actor_ref=?""",
+        """UPDATE amora_pg_v18_lab.conversation_runtime_turns
+           SET state=%s, revision=revision+1, updated_at=%s, cancellation_reason=%s
+           WHERE session_id=%s AND source_message_id<>%s
+             AND state NOT IN ('delivered', 'cancelled', 'superseded', 'failed')
+             AND speaker_actor_ref=%s""",6,
+    )
     return m

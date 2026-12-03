@@ -84,6 +84,28 @@ def test_multimodal_instruction_distinguishes_real_evidence_from_missing_pixels(
     assert "nunca alegue ter visto" in missing
 
 
+def test_current_lookalike_does_not_rewrite_prior_image_or_caption_referent():
+    caption = "O primeiro chibi sou eu; você é essa aqui."
+    observation = {
+        "status": "analyzed", "source": "vision_model",
+        "description": "Chibi com olhos vermelhos e pupilas em losango.",
+        "confidence": 0.92,
+    }
+    instruction = realization_instruction(context(caption, visual_observation=observation))
+    assert "pertence à mensagem atual" in instruction
+    assert "não prova que é o mesmo arquivo, personagem ou versão" in instruction
+    assert "Não apresente uma diferença do novo anexo como correção" in instruction
+    assert "'você é essa aqui' identifica o atual como Amora" in instruction
+
+    # A history-only observation must not be described as a new attachment.
+    historical = {"observation_version": 4, "status": "analyzed", "historical": observation}
+    assert "pertence à mensagem atual" not in realization_instruction(
+        context("Qual era a imagem anterior?", visual_observation=historical))
+    bound_pair = {**historical, "current": observation}
+    assert "pertence à mensagem atual" in realization_instruction(
+        context(caption, visual_observation=bound_pair))
+
+
 def test_image_http_guard_includes_unchanged_vision_and_cognition_budgets():
     from amora.security import http_processing_deadline_seconds
     from amora.messaging.service import (

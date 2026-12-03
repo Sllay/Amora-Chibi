@@ -121,6 +121,23 @@ async def test_pg18_full_discord_like_inbound_identity_outbound_and_restart(
                 # unrelated group's context or grant a publication right.
                 group=_incoming(id="pg18-group-check",channel=ChannelType.GROUP)
                 observed=await restarted.messaging.receive(group)
+                assert observed.decision.action == RoutingAction.RESPOND
+                assert len(observed.outbound) == 1
+                native_mention = _incoming(id="pg18-native-mention", channel=ChannelType.GROUP).model_copy(
+                    update={"text": "<@333333333333333333> ola", "mentions_amora": True,
+                            "remote_processing_allowed": True})
+                mentioned = await restarted.messaging.receive(native_mention)
+                assert mentioned.decision.action == RoutingAction.RESPOND
+                assert "GROUP_NATIVE_MENTION_AMORA" in mentioned.decision.reason_codes
+                assert len(mentioned.outbound) == 1
+                assert all("pg18-owner-inbound" not in m.text for m in mentioned.outbound)
+                other_mention = _incoming(id="pg18-other-mention", channel=ChannelType.GROUP).model_copy(
+                    update={"text": "<@444444444444444444> ola",
+                            "mentioned_actor_ids": ["444444444444444444"]})
+                shifted = await restarted.messaging.receive(other_mention)
+                assert shifted.decision.action == RoutingAction.CONTEXT_ONLY
+                assert "FLOOR_SHIFTED_AWAY" in shifted.decision.reason_codes
+                assert not shifted.outbound
                 assert all(
                     "pg18-owner-inbound" not in m.text
                     for m in observed.outbound
