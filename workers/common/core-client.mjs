@@ -158,21 +158,31 @@ export class MessagingCoreClient {
     });
   }
 
-  async discordVoiceAttachment(messageId, lease) {
-    const path = `/v1/messaging/worker/outbound/${encodeURIComponent(messageId)}/discord-voice`;
+  discordVoiceAttachment(messageId, lease) {
+    return this.fetchDiscordWav(`/v1/messaging/worker/outbound/${encodeURIComponent(messageId)}/discord-voice`,
+      { account_scope: this.accountScope, lease }, 4 * 1024 * 1024);
+  }
+
+  discordCallProbe({ actorId, guildId, channelId }) {
+    if (this.platform !== 'discord') throw new Error('DISCORD_CALL_PLATFORM_REQUIRED');
+    return this.fetchDiscordWav('/v1/messaging/worker/discord-call-probe',
+      { account_scope: this.accountScope, actor_id: actorId, guild_id: guildId, channel_id: channelId },
+      768 * 1024);
+  }
+
+  async fetchDiscordWav(path, data, limit) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 22_000);
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {
         method: 'POST', redirect: 'error', signal: controller.signal,
         headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_scope: this.accountScope, lease }),
+        body: JSON.stringify(data),
       });
       if (!response.ok) {
         await response.body?.cancel();
         throw new MessagingCoreError('Discord voice unavailable', { status: response.status });
       }
-      const limit = 4 * 1024 * 1024;
       const size = Number(response.headers.get('content-length'));
       if (response.headers.get('content-type') !== 'audio/wav' ||
           !Number.isInteger(size) || size < 44 || size > limit || !response.body) {

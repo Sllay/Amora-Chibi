@@ -32,7 +32,7 @@ def request_topic(text: str) -> str | None:
     return (match.group("topic") or "").strip() if match else None
 
 
-def render_attachment(item, secrets) -> bytes:
+def render_attachment(item, secrets, *, max_bytes=VOICE_MAX_BYTES, max_seconds=45) -> bytes:
     """Fish receives only the realized short message and the configured clone."""
     text = item.text.strip()
     if (not text or len(text) > VOICE_MAX_CHARS or not public_text_allowed(text)
@@ -44,10 +44,10 @@ def render_attachment(item, secrets) -> bytes:
             text=text, target_id="PERSON_BK", created_at=item.created_at,
             privacy_scope=PrivacyScope.PERSONAL, metadata={"remote_tts_allowed": True},
         )
-        wav = backend.render_fish_only(utterance, max_bytes=VOICE_MAX_BYTES).wav_bytes
+        wav = backend.render_fish_only(utterance, max_bytes=max_bytes).wav_bytes
         with wave.open(io.BytesIO(wav), "rb") as audio:
             frames = audio.getnframes()
-            if (frames > 45 * audio.getframerate()
+            if (frames > max_seconds * audio.getframerate()
                     or len(audio.readframes(frames)) != frames * audio.getnchannels() * audio.getsampwidth()):
                 raise ValueError("DISCORD_VOICE_WAV_INCOMPLETE")
         return wav

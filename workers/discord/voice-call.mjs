@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+
 const ENV = 'AMORA_DISCORD_VOICE_PILOT';
 const VOICE_STATE = 1 << 7;
 const WAIT_MS = 12_000;
@@ -26,12 +28,14 @@ export async function loadDiscordVoiceDriver() {
 }
 
 export class DiscordVoicePilot {
-  constructor({ config, authorize, checkChannel, loadDriver = loadDiscordVoiceDriver, report = () => {},
+  constructor({ config, authorize, checkChannel, playback = false, renderProbe, loadDriver = loadDiscordVoiceDriver, report = () => {},
     waitMs = WAIT_MS, sessionMs = SESSION_MS }) {
     this.config = config;
     this.intent = config ? VOICE_STATE : 0;
     this.authorize = authorize;
     this.checkChannel = checkChannel;
+    this.playback = playback;
+    this.renderProbe = renderProbe;
     this.loadDriver = loadDriver;
     this.report = report;
     this.waitMs = waitMs;
@@ -48,7 +52,8 @@ export class DiscordVoicePilot {
         || !gateway?.isCurrent() || !isDiscordSnowflake(gateway.botId)) return 'unavailable';
     if (command.actorId !== this.config.ownerId) return 'denied';
     if (command.actorId === gateway.botId) return 'denied';
-    if (!['call_join', 'call_leave'].includes(command.action)) return 'unavailable';
+    if (!['call_join', 'call_leave', 'call_join_playback', 'call_play_sample'].includes(command.action)) return 'unavailable';
+    if (['call_join_playback', 'call_play_sample'].includes(command.action) && !this.playback) return 'unavailable';
     const epoch = this.epoch;
     try {
       if (await this.authorize(command.actorId) !== true) return 'denied';
@@ -58,7 +63,8 @@ export class DiscordVoicePilot {
       this.stop();
       return 'left';
     }
-    if (this.pending || this.session) return 'busy';
+    if (command.action === 'call_play_sample') return this.playProbe(command.actorId, gateway);
+    if (this.pending || this.session || this.leavePending) return 'busy';
 
     const attempt = new AbortController();
     this.pending = attempt;
@@ -74,7 +80,8 @@ export class DiscordVoicePilot {
         }),
       ]).finally(() => clearTimeout(timeout));
       if (attempt.signal.aborted || !gateway.isCurrent()) return 'unavailable';
-      session = { gateway, attempt, methods: null, connection: null, joined: false, timer: null };
+      session = { gateway, attempt, driver, methods: null, connection: null, joined: false, timer: null,
+        playCapable: command.action === 'call_join_playback', serverMuted: true, probeUsed: false, player: null };
       this.session = session;
       session.connection = driver.joinVoiceChannel({
         channelId: this.config.channelId,
@@ -91,7 +98,7 @@ export class DiscordVoicePilot {
           };
         },
         selfDeaf: true,
-        selfMute: true,
+        selfMute: !session.playCapable,
         daveEncryption: true,
       });
       session.connection.on('error', () => {
@@ -115,7 +122,7 @@ export class DiscordVoicePilot {
         if (this.session === session) this.stop();
       }, this.sessionMs);
       session.timer.unref?.();
-      return 'joined';
+      return session.playCapable ? 'joined_playback' : 'joined';
     } catch {
       this.report('VOICE_PILOT_JOIN_FAILED');
       return 'unavailable';
@@ -143,11 +150,69 @@ export class DiscordVoicePilot {
     }
     if (type === 'VOICE_STATE_UPDATE' && data.user_id === session.gateway.botId) {
       // Never follow a moderator move to another channel or remain undeafened.
-      if (data.channel_id !== this.config.channelId || data.self_deaf !== true || data.self_mute !== true) {
+      if (data.channel_id !== this.config.channelId || data.self_deaf !== true || data.self_mute !== !session.playCapable) {
         this.stop();
         return;
       }
+      session.serverMuted = data.mute !== false;
+      if (session.serverMuted) session.player?.stop(true);
       session.methods.onVoiceStateUpdate(data);
+    }
+  }
+
+  async playProbe(actorId, gateway) {
+    const session = this.session;
+    if (!session?.playCapable || !session.joined || session.serverMuted || session.probeUsed
+        || session.connection.state?.status !== session.driver.VoiceConnectionStatus.Ready) return 'unavailable';
+    const stillReady = () => this.session === session && gateway.isCurrent() && !session.serverMuted
+      && session.connection.state?.status === session.driver.VoiceConnectionStatus.Ready;
+    session.probeUsed = true;
+    const driver = session.driver;
+    let player, source, resource, subscription, wav;
+    try {
+      wav = await this.renderProbe?.({ actorId, ...this.config });
+      if (!stillReady() || !(wav instanceof Uint8Array) || wav.byteLength < 44 || wav.byteLength > 768 * 1024) {
+        return 'unavailable';
+      }
+      source = Readable.from([wav]);
+      player = driver.createAudioPlayer({ behaviors: { noSubscriber: driver.NoSubscriberBehavior.Stop } });
+      session.player = player;
+      const stateWaits = new AbortController();
+      let failure;
+      const stopped = new Promise((_, reject) => {
+        failure = () => reject(new Error('DISCORD_CALL_PROBE_STOPPED'));
+      });
+      stopped.catch(() => {});
+      const onAbort = () => { stateWaits.abort(); failure(); };
+      session.attempt.signal.addEventListener('abort', onAbort, { once: true });
+      player.on('error', failure);
+      try {
+        subscription = session.connection.subscribe(player);
+        if (!subscription) return 'unavailable';
+        resource = driver.createAudioResource(source, { inputType: driver.StreamType.Arbitrary, silencePaddingFrames: 0 });
+        player.play(resource);
+        const enter = async (state, ms) => {
+          const timer = setTimeout(() => stateWaits.abort(), ms);
+          try { await Promise.race([driver.entersState(player, state, stateWaits.signal), stopped]); }
+          finally { clearTimeout(timer); }
+        };
+        await enter(driver.AudioPlayerStatus.Playing, 2500);
+        await enter(driver.AudioPlayerStatus.Idle, 10_000);
+        return stillReady() ? 'played' : 'unavailable';
+      } finally {
+        session.attempt.signal.removeEventListener('abort', onAbort);
+        stateWaits.abort();
+      }
+    } catch {
+      this.report('VOICE_PILOT_PROBE_FAILED');
+      return 'unavailable';
+    } finally {
+      if (session.player === player) session.player = null;
+      player?.stop(true);
+      subscription?.unsubscribe();
+      resource?.playStream?.destroy();
+      source?.destroy();
+      wav?.fill?.(0);
     }
   }
 
