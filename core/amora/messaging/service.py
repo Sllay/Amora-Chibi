@@ -38,6 +38,7 @@ from .generation_lifecycle import InboundGeneration, InboundGenerationBusy, Inbo
 from .presence import PlatformPresenceController
 from .presence_control import PlatformPresenceControlService, PresenceControlOutcome
 from .store import MessagingStore
+from . import discord_voice
 
 
 _LOG = logging.getLogger("amora.messaging")
@@ -486,6 +487,25 @@ class PlatformMessagingService:
             and parse_web_intent(message.text) is not None
             and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
         )
+        voice_topic = None
+        if (discord_voice.enabled() and decision.action == RoutingAction.RESPOND
+                and message.platform.value == "discord" and message.channel_type == ChannelType.DM
+                and message.remote_processing_allowed and message.privacy_scope.value == "PERSONAL"
+                and len(message.sender_identifiers) == 1
+                and message.sender_identifiers[0].identifier_type == "discord_user_id"
+                and not message.attachments and not message.incoming_image and not message.incoming_images
+                and not message.incoming_image_status and not message.expressions
+                and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)):
+            voice_topic = discord_voice.request_topic(message.text)
+        if voice_topic == "":
+            outbound = await self._queue_generated_outbound(
+                message, decision,
+                "O que você quer que eu fale? Escreve ‘responde em áudio:’ e põe o assunto depois dos dois-pontos.",
+                metadata={"transport_revision": message.transport_revision},
+                reason_codes=["DISCORD_VOICE_TOPIC_REQUIRED"],
+            )
+            return InboundResult(decision=decision, duplicate=duplicate_recovery, outbound=[outbound])
+
         request = CognitiveRequest(
             text=cognitive_text,
             speaker_id=actor_id,
@@ -629,7 +649,7 @@ class PlatformMessagingService:
                     self.attention.profiles,message,decision.speaker_entity_id):
                 request.metadata["owner_fact_assertion"]=True
         durable = bool(
-            self.durable_replies is not None and durable_audit is not None
+            voice_topic is None and self.durable_replies is not None and durable_audit is not None
             and durable_audit.metadata.get("durable_reply_transport")
             and self.durable_replies.eligible(message, decision)
         )
@@ -950,6 +970,8 @@ class PlatformMessagingService:
                 "attention_score": decision.score,
                 "transport_revision": message.transport_revision,
                 "delivery_message_id": message.message_id,
+                **({discord_voice.VOICE_REQUEST: True}
+                   if voice_topic is not None and not web_capture_requested and not fallback_used else {}),
                 **({"web_capture_requested": True, "web_capture_id": web_capture_id,
                     "web_capture_turn_id": str(request.turn_id)} if web_capture_requested else {}),
                 **({"web_capture_source": web_capture_source,

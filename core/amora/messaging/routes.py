@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 from time import perf_counter
 
 from amora.latency_trace import bind_latency_trace, elapsed_ms, log_trace, set_ms, install_remote_storage_probe
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from .generation_lifecycle import InboundGenerationBusy
 from .models import (
     ExternalActorRef,
+    ChannelType,
     InboundMessage,
     MessagingPlatform,
     PresenceCommand,
@@ -23,6 +25,14 @@ from .visual_routes import register_visual_enrichment_routes
 
 
 from .delivery_segments import DeliverySegmentRequest
+from . import discord_voice
+
+
+class VoiceAttachmentClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_scope: str = Field(min_length=1, max_length=96)
+    lease: str = Field(min_length=20, max_length=64)
 
 
 class OutboundAckRequest(BaseModel):
@@ -124,6 +134,61 @@ def register_messaging_routes(app, core, require_auth) -> None:
             if items or trace["outbound_claim_total_ms"] >= 1000:
                 log_trace("outbound_claim", trace, outbound_id=items[0].id if items else None)
             return result
+
+    voice_active: asyncio.Task[bytes] | None = None
+    voice_attempts: dict[UUID, float] = {}
+
+    def current_voice_item(message_id: UUID, payload: VoiceAttachmentClaim):
+        store = core.messaging_store
+        item = store.discord_voice_claim(message_id, payload.account_scope, payload.lease)
+        if item is None or item.metadata.get("remote_processing_allowed") is not True:
+            return None
+        audit_id = item.metadata.get("delivery_message_id")
+        if not isinstance(audit_id, str):
+            return None
+        source = store.get_audit(platform=item.platform, account_scope=item.account_scope,
+                                 conversation_id=item.conversation_id, message_id=audit_id)
+        if (source is None or source.channel_type != ChannelType.DM or source.speaker_entity_id != "PERSON_BK"
+                or source.metadata.get("transport_revision") != item.metadata.get("transport_revision")
+                or source.metadata.get("native_message_id_hash") != core.messaging._hash(item.source_message_id)
+                or not source.sender_external_id or not discord_voice.request_topic(source.text)
+                or not core.profiles.has_verified_discord_binding(
+                    entity_id="PERSON_BK", identifier_type="discord_user_id",
+                    external_actor_id=source.sender_external_id, account_scope=item.account_scope)):
+            return None
+        return item
+
+    @app.post("/v1/messaging/worker/outbound/{message_id}/discord-voice", dependencies=[Depends(require_auth)])
+    async def messaging_discord_voice(message_id: UUID, payload: VoiceAttachmentClaim, request: Request):
+        nonlocal voice_active
+        if getattr(request.state, "security_role", None) != "messaging":
+            raise HTTPException(status_code=403, detail="DISCORD_VOICE_WORKER_REQUIRED")
+        if not discord_voice.enabled():
+            raise HTTPException(status_code=503, detail="DISCORD_VOICE_DISABLED")
+        store = core.messaging_store
+        item = await asyncio.to_thread(current_voice_item, message_id, payload)
+        if item is None:
+            raise HTTPException(status_code=410, detail="DISCORD_VOICE_CLAIM_STALE")
+        now = store.clock.monotonic()
+        for attempt, expiry in list(voice_attempts.items()):
+            if expiry <= now:
+                voice_attempts.pop(attempt)
+        if message_id in voice_attempts:
+            raise HTTPException(status_code=409, detail="DISCORD_VOICE_ALREADY_ATTEMPTED")
+        if len(voice_attempts) >= 64 or (voice_active is not None and not voice_active.done()):
+            raise HTTPException(status_code=503, detail="DISCORD_VOICE_BUSY")
+        voice_attempts[message_id] = now + 120
+        voice_active = asyncio.create_task(asyncio.to_thread(discord_voice.render_attachment, item, core.secrets))
+        # Retrieve exceptions even if the HTTP client disconnects and rendering finishes later.
+        voice_active.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        try:
+            wav = await asyncio.wait_for(asyncio.shield(voice_active), timeout=18)
+        except Exception:
+            # Never expose the provider body, input text or model/clone credentials.
+            raise HTTPException(status_code=503, detail="DISCORD_VOICE_UNAVAILABLE") from None
+        if not await asyncio.to_thread(current_voice_item, message_id, payload):
+            raise HTTPException(status_code=410, detail="DISCORD_VOICE_CLAIM_STALE")
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/messaging/worker/outbound/{message_id}/ack", dependencies=[Depends(require_auth)])
     def messaging_outbound_ack(message_id: UUID, payload: OutboundAckRequest):

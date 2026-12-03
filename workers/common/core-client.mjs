@@ -157,6 +157,44 @@ export class MessagingCoreClient {
     });
   }
 
+  async discordVoiceAttachment(messageId, lease) {
+    const path = `/v1/messaging/worker/outbound/${encodeURIComponent(messageId)}/discord-voice`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 22_000);
+    try {
+      const response = await fetch(`${this.baseUrl}${path}`, {
+        method: 'POST', redirect: 'error', signal: controller.signal,
+        headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account_scope: this.accountScope, lease }),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new MessagingCoreError('Discord voice unavailable', { status: response.status });
+      }
+      const limit = 4 * 1024 * 1024;
+      const size = Number(response.headers.get('content-length'));
+      if (response.headers.get('content-type') !== 'audio/wav' ||
+          !Number.isInteger(size) || size < 44 || size > limit || !response.body) {
+        await response.body?.cancel();
+        throw new Error('DISCORD_VOICE_BINARY_INVALID');
+      }
+      const output = new Uint8Array(size);
+      let offset = 0;
+      for await (const chunk of response.body) {
+        if (offset + chunk.length > size) throw new Error('DISCORD_VOICE_BINARY_INVALID');
+        output.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const buffer = Buffer.from(output.buffer);
+      if (offset !== size || buffer.toString('ascii', 0, 4) !== 'RIFF' ||
+          buffer.toString('ascii', 8, 12) !== 'WAVE')
+        throw new Error('DISCORD_VOICE_BINARY_INVALID');
+      return output;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   claimOutbound(limit = 1, leaseSeconds = DEFAULT_OUTBOUND_LEASE_SECONDS, segmentedDelivery = false, realtimeDelivery = false) {
     const query = new URLSearchParams({
       platform: this.platform,

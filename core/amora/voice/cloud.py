@@ -194,6 +194,18 @@ class FishGeminiVoiceBackend:
         self._remember(error=fish_error or "VOICE_CLOUD_TTS_NOT_CONFIGURED")
         raise LocalVoiceUnavailable("VOICE_CLOUD_TTS_UNAVAILABLE")
 
+    def render_fish_only(
+        self, item: SpeechUtterance, *, max_bytes: int = MAX_CLOUD_AUDIO_BYTES,
+    ) -> LocalVoiceAudio:
+        """Render the configured free clone without switching providers or voices."""
+        self._validate_item(item)
+        try:
+            return self._render_fish(
+                item, max_bytes=min(max_bytes, MAX_CLOUD_AUDIO_BYTES), expose_error_body=False,
+            )
+        except _ProviderFailure:
+            raise LocalVoiceUnavailable("FISH_TTS_UNAVAILABLE") from None
+
     def stream(self, item: SpeechUtterance, session: VoiceSession) -> Iterator[VoiceChunk]:
         """Yield PCM while Fish is still synthesizing the utterance.
 
@@ -373,7 +385,10 @@ class FishGeminiVoiceBackend:
         if not item.text.strip():
             raise LocalVoiceUnavailable("VOICE_EMPTY_TEXT")
 
-    def _render_fish(self, item: SpeechUtterance) -> LocalVoiceAudio:
+    def _render_fish(
+        self, item: SpeechUtterance, *, max_bytes: int = MAX_CLOUD_AUDIO_BYTES,
+        expose_error_body: bool = True,
+    ) -> LocalVoiceAudio:
         key = self.secrets.get("FISH_API_KEY")
         if not key or not self.reference_id:
             raise _ProviderFailure("FISH_NOT_CONFIGURED")
@@ -393,18 +408,22 @@ class FishGeminiVoiceBackend:
                 json=self._fish_payload(item, audio_format="wav"),
             ) as response:
                 self._remember(fish_headers_ms=self._elapsed_ms(started))
-                if response.status_code >= 400:
+                if not response.is_success:
+                    if not expose_error_body:
+                        raise _ProviderFailure(f"FISH_HTTP_{response.status_code}")
                     body = response.read().decode("utf-8", errors="replace")
                     compact = " ".join(body.split())[:160]
                     suffix = f": {compact}" if compact else ""
                     raise _ProviderFailure(f"FISH_HTTP_{response.status_code}{suffix}")
                 body = bytearray()
                 for chunk in response.iter_bytes():
+                    if not expose_error_body and perf_counter() - started > self.timeout_seconds:
+                        raise _ProviderFailure("FISH_RENDER_DEADLINE")
                     if chunk and not first_byte_seen:
                         first_byte_seen = True
                         self._remember(fish_first_byte_ms=self._elapsed_ms(started))
                     body.extend(chunk)
-                    if len(body) > MAX_CLOUD_AUDIO_BYTES:
+                    if len(body) > max_bytes:
                         raise _ProviderFailure("FISH_AUDIO_TOO_LARGE")
         except httpx.HTTPError as exc:
             raise _ProviderFailure(f"FISH_TRANSPORT_{type(exc).__name__}") from exc
