@@ -387,6 +387,19 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
             "Não invente painéis quando layout for incerto; não confunda partes de um rosto com imagens distintas. "
             "Diferencie explicitamente evidência observada, incerteza e informação fornecida pela legenda. "
         )
+        observation = context.visual_observation
+        if (observation.get("current") is not None
+                or observation.get("observation_version") == 3
+                or (observation.get("observation_version") != 4
+                    and observation.get("status") == "analyzed")):
+            visual_cue += (
+                " A observação do anexo atual pertence à mensagem atual, não à descrição de uma imagem anterior. "
+                "Semelhança não prova que é o mesmo arquivo, personagem ou versão. "
+                "Não apresente uma diferença do novo anexo como correção da descrição anterior. "
+                "Ao interpretar a legenda, ligue 'essa aqui' ao anexo desta mensagem quando ele for indicado, "
+                "e preserve o referente de cada oração: 'sou eu' pode retomar o anterior e 'você é essa aqui' "
+                "identifica o atual como Amora. Não deduza identidade apenas pela aparência. "
+            )
     web_cue = ""
     if context.web_research is not None:
         web_cue = (

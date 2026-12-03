@@ -218,6 +218,28 @@ async def test_search_then_follow_same_session_and_block_unrelated_session():
 
 
 @pytest.mark.asyncio
+async def test_quick_search_tries_another_result_after_an_empty_redirect():
+    links = ["https://example.org/download", "https://example.org/blog",
+             "https://example.org/archive", "https://example.org/unused"]
+
+    def lookup(_query):
+        return [{"url": url, "title": "Godot Android", "snippet": "Godot Android"} for url in links]
+
+    def fetch(url):
+        text = ("Redirecting to the downloads page, please wait and follow the link."
+                if url == links[0] else "Official instructions for exporting a Godot game to Android.")
+        return {"url": url, "title": "Godot Android", "text": text,
+                "fetched_at": "2026-11-20T00:00:00+00:00", "status": "opened"}
+
+    navigator = WebNavigator(fetch_page=fetch, search=lookup)
+    result = await navigator.research("Pesquisa Godot no Android e me manda dois links", "owner-dm")
+    assert [s["url"] for s in result["sources"]] == links[1:3]
+    assert [(r["number"], r["state"]) for r in result["references"]] == [
+        (1, "failed"), (2, "read"), (3, "read"), (4, "found")]
+    assert (await navigator.research("abre o link 2", "owner-dm"))["sources"][0]["url"] == links[1]
+
+
+@pytest.mark.asyncio
 async def test_private_and_missing_web_requests_do_not_fetch():
     calls = []
     navigator = WebNavigator(fetch_page=lambda url: calls.append(url), search=lambda query: [])

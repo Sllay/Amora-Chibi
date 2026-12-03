@@ -792,7 +792,9 @@ class WebNavigator:
             "enable javascript", "javascript is required",
             "ativar o javascript", "habilite javascript",
             "loading...", "just a moment", "checking your browser",
-        ))
+        )) or (len(text) <= 300 and re.match(
+            r"^\s*(?:redirecting\b|you are being redirected\b|redirecionando\b)", text,
+        ) is not None)
 
     async def _read_page(self, url: str, *, force_browser: bool = False) -> dict[str, Any]:
         _public_url(url)  # Private literals fail before invoking any vendor.
@@ -1343,23 +1345,39 @@ class WebNavigator:
                 *(self._read_page(validated[i]["url"]) for i in chosen),
                 return_exceptions=True,
             )
-            sources = [
-                {
-                    **{key: page[key] for key in ("url", "title", "text", "fetched_at", "status")},
-                    **({"retrieval": page["retrieval"]} if page.get("retrieval") else {}),
-                }
-                for page in fetched if isinstance(page, dict) and page.get("status") == "opened"
-                and not self._needs_browser(page)
-            ]
+            sources = []
+            read_urls = set()
             states = {}
-            for i, page in zip(chosen, fetched):
+
+            def record_read(i, page):
                 if isinstance(page, dict) and page.get("status") == "opened" and not self._needs_browser(page):
                     states[i] = {"state": "read"}
+                    if page["url"] not in read_urls:
+                        read_urls.add(page["url"])
+                        sources.append({
+                            **{key: page[key] for key in ("url", "title", "text", "fetched_at", "status")},
+                            **({"retrieval": page["retrieval"]} if page.get("retrieval") else {}),
+                        })
                 else:
                     states[i] = {"state": "failed", "failure_reason":
                                  page.code if isinstance(page, WebFetchError) else
                                  "WEB_TIMEOUT" if isinstance(page, TimeoutError) else
                                  "WEB_PAGE_CONTENT_UNAVAILABLE"}
+
+            for i, page in zip(chosen, fetched):
+                record_read(i, page)
+            # One short attempt on another ranked listing if a selected page
+            # failed, was an empty redirect, or resolved to the same source.
+            # Keep the original list numbering and never count unread pages.
+            extra = next((i for i in range(len(validated)) if i not in states), None)
+            if len(sources) < 2 and extra is not None:
+                try:
+                    page = await asyncio.wait_for(self._read_page(validated[extra]["url"]), timeout=5.0)
+                except Exception as exc:
+                    # As with gather(return_exceptions=True), a failed
+                    # alternate must not discard previously verified pages.
+                    page = exc
+                record_read(extra, page)
             # Each selected reference has its own evidence state, including redirects.
             # Unselected search listings remain found, not read.
             return self._record_delivery(session_id, {
