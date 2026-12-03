@@ -68,14 +68,15 @@ async def test_only_explicit_verified_owner_dm_mints_voice_metadata(core, monkey
     ordinary = await core.messaging.receive(incoming(core, "ordinary", "conte algo do mar"))
     assert VOICE_REQUEST not in ordinary.outbound[0].metadata
     bare = await core.messaging.receive(incoming(core, "bare", "manda o áudio"))
-    assert VOICE_REQUEST not in bare.outbound[0].metadata
-    assert "O que você quer que eu fale?" in bare.outbound[0].text
+    assert bare.outbound[0].metadata[VOICE_REQUEST] is True
+    assert bare.outbound[0].text == "Oi! Tô aqui. Tudo bem por aí?"
     monkeypatch.delenv("AMORA_DISCORD_OWNER_VOICE")
     off = await core.messaging.receive(incoming(core, "off", text))
     assert VOICE_REQUEST not in off.outbound[0].metadata
 
 
-def test_audio_route_role_claim_binary_retry_and_expiry(core, monkeypatch):
+@pytest.mark.parametrize("phrase", ["responde em áudio: fala sobre o mar", "Amora mim mande um audio"])
+def test_audio_route_role_claim_binary_retry_and_expiry(core, monkeypatch, phrase):
     token = "fixture-messaging-token-discord-voice-minimum"
     monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", token)
     headers = {"Authorization": f"Bearer {token}"}
@@ -89,9 +90,12 @@ def test_audio_route_role_claim_binary_retry_and_expiry(core, monkeypatch):
 
     monkeypatch.setattr(discord_voice, "render_attachment", render)
     with TestClient(create_api(core)) as client:
-        command = incoming(core, "yes", "responde em áudio: fala sobre o mar")
+        command = incoming(core, "yes", phrase)
         out = client.post("/v1/messaging/worker/inbound", headers=headers,
                           json=command.model_dump(mode="json")).json()["outbound"][0]
+        assert out["metadata"][VOICE_REQUEST] is True
+        if phrase == "Amora mim mande um audio":
+            assert out["text"] == "Oi! Tô aqui. Tudo bem por aí?"
         path = f'/v1/messaging/worker/outbound/{out["id"]}/discord-voice'
         data = {"account_scope": "primary", "lease": core.clock.now().isoformat()}
         assert client.post(path, json=data, headers=headers).status_code == 410
@@ -162,6 +166,10 @@ def test_ordinary_portuguese_address_can_ask_for_audio_without_being_a_topic():
     from amora.messaging.discord_voice import request_topic
     assert request_topic("Amora, manda o áudio aí") == ""
     assert request_topic("Fala em áudio") == ""
+    assert request_topic("Amora mim mande um audio") == ""
+    assert request_topic("Amora, pode me mandar um áudio?") == ""
+    assert request_topic("Não me mande um áudio") is None
+    assert request_topic("Ele pediu: me mande um áudio") is None
     assert request_topic("Amora, responde em áudio: me conta uma curiosidade") == "me conta uma curiosidade"
     assert request_topic("Ele falou: Amora, manda o áudio aí") is None
 

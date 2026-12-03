@@ -14,10 +14,12 @@ from amora.voice.cloud import FishGeminiVoiceBackend
 from .disclosure import audience_text_allowed, public_text_allowed
 
 VOICE_REQUEST = "discord_owner_voice_v1"
+VOICE_SAMPLE_TEXT = "Oi! Tô aqui. Tudo bem por aí?"
 VOICE_MAX_CHARS = 600
 VOICE_MAX_BYTES = 4 * 1024 * 1024
 _REQUEST = re.compile(
-    r"^(?:amora[, ]+)?(?:fala(?:r)? em [áa]udio|manda(?:r)? (?:o )?[áa]udio|responde(?:r)? em [áa]udio)"
+    r"^(?:amora[, ]+)?(?:fala(?:r)? em [áa]udio|responde(?:r)? em [áa]udio|"
+    r"(?:pode )?(?:(?:me|mim) )?mand(?:a|e|ar) (?:me )?(?:(?:o|um) )?[áa]udio)"
     r"(?:[ \t]+a[íi])?(?:[\s]*[:–—-][\s]*(?P<topic>[^\n].*))?[ \t.!?]*$",
     re.IGNORECASE | re.DOTALL,
 )
@@ -28,7 +30,7 @@ def enabled() -> bool:
 
 
 def request_topic(text: str) -> str | None:
-    """An anchored command; None is no request and empty string asks for a topic."""
+    """An anchored command; None is no request and empty string requests the fixed voice sample."""
     match = _REQUEST.fullmatch(text.strip())
     return (match.group("topic") or "").strip() if match else None
 
