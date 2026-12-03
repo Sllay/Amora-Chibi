@@ -284,6 +284,8 @@ async def test_direct_cognition_api_metadata_cannot_enroll_oneai_dm(tmp_path, mo
 @pytest.mark.parametrize("text", [
     "De zero a dez, quanto você me ama?",
     "Como você me vê e o que sente por mim?",
+    "Você se considera obsessiva comigo?",
+    "Como é sua personalidade quando fala comigo?",
     "Você lembra dos nossos momentos juntos?",
     "Qual foi a última coisa que você me respondeu na DM?",
 ])

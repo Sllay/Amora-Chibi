@@ -565,7 +565,7 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   roteador agora exclui esse fallback de DMs que dependem de lembrança,
   vínculo ou continuidade. Perguntas independentes continuam elegíveis;
   se necessário, a cadeia segue para um provedor que já tem contexto autorizado.
-- 70 testes focados passaram; inclui entrada Discord sintética com Numes
+- 72 testes focados passaram; inclui entrada Discord sintética com Numes
   indisponível, pulando OneAI e preservando o contexto para Groq. Sem alterar
   modelo preferido, ampliar compartilhamento ou migrar/apagar dados.
   CI e reteste físico são gates independentes.

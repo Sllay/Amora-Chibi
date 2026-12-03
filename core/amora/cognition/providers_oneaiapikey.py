@@ -62,8 +62,8 @@ _PRIVATE_CONTEXT_CUE = re.compile(
     r"nossa rela[cç][aã]o|nossos momentos|momentos juntos|"
     r"(?:eu|tu|voce|vc|a gente|nos)\s+(?:(?:ja|me|te|lhe)\s+){0,2}(?:disse|falou|contou|respondeu|conversou|combinou)|"
     r"(?:o que|como|quanto|voce|vc|tu)\b.{0,36}\b(?:sente|sentiu|"
-    r"sentimentos|amor|ama|me ama|gosta de mim|me ve|me enxerga|saudade)\b|"
-    r"(?:meu|nosso|seu|teu)\s+(?:amor|apego|sentimento))\b"
+    r"sentimentos|amor|ama|me ama|gosta de mim|me ve|me enxerga|saudade|obsessiv[ao]|ciumes?)\b|"
+    r"(?:meu|nosso|seu|teu)\s+(?:amor|apego|sentimento)|(?:sua|tua)\s+personalidade)\b"
 )
 
 
