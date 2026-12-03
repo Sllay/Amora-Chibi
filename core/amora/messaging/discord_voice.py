@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import struct
 import wave
 
 from amora.conversation.models import SpeechUtterance
@@ -32,6 +33,32 @@ def request_topic(text: str) -> str | None:
     return (match.group("topic") or "").strip() if match else None
 
 
+# Fish's HTTP-streamed PCM WAV announces placeholder RIFF/data sizes
+# while the final response is already byte-bounded and complete. Match only
+# the exact observed header, never a loosely truncated arbitrary WAV.
+_FISH_STREAM_RIFF = 0xFFFFFF24
+_FISH_STREAM_DATA = 0xFFFFFF00
+
+
+def finalize_fish_streaming_wav(wav: bytes) -> bytes:
+    if (len(wav) < 44 or wav[:4] != b"RIFF"
+            or int.from_bytes(wav[4:8], "little") != _FISH_STREAM_RIFF):
+        return wav  # Conventional WAV goes through the usual strict checks.
+    fields = struct.unpack_from("<4sI4s4sIHHIIHH4sI", wav)
+    _, _, wtype, fmt, fmt_size, codec, channels, rate, byte_rate, align, bits, data, size = fields
+    available = len(wav) - 44
+    if (wtype != b"WAVE" or fmt != b"fmt " or fmt_size != 16 or codec != 1
+            or channels not in {1, 2} or not 8_000 <= rate <= 48_000
+            or bits != 16 or align != channels * 2 or byte_rate != rate * align
+            or data != b"data" or size != _FISH_STREAM_DATA
+            or available <= 0 or available % align):
+        raise ValueError("DISCORD_VOICE_WAV_INCOMPLETE")
+    result = bytearray(wav)
+    struct.pack_into("<I", result, 4, len(wav) - 8)
+    struct.pack_into("<I", result, 40, available)
+    return bytes(result)
+
+
 def render_attachment(item, secrets, *, max_bytes=VOICE_MAX_BYTES, max_seconds=45) -> bytes:
     """Fish receives only the realized short message and the configured clone."""
     text = item.text.strip()
@@ -44,7 +71,8 @@ def render_attachment(item, secrets, *, max_bytes=VOICE_MAX_BYTES, max_seconds=4
             text=text, target_id="PERSON_BK", created_at=item.created_at,
             privacy_scope=PrivacyScope.PERSONAL, metadata={"remote_tts_allowed": True},
         )
-        wav = backend.render_fish_only(utterance, max_bytes=max_bytes).wav_bytes
+        wav = finalize_fish_streaming_wav(
+            backend.render_fish_only(utterance, max_bytes=max_bytes).wav_bytes)
         with wave.open(io.BytesIO(wav), "rb") as audio:
             frames = audio.getnframes()
             if (frames > max_seconds * audio.getframerate()
