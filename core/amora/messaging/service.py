@@ -276,6 +276,14 @@ class PlatformMessagingService:
                 self.generations.invalidate_prepared(
                     self._session_ref(message), self._hash(message.native_source_message_id), message.transport_revision)
                 return self._invalidated_result(message)
+            cited = outbound.metadata.get("quoted_sticker_source_id")
+            if cited and (
+                not is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
+                or self.reflections.source_invalidated(self._session_ref(message), self._hash(cited), 1)
+            ):
+                self.generations.invalidate_prepared(
+                    self._session_ref(message), self._hash(message.native_source_message_id), message.transport_revision)
+                return self._invalidated_result(message)
             if message.channel_type == ChannelType.GROUP and (
                 not self.attention.floor.validate_reply(message, decision)
                 or not public_text_allowed(outbound.text)
@@ -409,6 +417,35 @@ class PlatformMessagingService:
                 result = self._presence_control_result(message, decision, control)
                 result = result.model_copy(update={"duplicate": duplicate_recovery})
                 self._log_result(result, provider="local_control", fallback_used=False)
+                return result
+
+        if explicit_memory is None and recall_intent is None and disclosure_intent is None:
+            quoted = await self._quoted_sticker_observation(message, decision)
+            if quoted is not None:
+                text, reason, cited_source = quoted
+                session = self._session_ref(message)
+                if (self._source_invalidated(message)
+                        or (cited_source and self.reflections.source_invalidated(
+                            session, self._hash(cited_source), 1))
+                        or not self.attention.floor.validate_reply(message, decision)):
+                    return self._invalidated_result(message)
+                if not public_text_allowed(text) or not audience_text_allowed(text, audience_id=session):
+                    return InboundResult(decision=decision.model_copy(update={
+                        "action": RoutingAction.SILENCE,
+                        "reason_codes": [*decision.reason_codes, "CONFIDENTIAL_OUTPUT_SUPPRESSED"],
+                    }))
+                metadata = {
+                    "provider": "local_sticker_vision",
+                    "transport_revision": message.transport_revision,
+                    "delivery_message_id": message.message_id,
+                }
+                if cited_source:
+                    metadata["quoted_sticker_source_id"] = cited_source
+                outbound = await self._queue_generated_outbound(
+                    message, decision, text, metadata=metadata, reason_codes=[reason],
+                )
+                result = InboundResult(decision=decision, outbound=[outbound])
+                self._log_result(result, provider="local_sticker_vision", fallback_used=False)
                 return result
 
         # Specialist visual perception is explicitly authorized by attention,
@@ -1611,6 +1648,9 @@ class PlatformMessagingService:
                 message.message_id,
             )
         )
+
+    async def _quoted_sticker_observation(self, message, decision):
+        return None
 
     async def _incoming_visual_observation(self, message, decision):
         # The base service does not opt into visual inference. Modality layer

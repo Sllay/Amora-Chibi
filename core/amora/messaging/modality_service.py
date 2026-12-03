@@ -180,6 +180,10 @@ class PlatformMessagingService(BasePlatformMessagingService):
             and bool(message.attachments)
         )
 
+    async def _quoted_sticker_observation(self, message, decision):
+        from .quoted_sticker import observe_quoted_sticker
+        return await observe_quoted_sticker(self, message, decision)
+
     async def _incoming_visual_observation(self, message, decision):
         # Ordinary non-image turns never enter visual storage or authorization.
         # Explicit historical references are the sole text-only exception.

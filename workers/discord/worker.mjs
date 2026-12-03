@@ -16,6 +16,7 @@ import {
   splitDiscordText,
 } from './normalize.mjs';
 import { DiscordSocialRuntime } from './social-runtime.mjs';
+import { nativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
@@ -612,6 +613,19 @@ export class DiscordWorker {
       syntheticMessageId,
     });
     if (!normalized) return null;
+    const quoted = nativeQuotedSticker(message, this.botUserId);
+    if (quoted && enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)) {
+      if (this.remoteProcessingAllowed && quoted.format_type === 1) {
+        try {
+          const image = await nativeQuotedStickerImage(quoted);
+          if (image) quoted.image = image;
+        } catch {
+          // Perception must fail closed; no user text or signed URL in logs.
+          safeLog('QUOTED_STICKER_MEDIA_UNAVAILABLE');
+        }
+      }
+      normalized.quoted_sticker = quoted;
+    }
     // Only DMs that allow remote processing carry ephemeral image bytes.
     // Core still checks the verified owner and response permission before Groq.
     if (this.remoteProcessingAllowed && normalized.channel_type === 'dm'
@@ -929,7 +943,13 @@ export class DiscordWorker {
         const item = messages[0];
         traceDelivery('claim', item, { claim_ms: performance.now() - claimStarted });
         const validation = this.runtime.validateOutbound(item);
-        if (!validation.ok || !this.validateCausalGroup(item)) {
+        const quotedSource = item?.metadata?.quoted_sticker_source_id;
+        const citedValid = !quotedSource || (/^[0-9]{17,20}$/.test(quotedSource)
+          && this.runtime.validateOutbound({
+            conversation_id: item.conversation_id, source_message_id: quotedSource,
+            metadata: { transport_revision: 1 },
+          }).ok);
+        if (!validation.ok || !citedValid || !this.validateCausalGroup(item)) {
           await this.core.cancelOutbound(item.id, validation.ok ? 'DISCORD_GROUP_SOURCE_STALE' : `DISCORD_${validation.reason}`).catch(() => {});
           continue;
         }

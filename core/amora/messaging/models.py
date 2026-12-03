@@ -97,6 +97,30 @@ class InboundImageContent(BaseModel):
     source_url: str | None = Field(default=None, max_length=2048)
 
 
+class QuotedDiscordSticker(BaseModel):
+    """Trusted worker attestation for a native same-author reply; no URL."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_message_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    source_actor_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    channel_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    guild_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    sticker_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    format_type: int = Field(ge=1, le=4)
+    image: InboundImageContent | None = None
+
+    @model_validator(mode="after")
+    def validate_image(self):
+        if self.image is not None and (
+            self.format_type != 1 or self.image.source_url is not None
+            or self.image.content_mime != "image/png"
+            or self.image.attachment_id != self.sticker_id
+            or len(self.image.content_base64) > 436_908
+        ):
+            raise ValueError("quoted sticker image must be a bounded static PNG for the attested asset")
+        return self
+
+
 def _verified_discord_cdn_url(url: str, channel: str, attachment_id: str) -> bool:
     """Accept only the signed, same-channel attachment URL, not arbitrary URLs.
 
@@ -220,6 +244,7 @@ class InboundMessage(BaseModel):
     incoming_image: InboundImageContent | None = None
     incoming_image_status: str | None = Field(default=None, max_length=96)
     incoming_images: list[InboundImageItem] = Field(default_factory=list, max_length=3)
+    quoted_sticker: QuotedDiscordSticker | None = None
     expressions: list[ExpressionRef] = Field(default_factory=list, max_length=8)
     available_expressions: list[ExpressionRef] = Field(default_factory=list, max_length=64)
     timestamp: datetime
@@ -230,6 +255,21 @@ class InboundMessage(BaseModel):
 
     @model_validator(mode="after")
     def require_content(self) -> "InboundMessage":
+        quoted = self.quoted_sticker
+        if quoted is not None and (
+            self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
+            or not self.mentions_amora or self.reply_to_amora or not self.text.strip()
+            or self.conversation_id != quoted.channel_id or self.guild_or_group_id != quoted.guild_id
+            or self.reply_to_message_id != quoted.source_message_id
+            or self.native_source_message_id == quoted.source_message_id
+            or len(self.sender_identifiers) != 1 or len(self.reply_to_author_identifiers) != 1
+            or self.sender_identifiers[0].identifier_type != "discord_user_id"
+            or self.reply_to_author_identifiers[0].identifier_type != "discord_user_id"
+            or self.sender_identifiers[0].external_actor_id != quoted.source_actor_id
+            or self.reply_to_author_identifiers[0].external_actor_id != quoted.source_actor_id
+            or (quoted.image is not None and not self.remote_processing_allowed)
+        ):
+            raise ValueError("quoted sticker must bind to a same-author native reply in its Discord group")
         if self.incoming_images:
             if (self.incoming_image is not None or self.incoming_image_status
                     or self.platform != MessagingPlatform.DISCORD
