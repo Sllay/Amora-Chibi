@@ -496,3 +496,19 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Isso não libera imagem de grupo para provedores nem certifica percepção de
   figurinha citada. A evidência de perícia visual para diálogo permanece
   limitada à DM verificada; metadados não são pixels.
+
+### Transporte de fotos do Discord e motivo da falha (03/12)
+
+- Anexo sem bytes para o Core às 01h34: o worker registrou IMAGE_MIME_MISMATCH,
+  antes de qualquer provedor. O original incompatível segue rejeitado. Só uma
+  prévia independente do proxy oficial, vinculada ao mesmo anexo/canal e
+  validada por assinatura/tamanho, pode ser usada; não é inspeção do original.
+- Reproduzido HTTP 422 no endpoint autenticado com prévia WebP válida e
+  parâmetros extras no URL opcional de original. O worker agora omite esse
+  URL e preserva a prévia. Não há prova de que foi a causa de todos os 422
+  reais. A validação do Core e a autorização do usuário não foram relaxadas.
+- Retorno explícito de filtragem dos provedores visuais é recusa, não falha
+  transitória: não repetir nem enviar a outro provedor. Sem alteração de
+  provedor, custos, banco, ou acesso a anexos de terceiros.
+- Testes com mídia sintética e simulação controlada, sem usar artes do
+  usuário. CI e novo teste no Discord permanecem separados.

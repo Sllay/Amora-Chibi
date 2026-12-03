@@ -62,6 +62,27 @@ function safeMediaUrl(attachment, message, field = 'url') {
   return url.toString();
 }
 
+// Fetching the verified Discord origin locally is not permission to hand its
+// URL to an external provider. Only forward the same closed signed-query
+// envelope accepted by the Core; otherwise send the validated preview alone.
+function canForwardOriginalUrl(url) {
+  const search = new URL(url).search.slice(1);
+  if (!search) return true;
+  const fields = search.split('&');
+  if (fields.length > 3) return false;
+  const names = new Set();
+  for (const field of fields) {
+    const eq = field.indexOf('=');
+    if (eq < 1 || eq === field.length - 1) return false;
+    const params = new URLSearchParams(field);
+    const [name, value] = params.entries().next().value;
+    if (!['ex', 'is', 'hm'].includes(name) || names.has(name) || !value
+        || [...value].length > 256) return false;
+    names.add(name);
+  }
+  return true;
+}
+
 function mimeFromSignature(bytes) {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50
       && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 13
@@ -141,6 +162,7 @@ export async function collectDiscordIncomingImage(message, {
   // image/webp, so native metadata MIME must not be used for its bytes.
   const sourceFields = ['url', 'proxy_url'];
   let lastFetchError = null;
+  let mismatchedOriginalUrl = null;
   for (const field of sourceFields) {
     if (typeof candidate[field] !== 'string' || !candidate[field]) continue;
     let url;
@@ -149,9 +171,13 @@ export async function collectDiscordIncomingImage(message, {
     } catch (error) {
       // A malformed/unsafe native URL never creates a new external fetch.
       // A separately validated Discord proxy URL may still be available.
-      lastFetchError = error;
+      if (!mismatchedOriginalUrl) lastFetchError = error;
       continue;
     }
+    // A valid original raster with different magic is not forwarded. Only try
+    // the independently bound Discord media proxy, not another original URL.
+    if (mismatchedOriginalUrl
+        && (new URL(url).hostname !== 'media.discordapp.net' || url === mismatchedOriginalUrl)) continue;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(MAX_TIMEOUT_MS, timeoutMs));
     try {
@@ -166,7 +192,10 @@ export async function collectDiscordIncomingImage(message, {
       const nativeMatches = mime === declared ||
         (declared === 'image/heif' && mime === 'image/heic');
       if (field === 'url' && !nativeMatches) {
-        throw new IncomingImageError('IMAGE_MIME_MISMATCH');
+        mismatchedOriginalUrl = url;
+        lastFetchError = new IncomingImageError('IMAGE_MIME_MISMATCH');
+        onStage('original_mime_mismatch');
+        continue;
       }
       let bytes = source;
       let outputMime = mime;
@@ -175,11 +204,11 @@ export async function collectDiscordIncomingImage(message, {
       // Discord CDN is eligible for direct visual reading only if its bytes
       // and native MIME passed all the checks above. The signed URL never
       // enters conversation memory, logs or a generic URL-fetch tool.
-      const sourceUrl = (
-        field === 'url' && CORE_MIMES.has(mime)
+      const originalUrlCandidate = field === 'url' && CORE_MIMES.has(mime)
         && source.length > MAX_INBOUND_IMAGE_BYTES
-        && source.length <= MAX_GROQ_URL_IMAGE_BYTES
-      ) ? url : null;
+        && source.length <= MAX_GROQ_URL_IMAGE_BYTES;
+      const sourceUrl = originalUrlCandidate && canForwardOriginalUrl(url) ? url : null;
+      if (originalUrlCandidate && !sourceUrl) onStage('original_url_preview_only');
       // HEIC and AVIF are decoded locally into the closed, provider-safe
       // image MIME contract even when the native file is under 4 MiB.
       if (source.length > maxBytes || !CORE_MIMES.has(mime)) {
