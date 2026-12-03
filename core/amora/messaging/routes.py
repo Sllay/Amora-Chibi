@@ -88,6 +88,8 @@ def register_messaging_routes(app, core, require_auth) -> None:
     """Register a narrow worker boundary plus operator audit/presence controls."""
 
     register_visual_enrichment_routes(app, core, require_auth)
+    from .voice_probe_routes import register_voice_probe_route
+    register_voice_probe_route(app, core, require_auth)
     from .realtime_routes import register_realtime_routes
     register_realtime_routes(app,core,require_auth)
     install_remote_storage_probe()

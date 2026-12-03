@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { discordAmoraCommandDefinition, parseDiscordAmoraInteraction } from '../workers/discord/commands.mjs';
@@ -218,3 +219,96 @@ test('pinned native DAVE can initialize offline', { skip: process.env.AMORA_DAVE
   assert.equal(voice.version, '0.19.2');
   assert.match(voice.generateDependencyReport(), /@snazzah\/davey: 0\.1\.10/);
 });
+
+test('fixed playback requires opt-in, an explicit play-capable join and a second owner action', async () => {
+  let renders = 0;
+  const disabled = makeCase();
+  assert.equal(await disabled.join({ action: 'call_join_playback' }), 'unavailable');
+
+  let plays = 0, unsubscribes = 0;
+  const wav = new Uint8Array(48).fill(42);
+  const { pilot, driver, wire, join } = makeCase({
+    playback: true,
+    renderProbe: async (payload) => {
+      renders++;
+      assert.deepEqual(payload, { actorId: ownerId, ...config });
+      return wav;
+    },
+  });
+  driver.AudioPlayerStatus = { Playing: 'playing', Idle: 'idle' };
+  driver.StreamType = { Arbitrary: 'arbitrary' };
+  driver.NoSubscriberBehavior = { Stop: 'stop' };
+  driver.createAudioPlayer = () => Object.assign(new EventEmitter(), { play: () => plays++, stop() {} });
+  driver.createAudioResource = () => ({});
+  assert.equal(await join({ action: 'call_play_sample' }), 'unavailable');
+  assert.equal(await join(), 'joined');
+  assert.equal(await join({ action: 'call_play_sample' }), 'unavailable');
+  assert.equal(renders, 0);
+  assert.equal(await join({ action: 'call_leave' }), 'left');
+
+  assert.equal(await join({ action: 'call_join_playback' }), 'joined_playback');
+  assert.equal(renders, 0);
+  assert.equal(wire.at(-1).d.self_deaf, true);
+  assert.equal(wire.at(-1).d.self_mute, false);
+  driver.seen.connection.state = { status: 'ready' };
+  driver.seen.connection.subscribe = () => ({ unsubscribe: () => unsubscribes++ });
+  assert.equal(await join({ action: 'call_play_sample' }), 'unavailable');
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, self_mute: false, mute: false });
+  assert.equal(await join({ action: 'call_play_sample', actorId: memberId }), 'denied');
+  assert.equal(await join({ action: 'call_play_sample' }), 'played');
+  assert.equal(await join({ action: 'call_play_sample' }), 'unavailable');
+  assert.equal(renders, 1);
+  assert.equal(plays, 1);
+  assert.equal(unsubscribes, 1);
+  assert.ok(wav.every((byte) => byte === 0));
+  pilot.stop();
+});
+
+test('leaving during probe render suppresses late playback', async () => {
+  let finish;
+  const { pilot, driver, join } = makeCase({
+    playback: true,
+    renderProbe: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  assert.equal(await join({ action: 'call_join_playback' }), 'joined_playback');
+  driver.seen.connection.state = { status: 'ready' };
+  driver.seen.connection.subscribe = () => assert.fail('state lost before playback');
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, self_mute: false, mute: false });
+  const attempt = join({ action: 'call_play_sample' });
+  await sleep(0);
+  assert.equal(await join({ action: 'call_leave' }), 'left');
+  finish(new Uint8Array(64));
+  assert.equal(await attempt, 'unavailable');
+});
+
+
+test('native voice resource converts synthetic in-memory WAV to Opus without a connection',
+  { skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1', timeout: 5000 }, async () => {
+    const voice = await loadDiscordVoiceDriver();
+    const frames = 4800;
+    const wav = Buffer.alloc(44 + 2 * frames);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48000, 24);
+    wav.writeUInt32LE(96000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(2 * frames, 40);
+    const source = Readable.from([wav]);
+    const resource = voice.createAudioResource(source, { inputType: voice.StreamType.Arbitrary, silencePaddingFrames: 0 });
+    try {
+      const packets = [];
+      for await (const chunk of resource.playStream) packets.push(chunk);
+      assert.ok(packets.length > 0);
+      assert.ok(Buffer.isBuffer(packets[0]) && packets[0].length > 0);
+    } finally {
+      resource.playStream.destroy();
+      source.destroy();
+      wav.fill(0);
+    }
+  });

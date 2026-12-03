@@ -119,6 +119,8 @@ export class DiscordWorker {
     this.registeredCommandGuild = null;
     this.voicePilot = new DiscordVoicePilot({
       config: discordVoicePilotConfig(process.env, this.testGuildId),
+      playback: process.env.AMORA_DISCORD_VOICE_PILOT_PLAYBACK_ENABLED === '1',
+      renderProbe: async (payload) => this.core.discordCallProbe(payload),
       authorize: async (actorId) => {
         const result = await this.core.presenceControl({
           action: 'status',
@@ -515,7 +517,7 @@ export class DiscordWorker {
       `/applications/${encodeURIComponent(this.applicationId)}/guilds/${encodeURIComponent(this.testGuildId)}/commands`,
       {
         method: 'POST',
-        body: discordAmoraCommandDefinition({ voicePilot: Boolean(this.voicePilot.config) }),
+        body: discordAmoraCommandDefinition({ voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback }),
       },
     );
     this.registeredCommandGuild = this.testGuildId;
@@ -523,7 +525,7 @@ export class DiscordWorker {
   }
 
   async handleInteraction(interaction) {
-    const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config) });
+    const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback });
     const socket = this.socket;
     const botId = this.botUserId;
     if (!command) return;
@@ -546,7 +548,7 @@ export class DiscordWorker {
 
     let responseText = 'Controle temporariamente indisponível.';
     try {
-      if (command.action === 'call_join' || command.action === 'call_leave') {
+      if (['call_join', 'call_leave', 'call_join_playback', 'call_play_sample'].includes(command.action)) {
         const isCurrent = () => !!socket && this.socket === socket && this.ready && !this.stopped
           && this.botUserId === botId && socket.readyState === WebSocket.OPEN;
         const outcome = await this.voicePilot.command(command, {
@@ -555,6 +557,8 @@ export class DiscordWorker {
         });
         responseText = {
           joined: 'Entrei na chamada piloto, sem microfone nem escuta. Saio automaticamente em até 5 minutos.',
+          joined_playback: 'Entrei para o teste de voz, ainda sem escuta. Só toco a amostra fixa se você der o comando.',
+          played: 'A amostra fixa terminou de tocar.',
           left: 'Piloto de chamada encerrado.',
           denied: 'Este controle é exclusivo do dono verificado.',
           busy: 'O piloto já está em uso.',

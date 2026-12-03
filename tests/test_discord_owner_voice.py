@@ -164,3 +164,26 @@ def test_ordinary_portuguese_address_can_ask_for_audio_without_being_a_topic():
     assert request_topic("Fala em áudio") == ""
     assert request_topic("Amora, responde em áudio: me conta uma curiosidade") == "me conta uma curiosidade"
     assert request_topic("Ele falou: Amora, manda o áudio aí") is None
+
+
+def test_fish_streaming_pcm_wav_is_finalized_without_relaxing_corrupt_audio_checks():
+    import io
+    import struct
+    import wave
+    from amora.messaging.discord_voice import finalize_fish_streaming_wav
+
+    frame_count = 123
+    pcm = b"\x00\x00" * frame_count
+    header = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 0xFFFFFF24,
+        b"WAVE", b"fmt ", 16, 1, 1, 44100, 88200, 2, 16, b"data", 0xFFFFFF00)
+    unfinished = header + pcm
+    fixed = finalize_fish_streaming_wav(unfinished)
+    with wave.open(io.BytesIO(fixed), "rb") as saved:
+        assert saved.getnframes() == frame_count
+        assert saved.getframerate() == 44100
+        assert saved.readframes(frame_count) == pcm
+    assert finalize_fish_streaming_wav(fixed) == fixed
+    with pytest.raises(ValueError, match="DISCORD_VOICE_WAV_INCOMPLETE"):
+        finalize_fish_streaming_wav(unfinished[:-1])
+    with pytest.raises(ValueError, match="DISCORD_VOICE_WAV_INCOMPLETE"):
+        finalize_fish_streaming_wav(unfinished[:40] + b"\xFF" * 4 + pcm)

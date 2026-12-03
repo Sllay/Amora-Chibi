@@ -121,3 +121,55 @@ def test_voice_pilot_verification_rejects_untrusted_bindings_and_non_owner(tmp_p
             assert core.platform_presence.snapshot(MessagingPlatform.DISCORD).desired_connected is False
     finally:
         core.close()
+
+
+def test_fixed_call_probe_is_disabled_and_checks_worker_owner_and_exact_voice_target(tmp_path, monkeypatch):
+    import io
+    import wave
+
+    from amora.messaging import voice_probe_routes
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", "m" * 48)
+    core = AmoraCore.bootstrap(clock=SimulatedClock())
+    owner, guild, channel = "111111111111111111", "222222222222222222", "333333333333333333"
+    _bind(core, "PERSON_BK", owner)
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(b"\0" * 320)
+    observed = []
+
+    def render(item, _secrets, **limits):
+        observed.append((item.text, limits))
+        return wav.getvalue()
+
+    monkeypatch.setattr(voice_probe_routes.discord_voice, "render_attachment", render)
+    try:
+        route = "/v1/messaging/worker/discord-call-probe"
+        headers = {"Authorization": "Bearer " + "m" * 48}
+        payload = {"actor_id": owner, "guild_id": guild, "channel_id": channel, "account_scope": "primary"}
+        with TestClient(create_api(core)) as client:
+            assert client.post(route, headers=headers, json=payload).status_code == 403
+            for key, value in {
+                "DISCORD_TEST_GUILD_ID": guild,
+                "AMORA_DISCORD_VOICE_PILOT_ENABLED": "1",
+                "AMORA_DISCORD_VOICE_PILOT_PLAYBACK_ENABLED": "1",
+                "AMORA_DISCORD_VOICE_PILOT_GUILD_ID": guild,
+                "AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID": channel,
+                "AMORA_DISCORD_VOICE_PILOT_OWNER_ID": owner,
+            }.items():
+                monkeypatch.setenv(key, value)
+            assert client.post(route, json=payload).status_code in (401, 403)
+            for bad in ({"actor_id": channel}, {"channel_id": guild}, {"account_scope": "other"}):
+                assert client.post(route, headers=headers, json={**payload, **bad}).status_code == 403
+            assert client.post(route, headers=headers, json={**payload, "text": "arbitrary"}).status_code == 422
+            assert observed == []
+            response = client.post(route, headers=headers, json=payload)
+            assert response.status_code == 200, response.text
+            assert response.content == wav.getvalue()
+            assert response.headers["cache-control"] == "no-store"
+            assert observed == [(voice_probe_routes.FIXED_LINE, {"max_bytes": 768 * 1024, "max_seconds": 8})]
+            assert client.post(route, headers=headers, json=payload).status_code == 429
+    finally:
+        core.close()
