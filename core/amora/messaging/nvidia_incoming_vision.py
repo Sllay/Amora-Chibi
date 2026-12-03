@@ -8,6 +8,7 @@ response is locally validated using the same bounded VisionResponse.
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 from pydantic import ValidationError
@@ -15,7 +16,7 @@ from pydantic import ValidationError
 from amora.cognition.provider_quota import ProviderQuotaDeferred
 
 from .groq_vision import GroqVisionError
-from .incoming_vision import observation_from_response, valid_image_bytes
+from .incoming_vision import observation_from_response, valid_image_bytes, visual_schema_error_tag
 from .models import InboundImageContent
 from .visual_focus import visual_focus, focus_instruction
 
@@ -113,6 +114,8 @@ class NvidiaMistralIncomingImageVision:
                 "NVIDIA_VISION_TRANSPORT_FAILED", "NVIDIA visual transport failed"
             ) from exc
         if response.status_code >= 400:
+            logging.getLogger("amora.incoming_vision").info(
+                "incoming_visual_provider_http provider=nvidia_mistral status=%d", response.status_code)
             raise GroqVisionError(
                 "NVIDIA_VISION_HTTP_" + str(response.status_code),
                 "NVIDIA visual provider rejected the request",
@@ -150,6 +153,9 @@ class NvidiaMistralIncomingImageVision:
         try:
             result = observation_from_response(payload, focus, provider="nvidia", model=self.model)
         except ValidationError as exc:
+            field, kind = visual_schema_error_tag(exc)
+            logging.getLogger("amora.incoming_vision").info(
+                "incoming_visual_schema_invalid provider=nvidia_mistral field=%s kind=%s", field, kind)
             raise GroqVisionError(
                 "NVIDIA_VISION_SCHEMA_INVALID", "NVIDIA visual schema invalid"
             ) from exc

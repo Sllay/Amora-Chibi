@@ -89,6 +89,26 @@ async def test_visual_content_filter_is_not_retried_or_routed_to_another_provide
 
 
 @pytest.mark.asyncio
+async def test_invalid_vision_schema_logs_only_closed_field_and_type(tmp_path, caplog):
+    caplog.set_level("INFO", logger="amora.incoming_vision")
+    private = "DO-NOT-LOG-ART-DESCRIPTION"
+    def handler(request):
+        payload = json.loads(request.content)
+        prompt = payload["messages"][0]["content"][0]["text"]
+        assert "descrição até 650 caracteres" in prompt
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps({"description": private * 100, "confidence": .9,
+                                   "visible_text": [private], "uncertainties": []}),
+        }}]})
+    vision = GroqIncomingImageVision(secrets(tmp_path), transport=httpx.MockTransport(handler))
+    with pytest.raises(GroqVisionError) as failure:
+        await vision.analyze(payload(), "quais as cores?")
+    assert failure.value.code == "INCOMING_VISION_SCHEMA_INVALID"
+    assert "provider=groq field=description kind=string_too_long" in caplog.text
+    assert private not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_no_key_and_no_enabled_provider_means_unavailable(monkeypatch):
     monkeypatch.setenv("AMORA_VISION_NVIDIA_FALLBACK", "true")
     primary = MockVisual(available=False)

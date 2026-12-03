@@ -526,3 +526,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   provedor, custos, banco, ou acesso a anexos de terceiros.
 - Testes com mídia sintética e simulação controlada, sem usar artes do
   usuário. CI e novo teste no Discord permanecem separados.
+
+### Segundo teste de visão no Discord (03/12)
+
+- Grupo: a pergunta das 02h06 entrou na rota correta de figurinha, respondeu
+  sem evidência visual e não registrou análise no provedor. A origem exata
+  não é demonstrável com os logs antigos. Agora a entrada distingue citação
+  nativa recebida, origem no cache do Gateway, referência ausente/alterada,
+  mídia indisponível e resultado do especialista, sem guardar conteúdo.
+- A citação permanece restrita à figurinha do próprio dono verificado no
+  mesmo canal. APNG e GIF usam no máximo quatro quadros em uma prévia PNG
+  de tamanho limitado; a animação original não vai para o modelo. Lottie sem
+  evidência verificada em cache continua indisponível, sem deduções pelo nome.
+- Na DM, o anexo das 02h09 chegou ao Core; o Groq devolveu schema inválido e
+  o fallback também falhou. Não houve recusa explícita registrada. A outra
+  foto foi analisada às 02h11. Os provedores agora têm diagnóstico fechado
+  por status HTTP ou campo/tipo de erro, nunca imagem, URL ou saída textual.
+  A resposta distingue recusa, formato de saída inválido e falha do provedor.
+- Nenhuma moderação, autorização, conta ou migração alterada. Validação
+  local usa dados sintéticos; validação física da figurinha segue pendente.

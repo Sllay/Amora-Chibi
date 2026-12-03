@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { nativeQuotedStickerImage } from '../workers/discord/quoted-sticker.mjs';
 import { access, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
@@ -135,3 +137,33 @@ test('real ffmpeg transforms GIF and APNG into a genuine 480x480 temporal PNG',
       assert.equal(result.bytes.readUInt32BE(20), 480);
     }
   });
+
+test('quoted sticker media converts fetch-verified APNG/GIF to one storyboard, preserving raw hash only',
+  { skip: !ffmpegAvailable }, async () => {
+    const originalFetch = globalThis.fetch;
+    const stickerId = '100000000000000006';
+    try {
+      for (const media of sources) {
+        globalThis.fetch = async (url, options) => {
+          assert.equal(options.redirect, 'error');
+          assert.equal(url, media.formatType === 4
+            ? 'https://media.discordapp.net/stickers/' + stickerId + '.gif'
+            : 'https://cdn.discordapp.com/stickers/' + stickerId + '.png');
+          return new Response(media.bytes, { status: 200, headers: { 'content-type': media.mime } });
+        };
+        const result = await nativeQuotedStickerImage({ sticker_id: stickerId, format_type: media.formatType });
+        assert.equal(result.stage, 'STORYBOARD_READY');
+        assert.equal(result.sampled_frames, 4);
+        assert.equal(result.native_content_sha256, createHash('sha256').update(media.bytes).digest('hex'));
+        assert.equal(result.image.attachment_id, stickerId);
+        assert.notEqual(result.image.content_base64, media.bytes.toString('base64'));
+        const derived = Buffer.from(result.image.content_base64, 'base64');
+        assert.equal(derived.readUInt32BE(16), 480);
+        assert.equal(derived.readUInt32BE(20), 480);
+        assert.equal(result.sourceBytes, undefined);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  },
+);

@@ -108,16 +108,25 @@ class QuotedDiscordSticker(BaseModel):
     sticker_id: str = Field(pattern=r"^[0-9]{17,20}$")
     format_type: int = Field(ge=1, le=4)
     image: InboundImageContent | None = None
+    native_content_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    sampled_frames: int | None = Field(default=None, ge=2, le=4)
 
     @model_validator(mode="after")
     def validate_image(self):
-        if self.image is not None and (
-            self.format_type != 1 or self.image.source_url is not None
+        temporal = self.native_content_sha256 is not None or self.sampled_frames is not None
+        if self.image is None:
+            if temporal:
+                raise ValueError("storyboard attestation requires image")
+        elif (
+            self.format_type not in {1, 2, 4} or self.image.source_url is not None
             or self.image.content_mime != "image/png"
             or self.image.attachment_id != self.sticker_id
-            or len(self.image.content_base64) > 436_908
+            or len(self.image.content_base64) > 1_398_104
+            or (self.format_type == 1 and temporal)
+            or (self.format_type in {2, 4}
+                and (self.native_content_sha256 is None or self.sampled_frames is None))
         ):
-            raise ValueError("quoted sticker image must be a bounded static PNG for the attested asset")
+            raise ValueError("quoted sticker media must bind a bounded PNG or animated storyboard to the exact asset")
         return self
 
 

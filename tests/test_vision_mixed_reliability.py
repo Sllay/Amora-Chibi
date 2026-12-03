@@ -84,6 +84,17 @@ def test_multimodal_instruction_distinguishes_real_evidence_from_missing_pixels(
     assert "nunca alegue ter visto" in missing
 
 
+@pytest.mark.parametrize("reason,expected", [
+    ("refused", "o provedor recusou a análise"),
+    ("invalid_observation", "um resultado inválido, não uma recusa confirmada"),
+    ("provider_failed", "o anexo chegou, mas a análise do provedor falhou"),
+])
+def test_unavailable_visual_cue_reports_only_known_failure(reason, expected):
+    observation = {"status": "unavailable", "source": "core_unavailable", "failure_reason": reason}
+    assert expected in realization_instruction(
+        context("Que cores você vê?", visual_observation=observation)).casefold()
+
+
 def test_current_lookalike_does_not_rewrite_prior_image_or_caption_referent():
     caption = "O primeiro chibi sou eu; você é essa aqui."
     observation = {

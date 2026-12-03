@@ -1,7 +1,10 @@
 """Trusted native quoting, exact asset, group authorization and abstention."""
 from __future__ import annotations
 
+import base64
 import json
+import struct
+import zlib
 from types import SimpleNamespace
 
 import pytest
@@ -161,3 +164,47 @@ async def test_cache_requires_existing_vision_of_the_exact_asset(core, monkeypat
     incoming = packet(core, image=mode == "other_bytes")
     result = await core.messaging.receive(InboundMessage.model_validate(incoming))
     assert ("careta" in result.outbound[0].text) if expected else result.outbound[0].text == NO_VIEW
+
+def storyboard_png():
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    return base64.b64encode(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 480, 480, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(481 * 480)))
+        + chunk(b"IEND", b""),
+    ).decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("format_type", [2, 4])
+async def test_animated_sticker_is_sent_as_sampled_png_only(core, monkeypatch, format_type):
+    monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", "1")
+    primary = Primary()
+    core.messaging.incoming_vision = primary
+    incoming = packet(core)
+    quote = incoming["quoted_sticker"]
+    quote.update(format_type=format_type, sampled_frames=4, native_content_sha256="b" * 64)
+    quote["image"]["content_base64"] = storyboard_png()
+    result = await core.messaging.receive(InboundMessage.model_validate(incoming))
+    assert len(primary.calls) == 1
+    image, prompt = primary.calls[0]
+    assert image.content_mime == "image/png" and image.content_base64 == storyboard_png()
+    assert "4 quadros amostrados" in prompt and "Ignore células vazias" in prompt
+    assert "Pelos quadros que consegui ver" in result.outbound[0].text
+
+
+@pytest.mark.asyncio
+async def test_storyboard_cache_compares_original_hash_not_sample_png(core, monkeypatch):
+    profile = SimpleNamespace(source="visual_perception", confidence=.9, short_description="Careta.")
+    record = SimpleNamespace(semantic_profile=profile, semantic_revision=1,
+                             needs_visual_enrichment=False, content_fingerprint="d" * 64,
+                             last_visual_analysis_content_fingerprint="d" * 64, metadata={"format_type": 4})
+    monkeypatch.setattr(core.messaging.expression_memory, "get", lambda **_keys: record)
+    incoming = packet(core)
+    quote = incoming["quoted_sticker"]
+    quote.update(format_type=4, sampled_frames=3, native_content_sha256="d" * 64)
+    quote["image"]["content_base64"] = storyboard_png()
+    result = await core.messaging.receive(InboundMessage.model_validate(incoming))
+    assert result.outbound[0].text.endswith("Careta.")
