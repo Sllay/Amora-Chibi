@@ -35,7 +35,7 @@ def packet(core, *, actor=OWNER, image=True, remote=True):
         sticker["image"] = {"attachment_id": STICKER, "content_mime": "image/png", "content_base64": PNG}
     return dict(platform=MessagingPlatform.DISCORD, channel_type=ChannelType.GROUP,
                 conversation_id=CHANNEL, guild_or_group_id=GUILD, message_id=QUESTION,
-                timestamp=core.clock.now(), text="Qual é a expressão dessa figurinha @Amora?",
+                timestamp=core.clock.now(), text="<@100000000000000007> amora veja essa figurinha",
                 mentions_amora=True, reply_to_message_id=SOURCE,
                 sender_identifiers=[dict(identifier_type="discord_user_id", external_actor_id=actor)],
                 reply_to_author_identifiers=[dict(identifier_type="discord_user_id", external_actor_id=actor)],

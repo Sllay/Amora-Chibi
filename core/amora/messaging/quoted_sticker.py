@@ -26,6 +26,13 @@ _VISUAL = re.compile(
     r"\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o que (?:voc[eê]|tu) v[êe])\b",
     re.I,
 )
+# Mirror the direct language in workers/discord/quoted-sticker.mjs.
+# It identifies a request, never grants authority without the native envelope.
+_DIRECT_VISUAL = re.compile(
+    r"^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece)"
+    r" +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$",
+    re.I,
+)
 _FLAG = "AMORA_DISCORD_QUOTED_STICKER_VISION"
 _CURRENT_FLAG = "AMORA_DISCORD_CURRENT_STICKER_VISION"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -44,7 +51,8 @@ def _explicit_sticker_request(message, decision) -> bool:
     return bool(
         message.platform == MessagingPlatform.DISCORD and message.channel_type == ChannelType.GROUP
         and decision.action == RoutingAction.RESPOND
-        and _SUBJECT.search(message.text) and _VISUAL.search(message.text)
+        and _SUBJECT.search(message.text)
+        and (_VISUAL.search(message.text) or _DIRECT_VISUAL.fullmatch(message.text.strip()))
     )
 
 

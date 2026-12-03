@@ -12,7 +12,7 @@ const ids = {
 function packet() {
   return {
     id: ids.current, channel_id: ids.chat, guild_id: ids.guild, author: { id: ids.actor },
-    mentions: [{ id: ids.bot }], content: 'Qual é a expressão dessa figurinha @Amora?',
+    mentions: [{ id: ids.bot }], content: '<@100000000000000007> amora veja essa figurinha',
     message_reference: { type: 0, channel_id: ids.chat, message_id: ids.original },
     referenced_message: {
       id: ids.original, channel_id: ids.chat, author: { id: ids.actor },
@@ -26,6 +26,9 @@ test('uses only native same-author same-channel sticker ref and does not carry i
     source_message_id: ids.original, source_actor_id: ids.actor, channel_id: ids.chat,
     guild_id: ids.guild, sticker_id: ids.asset, format_type: 1,
   });
+  for (const text of ['@Amora, o que aparece nessa figurinha?', '@Amora, vê essa figurinha?']) {
+    assert.equal(nativeQuotedSticker({ ...packet(), content: text }, ids.bot).sticker_id, ids.asset);
+  }
   const mutations = [
     x => { x.referenced_message = null; },
     x => { x.referenced_message.author.id = ids.bot; },
@@ -36,6 +39,8 @@ test('uses only native same-author same-channel sticker ref and does not carry i
     x => { x.message_reference.message_id = ids.asset; },
     x => { x.mentions = []; },
     x => { x.content = 'Obrigado pela figurinha!'; },
+    x => { x.content = 'Não veja essa figurinha'; },
+    x => { x.content = 'Eu vi essa figurinha'; },
     x => { x.referenced_message.sticker_items.push({id: ids.bot, format_type: 1}); },
   ];
   for (const mutate of mutations) {

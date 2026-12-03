@@ -155,10 +155,13 @@ def register_messaging_routes(app, core, require_auth) -> None:
         if (source is None or source.channel_type != ChannelType.DM or source.speaker_entity_id != "PERSON_BK"
                 or source.metadata.get("transport_revision") != item.metadata.get("transport_revision")
                 or source.metadata.get("native_message_id_hash") != core.messaging._hash(item.source_message_id)
-                or not source.sender_external_id or not discord_voice.request_topic(source.text)
+                or not source.sender_external_id
                 or not core.profiles.has_verified_discord_binding(
                     entity_id="PERSON_BK", identifier_type="discord_user_id",
                     external_actor_id=source.sender_external_id, account_scope=item.account_scope)):
+            return None
+        topic = discord_voice.request_topic(source.text)
+        if topic is None or (topic == "" and item.text != discord_voice.VOICE_SAMPLE_TEXT):
             return None
         return item
 

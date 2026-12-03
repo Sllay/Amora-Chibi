@@ -498,13 +498,24 @@ class PlatformMessagingService:
                 and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)):
             voice_topic = discord_voice.request_topic(message.text)
         if voice_topic == "":
+            if self._source_invalidated(message) or not self.attention.floor.validate_reply(message, decision):
+                return self._invalidated_result(message)
+            # A bare audio request plays a short sample. Never turn nearby
+            # private messages into speech or ask the dialogue model to improvise.
             outbound = await self._queue_generated_outbound(
-                message, decision,
-                "O que você quer que eu fale? Escreve ‘responde em áudio:’ e põe o assunto depois dos dois-pontos.",
-                metadata={"transport_revision": message.transport_revision},
-                reason_codes=["DISCORD_VOICE_TOPIC_REQUIRED"],
+                message, decision, discord_voice.VOICE_SAMPLE_TEXT,
+                metadata={
+                    "provider": "local_discord_voice_sample",
+                    "transport_revision": message.transport_revision,
+                    "delivery_message_id": message.message_id,
+                    "remote_processing_allowed": True,
+                    discord_voice.VOICE_REQUEST: True,
+                },
+                reason_codes=["DISCORD_VOICE_SAMPLE_REQUESTED"],
             )
-            return InboundResult(decision=decision, duplicate=duplicate_recovery, outbound=[outbound])
+            result = InboundResult(decision=decision, duplicate=duplicate_recovery, outbound=[outbound])
+            self._log_result(result, provider="local_discord_voice_sample", fallback_used=False)
+            return result
 
         request = CognitiveRequest(
             text=cognitive_text,

@@ -6,13 +6,17 @@ const SNOWFLAKE = /^[0-9]{17,20}$/;
 const SUBJECT = /\b(?:figurinha|sticker|adesivo)s?\b/iu;
 const VISUAL = /\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o que (?:voc[eê]|tu) v[êe])\b/iu;
 
+// Keep this explicit wording aligned with the Core matcher.
+const DIRECT_VISUAL = /^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece) +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$/iu;
+const visualRequest = (content = '') => SUBJECT.test(content) && (VISUAL.test(content) || DIRECT_VISUAL.test(content.trim()));
+
 const MAX_BYTES = 1024 * 1024;
 let mediaInFlight = false;
 
 export function inspectNativeCurrentSticker(message, botUserId, runtime) {
   const stickers = message?.sticker_items;
   if (!message?.guild_id || !botUserId || !Array.isArray(stickers) || !stickers.length
-      || !SUBJECT.test(message.content ?? '') || !VISUAL.test(message.content ?? '')) {
+      || !visualRequest(message.content ?? '')) {
     return { reason: 'NOT_REQUEST' };
   }
   const validId = value => typeof value === 'string' && SNOWFLAKE.test(value);
@@ -59,7 +63,7 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
 export function inspectNativeQuotedSticker(message, botUserId, runtime) {
   if (!message?.guild_id || !botUserId || !Array.isArray(message.mentions)
       || !message.mentions.some(actor => actor?.id === botUserId)
-      || !SUBJECT.test(message.content ?? '') || !VISUAL.test(message.content ?? '')) {
+      || !visualRequest(message.content ?? '')) {
     return { reason: 'NOT_REQUEST' };
   }
   const { message_reference: ref } = message;
