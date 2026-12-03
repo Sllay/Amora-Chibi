@@ -356,7 +356,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
         if request.privacy_scope == PrivacyScope.PERSONAL:
             from .providers_oneaiapikey import oneai_owner_dm_candidate
             if (self.router.descriptor("oneaiapikey") is not None
-                    and not oneai_owner_dm_candidate(request.turn_id, request.text)):
+                    and not oneai_owner_dm_candidate(request.turn_id, request.text, context)):
                 policy_excluded = excluded | {"oneaiapikey"}
         adaptive_only = context._compiler_overflow
         candidates = self.router.ranked_candidates(

@@ -560,5 +560,12 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   afetivo e o histórico permitidos para falar como Amora; não substitui
   a reação de personagem por uma resposta genérica de atendimento. Não
   inventa lembranças, emoções biológicas ou vínculo. Grupo inalterado.
-- 65 testes focados passaram; não troca modelo, não migra/apaga dados.
+- A resposta relatada às 02h44 veio do OneAIAPIKey. Como a autorização
+  permite só a frase atual mascarada, sem histórico ou estado afetivo, o
+  roteador agora exclui esse fallback de DMs que dependem de lembrança,
+  vínculo ou continuidade. Perguntas independentes continuam elegíveis;
+  se necessário, a cadeia segue para um provedor que já tem contexto autorizado.
+- 70 testes focados passaram; inclui entrada Discord sintética com Numes
+  indisponível, pulando OneAI e preservando o contexto para Groq. Sem alterar
+  modelo preferido, ampliar compartilhamento ou migrar/apagar dados.
   CI e reteste físico são gates independentes.
