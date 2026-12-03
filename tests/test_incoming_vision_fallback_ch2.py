@@ -11,7 +11,7 @@ from amora.messaging.incoming_vision import (
     GroqIncomingImageVision, IncomingVisionCascade, visual_failure_reason,
 )
 from amora.messaging.nvidia_incoming_vision import NvidiaMistralIncomingImageVision
-from test_discord_incoming_vision_ch2 import payload, secrets, observation
+from test_discord_incoming_vision_ch2 import ATTACHMENT, payload, secrets, observation
 
 
 class MockVisual:
@@ -70,13 +70,16 @@ async def test_deterministic_or_protected_failure_does_not_trigger_fallback(monk
 
 
 @pytest.mark.asyncio
-async def test_visual_content_filter_is_not_retried_or_routed_to_another_provider(tmp_path, monkeypatch):
+@pytest.mark.parametrize("message_fields", [{}, {"message": {"content": ""}}])
+async def test_visual_content_filter_is_not_retried_or_routed_to_another_provider(
+    tmp_path, monkeypatch, message_fields,
+):
     monkeypatch.setenv("AMORA_VISION_NVIDIA_FALLBACK", "true")
     calls = []
     def handler(_request):
         calls.append(True)
         return httpx.Response(200, json={
-            "choices": [{"finish_reason": "content_filter", "message": {"content": ""}}],
+            "choices": [{"finish_reason": "content_filter", **message_fields}],
         })
     primary = GroqIncomingImageVision(secrets(tmp_path), transport=httpx.MockTransport(handler))
     other = MockVisual()
@@ -86,6 +89,68 @@ async def test_visual_content_filter_is_not_retried_or_routed_to_another_provide
     assert failure.value.code == "INCOMING_VISION_REFUSAL"
     assert visual_failure_reason(failure.value) == "refused"
     assert len(calls) == 1 and other.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,data,code,reason", [
+    (400, {"error": {"code": "content_policy_violation"}}, "INCOMING_VISION_REFUSAL", "refused"),
+    (403, {"error": {"type": "content_filter"}}, "INCOMING_VISION_REFUSAL", "refused"),
+    (403, {"error": {"message": "content_filter is text, not a marker"}},
+     "INCOMING_VISION_HTTP_403", "provider_failed"),
+    (415, {"error": {"code": "invalid_media"}}, "INCOMING_VISION_HTTP_415", "unsupported_format"),
+    (422, {"error": {"code": "invalid_request_error"}}, "INCOMING_VISION_HTTP_422", "provider_failed"),
+])
+async def test_http_refusal_and_provider_rejection_never_retry_photo(
+    tmp_path, monkeypatch, caplog, status, data, code, reason,
+):
+    monkeypatch.setenv("AMORA_VISION_NVIDIA_FALLBACK", "true")
+    caplog.set_level("INFO", logger="amora.incoming_vision")
+    calls = []
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(status, json=data)
+    image = payload().model_copy(update={"source_url":
+        "https://cdn.discordapp.com/attachments/123456789012345678/"
+        + ATTACHMENT + "/synthetic.png?ex=aaaa",
+    })
+    primary = GroqIncomingImageVision(secrets(tmp_path), transport=httpx.MockTransport(handler))
+    other = MockVisual()
+    with pytest.raises(GroqVisionError) as failure:
+        await IncomingVisionCascade(primary, other).analyze(image)
+    assert failure.value.code == code
+    assert visual_failure_reason(failure.value) == reason
+    assert len(calls) == 1 and other.calls == 0
+    assert "content_filter is text" not in caplog.text
+    assert "synthetic.png" not in caplog.text
+    assert f"classification={'refused' if reason == 'refused' else 'http_failure'}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_detailed_photo_keeps_valid_description_when_spatial_estimate_is_invalid(tmp_path, caplog):
+    caplog.set_level("INFO", logger="amora.incoming_vision")
+    data = {
+        "description": "Um círculo azul sobre um quadrado amarelo.",
+        "visible_text": [], "uncertainties": [], "confidence": 0.9,
+        "spatial": {"layout": "single_scene", "panel_count": 2, "regions": []},
+    }
+    def handler(_request):
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop", "message": {"content": json.dumps(data)},
+        }]})
+    provider = GroqIncomingImageVision(secrets(tmp_path), transport=httpx.MockTransport(handler))
+    obs = await provider.analyze(payload(), "Descreva os detalhes da imagem.")
+    assert obs["status"] == "analyzed"
+    assert obs["description"] == data["description"]
+    assert "spatial" not in obs
+    assert any("regiões não pôde ser validada" in item for item in obs["uncertainties"])
+    assert "incoming_visual_spatial_unavailable provider=groq" in caplog.text
+
+    # Do not use this recovery to pass an invalid underlying observation.
+    data["description"] = "  "
+    with pytest.raises(GroqVisionError) as failure:
+        await provider.analyze(payload(), "Descreva os detalhes da imagem.")
+    assert failure.value.code == "INCOMING_VISION_SCHEMA_INVALID"
+    assert visual_failure_reason(failure.value) == "invalid_observation"
 
 
 @pytest.mark.asyncio
@@ -185,6 +250,7 @@ async def test_nvidia_contract_receives_only_allowed_image_and_uses_local_schema
 @pytest.mark.parametrize("response,code", [
     ({"choices": [{"finish_reason": "length", "message": {"content": None}}]}, "NVIDIA_VISION_TRUNCATED"),
     ({"choices": [{"finish_reason": "content_filter", "message": {"content": None}}]}, "NVIDIA_VISION_REFUSAL"),
+    ({"choices": [{"finish_reason": "content_filter"}]}, "NVIDIA_VISION_REFUSAL"),
     ({"choices": [{"finish_reason": "stop", "message": {"content": "```json\n{}\n```"}}]}, "NVIDIA_VISION_JSON_INVALID"),
     ({"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}, "NVIDIA_VISION_SCHEMA_INVALID"),
     ({"choices": []}, "NVIDIA_VISION_ENVELOPE_INVALID"),

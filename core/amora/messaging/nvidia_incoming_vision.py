@@ -16,7 +16,9 @@ from pydantic import ValidationError
 from amora.cognition.provider_quota import ProviderQuotaDeferred
 
 from .groq_vision import GroqVisionError
-from .incoming_vision import observation_from_response, valid_image_bytes, visual_schema_error_tag
+from .incoming_vision import (
+    provider_observation_from_response, valid_image_bytes, visual_http_error, visual_schema_error_tag,
+)
 from .models import InboundImageContent
 from .visual_focus import visual_focus, focus_instruction
 
@@ -114,26 +116,21 @@ class NvidiaMistralIncomingImageVision:
                 "NVIDIA_VISION_TRANSPORT_FAILED", "NVIDIA visual transport failed"
             ) from exc
         if response.status_code >= 400:
-            logging.getLogger("amora.incoming_vision").info(
-                "incoming_visual_provider_http provider=nvidia_mistral status=%d", response.status_code)
-            raise GroqVisionError(
-                "NVIDIA_VISION_HTTP_" + str(response.status_code),
-                "NVIDIA visual provider rejected the request",
-                status_code=response.status_code,
-                retry_after=response.headers.get("retry-after"),
-            )
+            raise visual_http_error(response, provider="nvidia_mistral")
 
         try:
             reply = response.json()["choices"][0]
+            finish = reply.get("finish_reason")
+            if finish == "content_filter":
+                raise GroqVisionError("NVIDIA_VISION_REFUSAL", "NVIDIA visual output refused")
             message = reply["message"]
             if not isinstance(message, dict):
                 raise TypeError("message must be object")
-            finish = reply.get("finish_reason")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise GroqVisionError(
                 "NVIDIA_VISION_ENVELOPE_INVALID", "NVIDIA visual envelope invalid"
             ) from exc
-        if message.get("refusal") or finish == "content_filter":
+        if message.get("refusal"):
             raise GroqVisionError("NVIDIA_VISION_REFUSAL", "NVIDIA visual output refused")
         if finish == "length":
             raise GroqVisionError("NVIDIA_VISION_TRUNCATED", "NVIDIA output was truncated")
@@ -151,7 +148,7 @@ class NvidiaMistralIncomingImageVision:
                 "NVIDIA_VISION_JSON_INVALID", "NVIDIA visual JSON invalid"
             ) from exc
         try:
-            result = observation_from_response(payload, focus, provider="nvidia", model=self.model)
+            result = provider_observation_from_response(payload, focus, provider="nvidia", model=self.model)
         except ValidationError as exc:
             field, kind = visual_schema_error_tag(exc)
             logging.getLogger("amora.incoming_vision").info(

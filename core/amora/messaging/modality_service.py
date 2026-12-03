@@ -556,6 +556,8 @@ class PlatformMessagingService(BasePlatformMessagingService):
             failure_reason = "too_large"
         elif ingest_status == "IMAGE_UNSUPPORTED_FORMAT":
             failure_reason = "unsupported_format"
+        elif ingest_status in {"IMAGE_MIME_MISMATCH", "IMAGE_SIGNATURE_INVALID", "IMAGE_EMPTY"}:
+            failure_reason = "invalid_image"
         elif ingest_status.startswith("IMAGE_TRANSFORM_"):
             failure_reason = "processing_failed"
         elif ingest_status.startswith(("IMAGE_CDN_", "IMAGE_FETCH_", "IMAGE_URL_")):

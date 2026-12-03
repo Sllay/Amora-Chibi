@@ -578,3 +578,9 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Transporte mantém os parágrafos; o plano autoriza narração e uma resposta curta de indisponibilidade. Testes usam dados fictícios e exercitam o começo/fim na praia, o ACK, retomada, isolamento entre DMs, metadados falsificados e o caminho de geração durável.
 - Certificação live: pendente até CI e prova de uso na DM. O conteúdo e a qualidade criativa de uma geração real não são provados por uma resposta simulada.
 - Correção de CI no PR #415: o novo ramo de narração respeita os contextos mínimos legados usados pelo validador de recuperação; ausência do campo ficcional não altera o contrato preexistente.
+
+### Confiabilidade Discord (03/12) — RUN 1: falhas de imagem
+
+- Plano em [AMORA_DISCORD_RELIABILITY_2026-12-03.md](../AMORA_DISCORD_RELIABILITY_2026-12-03.md). Evidência histórica de falha de MIME e de saída inválida separadas de moderação explícita; reprodução da hipótese de estrutura espacial inválida com fixtures neutras.
+- Correção: preserva descrição geral validada quando só o bloco espacial falha; saída vazia não conta como visão. HTTP sem marcador de moderação não é recusa; a recusa explícita não atravessa fallback. Não inclui imagens privadas, conteúdo de logs ou mudança de autorização.
+- Testes locais de imagem/ingress e regressões de sticker incluídos; teste do arquivo original permanece manual. Nada a migrar.
