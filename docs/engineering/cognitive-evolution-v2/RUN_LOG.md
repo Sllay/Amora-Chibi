@@ -400,3 +400,17 @@ origem, RUN proprietária, escopo, decisão, motivo, referência e impacto nos
 gates. Se não aprovada, manter como proposta; se rejeitada, registrar por quê.
 Nenhuma implementação futura deve depender de uma mensagem privada ou de um
 arquivo fora do repositório para entender o escopo técnico.
+
+### 2026-12-03 — Rota GLM e candidato OneAIAPIKey (sem ativação)
+
+- Preflight da conta Numes: catálogo HTTP 200, nenhum GLM gratuito visível e
+  endpoints do ID configurado retornaram 404. Não trocar por versão paga
+  ou por outra família automaticamente. A antiga evidência 503 era de
+  indisponibilidade; a consulta atual demonstra ausência no catálogo da conta.
+- Candidato OneAIAPIKey NVIDIA DeepSeek: adaptador textual público, opt-in,
+  prazo local finito, modelo fixo e falha fechada em respostas substituídas.
+  A ordem pública entre rotas elegíveis é Numes → OneAIAPIKey → Groq.
+  Nenhum payload pessoal, histórico ou memória. Sem mudança no modo da fila.
+- 90 testes locais passaram no recorte de diálogo e failover. CI, chave e prova sintética com custo
+  zero ainda necessários antes de habilitar. Consultar
+  [checklist do candidato](../ONEAIAPIKEY_PUBLIC_FALLBACK.md).
