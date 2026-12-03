@@ -21,6 +21,7 @@ import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImage
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
 import { messagingTurnId, startTypingProgress } from './typing-progress.mjs';
+import { DiscordVoicePilot, discordVoicePilotConfig } from './voice-call.mjs';
 import { RealtimeWorkerTransport } from './realtime-worker.mjs';
 
 const TRUE = new Set(['1', 'true', 'yes', 'on']);
@@ -116,6 +117,24 @@ export class DiscordWorker {
     this.applicationId = applicationId ? String(applicationId) : null;
     this.testGuildId = testGuildId ? String(testGuildId) : null;
     this.registeredCommandGuild = null;
+    this.voicePilot = new DiscordVoicePilot({
+      config: discordVoicePilotConfig(process.env, this.testGuildId),
+      authorize: async (actorId) => {
+        const result = await this.core.presenceControl({
+          action: 'status',
+          verifyDiscordOwner: true,
+          senderIdentifiers: [{ identifier_type: 'discord_user_id', external_actor_id: actorId, confidence: 1 }],
+          timeoutMs: 5000,
+        });
+        return result?.verified_discord_owner === true;
+      },
+      checkChannel: async ({ guildId, channelId }) => {
+        const channel = await this.rest.request(`/channels/${encodeURIComponent(channelId)}`,
+          { maxAttempts: 1, timeoutMs: 2500 });
+        return channel?.id === channelId && channel?.guild_id === guildId && channel?.type === 2;
+      },
+      report: safeLog,
+    });
     this.rest = rest || new DiscordRestClient({ token });
     this.runtime = runtime || new DiscordSocialRuntime();
     this.webScreenshots = new WebScreenshotService({
@@ -197,6 +216,7 @@ export class DiscordWorker {
   }
 
   stop() {
+    this.voicePilot.stop();
     this.stopped = true;
   }
 
@@ -217,7 +237,8 @@ export class DiscordWorker {
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.addEventListener('message', (event) => {
-      this.handleGatewayData(event.data).catch((error) => safeLog('GATEWAY_EVENT_ERROR', errorLabel(error)));
+      if (this.socket !== socket) return;
+      this.handleGatewayData(event.data, socket).catch((error) => safeLog('GATEWAY_EVENT_ERROR', errorLabel(error)));
     });
     socket.addEventListener('close', (event) => {
       this.handleGatewayClose(socket, event).catch(() => {});
@@ -227,6 +248,7 @@ export class DiscordWorker {
 
   async handleGatewayClose(socket, event) {
     if (this.socket !== socket) return;
+    this.voicePilot.stop();
     this.clearHeartbeat();
     this.socket = null;
     this.ready = false;
@@ -254,6 +276,7 @@ export class DiscordWorker {
   }
 
   async disconnect(reason) {
+    this.voicePilot.stop();
     if (!this.socket) return;
     safeLog('DISCONNECT', reason);
     const socket = this.socket;
@@ -267,11 +290,11 @@ export class DiscordWorker {
     if (snapshot?.generation !== undefined) this.connectionGeneration = snapshot.generation;
   }
 
-  async handleGatewayData(raw) {
+  async handleGatewayData(raw, sourceSocket = this.socket) {
     let text = raw;
     if (raw instanceof ArrayBuffer) text = new TextDecoder().decode(raw);
     if (typeof Blob !== 'undefined' && raw instanceof Blob) text = await raw.text();
-    if (typeof text !== 'string') return;
+    if (typeof text !== 'string' || this.socket !== sourceSocket) return;
     const payload = JSON.parse(text);
     if (payload.s !== null && payload.s !== undefined) this.sequence = payload.s;
 
@@ -293,6 +316,7 @@ export class DiscordWorker {
       return;
     }
     if (payload.op === 9) {
+      this.voicePilot.stop();
       if (!payload.d) this.clearResumeState();
       await sleep(1000 + Math.floor(Math.random() * 1500));
       await this.forceReconnect('INVALID_SESSION');
@@ -306,6 +330,7 @@ export class DiscordWorker {
       this.botUserId = payload.d?.user?.id ? String(payload.d.user.id) : this.botUserId;
       this.applicationId = this.applicationId || (payload.d?.application?.id ? String(payload.d.application.id) : null);
       this.ready = true;
+      this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
@@ -316,6 +341,7 @@ export class DiscordWorker {
     }
     if (payload.t === 'RESUMED') {
       this.ready = true;
+      this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
       await this.reconcileReadyPresence()
         .then((presence) => presence?.check_requested ? this.completeRequestedCheck(presence) : null)
@@ -326,6 +352,10 @@ export class DiscordWorker {
     if (!this.ready) return;
 
     switch (payload.t) {
+      case 'VOICE_STATE_UPDATE':
+      case 'VOICE_SERVER_UPDATE':
+        this.voicePilot.receiveDispatch(payload.t, payload.d);
+        break;
       case 'MESSAGE_CREATE':
         await this.handleMessageCreate(payload.d);
         break;
@@ -352,6 +382,11 @@ export class DiscordWorker {
     }
   }
 
+  sendVoiceGateway(payload) {
+    if (!this.socket || !this.ready || this.socket.readyState !== WebSocket.OPEN) return false;
+    try { this.socket.send(JSON.stringify(payload)); return true; } catch { return false; }
+  }
+
   identifyOrResume() {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
     if (this.sessionId && this.sequence !== null) {
@@ -365,7 +400,7 @@ export class DiscordWorker {
       op: 2,
       d: {
         token: this.token,
-        intents: DISCORD_INTENTS,
+        intents: DISCORD_INTENTS | this.voicePilot.intent,
         properties: {
           os: process.platform,
           browser: 'amora-discord-worker',
@@ -408,6 +443,7 @@ export class DiscordWorker {
     if (this.reconnectRequested) return;
     this.reconnectRequested = true;
     safeLog('RECONNECT', reason);
+    this.voicePilot.stop();
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
@@ -479,7 +515,7 @@ export class DiscordWorker {
       `/applications/${encodeURIComponent(this.applicationId)}/guilds/${encodeURIComponent(this.testGuildId)}/commands`,
       {
         method: 'POST',
-        body: discordAmoraCommandDefinition(),
+        body: discordAmoraCommandDefinition({ voicePilot: Boolean(this.voicePilot.config) }),
       },
     );
     this.registeredCommandGuild = this.testGuildId;
@@ -487,7 +523,9 @@ export class DiscordWorker {
   }
 
   async handleInteraction(interaction) {
-    const command = parseDiscordAmoraInteraction(interaction);
+    const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config) });
+    const socket = this.socket;
+    const botId = this.botUserId;
     if (!command) return;
 
     try {
@@ -508,18 +546,34 @@ export class DiscordWorker {
 
     let responseText = 'Controle temporariamente indisponível.';
     try {
-      const result = await this.core.presenceControl({
-        action: command.action,
-        senderIdentifiers: [
-          {
-            identifier_type: 'discord_user_id',
-            external_actor_id: command.actorId,
-            confidence: 1.0,
-          },
-        ],
-        timeoutMs: 5000,
-      });
-      responseText = result?.response_text || responseText;
+      if (command.action === 'call_join' || command.action === 'call_leave') {
+        const isCurrent = () => !!socket && this.socket === socket && this.ready && !this.stopped
+          && this.botUserId === botId && socket.readyState === WebSocket.OPEN;
+        const outcome = await this.voicePilot.command(command, {
+          botId, isCurrent,
+          send: (payload) => isCurrent() && this.sendVoiceGateway(payload),
+        });
+        responseText = {
+          joined: 'Entrei na chamada piloto, sem microfone nem escuta. Saio automaticamente em até 5 minutos.',
+          left: 'Piloto de chamada encerrado.',
+          denied: 'Este controle é exclusivo do dono verificado.',
+          busy: 'O piloto já está em uso.',
+          unavailable: 'Não foi possível conectar à chamada piloto.',
+        }[outcome] || responseText;
+      } else {
+        const result = await this.core.presenceControl({
+          action: command.action,
+          senderIdentifiers: [
+            {
+              identifier_type: 'discord_user_id',
+              external_actor_id: command.actorId,
+              confidence: 1.0,
+            },
+          ],
+          timeoutMs: 5000,
+        });
+        responseText = result?.response_text || responseText;
+      }
     } catch (error) {
       safeLog('INTERACTION_CORE_FAILED', errorLabel(error));
     }

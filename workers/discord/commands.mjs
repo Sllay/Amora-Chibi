@@ -8,24 +8,29 @@ const ACTION_CHOICES = [
 ];
 const ACTION_VALUES = new Set(ACTION_CHOICES.map((item) => item.value));
 
-export function discordAmoraCommandDefinition() {
+const CALL_CHOICES = [
+  { name: 'Piloto de chamada: entrar', value: 'call_join' },
+  { name: 'Piloto de chamada: sair', value: 'call_leave' },
+];
+
+export function discordAmoraCommandDefinition({ voicePilot = false } = {}) {
   return {
     name: AMORA_COMMAND_NAME,
     type: 1,
-    description: 'Controle de presença textual da Amora no Discord',
+    description: voicePilot ? 'Controle de presença e piloto de chamada da Amora' : 'Controle de presença textual da Amora no Discord',
     options: [
       {
         type: 3,
         name: 'acao',
-        description: 'Ação de presença',
+        description: voicePilot ? 'Ação de presença ou chamada' : 'Ação de presença',
         required: true,
-        choices: ACTION_CHOICES.map((item) => ({ ...item })),
+        choices: (voicePilot ? [...ACTION_CHOICES, ...CALL_CHOICES] : ACTION_CHOICES).map((item) => ({ ...item })),
       },
     ],
   };
 }
 
-export function parseDiscordAmoraInteraction(interaction) {
+export function parseDiscordAmoraInteraction(interaction, { voicePilot = false } = {}) {
   if (!interaction || interaction.type !== 2 || interaction.data?.name !== AMORA_COMMAND_NAME) return null;
   const actorId = interaction.member?.user?.id || interaction.user?.id || null;
   if (!actorId) return null;
@@ -33,7 +38,8 @@ export function parseDiscordAmoraInteraction(interaction) {
     ? interaction.data.options.find((item) => item?.name === 'acao')
     : null;
   const action = String(option?.value || '');
-  if (!ACTION_VALUES.has(action)) return null;
+  if (!ACTION_VALUES.has(action) && !(voicePilot && interaction.member?.user?.id
+      && CALL_CHOICES.some((choice) => choice.value === action))) return null;
   if (!interaction.id || !interaction.token || !interaction.application_id) return null;
   return {
     action,

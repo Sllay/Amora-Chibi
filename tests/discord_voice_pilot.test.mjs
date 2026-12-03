@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { discordAmoraCommandDefinition, parseDiscordAmoraInteraction } from '../workers/discord/commands.mjs';
+import { DiscordWorker } from '../workers/discord/worker.mjs';
+import { DiscordVoicePilot, discordVoicePilotConfig, loadDiscordVoiceDriver } from '../workers/discord/voice-call.mjs';
+import { VoiceSegmentGate } from '../workers/discord/voice-segments.mjs';
+
+const guildId = '111111111111111111';
+const channelId = '222222222222222222';
+const ownerId = '333333333333333333';
+const memberId = '444444444444444444';
+const botId = '555555555555555555';
+const env = {
+  AMORA_DISCORD_VOICE_PILOT_ENABLED: '1',
+  AMORA_DISCORD_VOICE_PILOT_GUILD_ID: guildId,
+  AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID: channelId,
+  AMORA_DISCORD_VOICE_PILOT_OWNER_ID: ownerId,
+};
+const config = { guildId, channelId, ownerId };
+const joined = { user_id: botId, guild_id: guildId, channel_id: channelId, self_deaf: true, self_mute: true };
+
+function mockDriver() {
+  const seen = { events: [], destroys: 0 };
+  return {
+    seen,
+    VoiceConnectionStatus: { Ready: 'ready', Disconnected: 'disconnected' },
+    joinVoiceChannel(options) {
+      seen.options = options;
+      const connection = new EventEmitter();
+      seen.connection = connection;
+      const adapter = options.adapterCreator({
+        onVoiceStateUpdate: (packet) => seen.events.push(['state', packet]),
+        onVoiceServerUpdate: (packet) => seen.events.push(['server', packet]),
+      });
+      adapter.sendPayload({ op: 4, d: { guild_id: options.guildId, channel_id: options.channelId,
+        self_deaf: options.selfDeaf, self_mute: options.selfMute } });
+      connection.destroy = () => {
+        seen.destroys++;
+        adapter.sendPayload({ op: 4, d: { guild_id: options.guildId, channel_id: null } });
+        adapter.destroy();
+      };
+      return connection;
+    },
+    async entersState() {},
+  };
+}
+function makeCase(options = {}) {
+  let current = true;
+  const wire = [];
+  const gateway = { botId, isCurrent: () => current, send: (packet) => { wire.push(packet); return true; } };
+  const driver = mockDriver();
+  const pilot = new DiscordVoicePilot({ config, authorize: async () => true, checkChannel: async () => true, loadDriver: async () => driver, ...options });
+  const join = (overrides = {}) => pilot.command({ action: 'call_join', actorId: ownerId, guildId, ...overrides }, gateway);
+  return { pilot, gateway, driver, wire, join, disconnect: () => { current = false; pilot.stop(); } };
+}
+
+test('pilot disabled unless fully bound to one valid staging guild, channel, and owner', () => {
+  assert.equal(discordVoicePilotConfig({}, guildId), null);
+  assert.equal(discordVoicePilotConfig({ ...env, AMORA_DISCORD_VOICE_PILOT_ENABLED: 'true' }, guildId), null);
+  assert.equal(discordVoicePilotConfig({ ...env, AMORA_DISCORD_VOICE_PILOT_OWNER_ID: 'OWNER_ID' }, guildId), null);
+  assert.equal(discordVoicePilotConfig({ ...env, AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID: '123' }, guildId), null);
+  assert.equal(discordVoicePilotConfig(env, memberId), null);
+  assert.deepEqual(discordVoicePilotConfig(env, guildId), config);
+  const packet = { id: 'i', token: 't', application_id: 'a', type: 2, guild_id: guildId,
+    member: { user: { id: ownerId } }, data: { name: 'amora', options: [{ name: 'acao', value: 'call_join' }] } };
+  assert.equal(discordAmoraCommandDefinition().options[0].choices.length, 4);
+  assert.equal(discordAmoraCommandDefinition({ voicePilot: true }).options[0].choices.length, 6);
+  assert.equal(parseDiscordAmoraInteraction(packet), null);
+  assert.equal(parseDiscordAmoraInteraction(packet, { voicePilot: true }).actorId, ownerId);
+  assert.equal(parseDiscordAmoraInteraction({ ...packet, member: null, user: { id: ownerId } }, { voicePilot: true }), null);
+});
+
+test('owner verification and fixed guild fail closed before dependencies or opcode 4', async () => {
+  let checks = 0;
+  const { pilot, join, wire } = makeCase({
+    authorize: async () => { checks++; return false; },
+    loadDriver: () => assert.fail('dependency loaded before authorization'),
+  });
+  assert.equal(await join({ actorId: memberId }), 'denied');
+  assert.equal(await join({ guildId: memberId }), 'unavailable');
+  assert.equal(await join({ guildId: null }), 'unavailable');
+  assert.equal(await join(), 'denied');
+  assert.equal(checks, 1);
+  assert.deepEqual(wire, []);
+  assert.equal(pilot.intent, 128);
+  assert.equal(new DiscordVoicePilot({ config: null }).intent, 0);
+});
+
+test('Gateway adapter uses deafened, muted DAVE-only pilot and routes only matching bot voice state', async () => {
+  const { pilot, driver, wire, join } = makeCase();
+  assert.equal(await join({ channelId: memberId }), 'joined');
+  assert.deepEqual(wire[0], { op: 4, d: { guild_id: guildId, channel_id: channelId, self_deaf: true, self_mute: true } });
+  assert.equal(driver.seen.options.daveEncryption, true);
+  assert.equal(await join(), 'busy');
+  pilot.receiveDispatch('VOICE_SERVER_UPDATE', { guild_id: memberId, endpoint: 'ignored.invalid' });
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, user_id: memberId });
+  assert.equal(driver.seen.events.length, 0);
+  const server = { guild_id: guildId, endpoint: 'voice.invalid' };
+  pilot.receiveDispatch('VOICE_SERVER_UPDATE', server);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', joined);
+  assert.deepEqual(driver.seen.events, [['server', server], ['state', joined]]);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, channel_id: memberId });
+  assert.equal(driver.seen.destroys, 1);
+  assert.equal(wire[1].d.channel_id, null);
+  pilot.stop();
+  assert.equal(driver.seen.destroys, 1);
+});
+
+test('owner can leave; sessions expire; closed Gateway never auto-rejoins', async () => {
+  const { pilot, driver, join, disconnect, gateway, wire } = makeCase({ sessionMs: 5 });
+  assert.equal(await join(), 'joined');
+  assert.equal(await pilot.command({ action: 'call_leave', guildId, actorId: ownerId }, gateway), 'left');
+  assert.equal(driver.seen.destroys, 1);
+  assert.equal(await join(), 'joined');
+  await sleep(30);
+  assert.equal(driver.seen.destroys, 2);
+  assert.equal(await join(), 'joined');
+  disconnect();
+  assert.equal(await join(), 'unavailable');
+  const cleanups = [];
+  pilot.reconcileGateway((packet) => { cleanups.push(packet); return true; });
+  pilot.reconcileGateway((packet) => { cleanups.push(packet); return true; });
+  assert.deepEqual(cleanups, [{ op: 4, d: { guild_id: guildId, channel_id: null,
+    self_mute: true, self_deaf: true } }]);
+  assert.equal(driver.seen.destroys, 3);
+  assert.equal(wire.filter((p) => p.d.channel_id).length, 3);
+});
+
+test('driver timeout and late owner check after explicit leave never enter the call', async () => {
+  const never = () => new Promise(() => {});
+  assert.equal(await makeCase({ waitMs: 5, loadDriver: never }).join(), 'unavailable');
+  const unknownChannel = makeCase({ checkChannel: async () => false });
+  assert.equal(await unknownChannel.join(), 'unavailable');
+  assert.deepEqual(unknownChannel.wire, []);
+  let authorizeJoin;
+  let count = 0;
+  const { pilot, join, gateway, wire } = makeCase({
+    authorize: () => ++count === 1 ? new Promise((resolve) => { authorizeJoin = resolve; }) : Promise.resolve(true),
+  });
+  const delayed = join();
+  assert.equal(await pilot.command({ action: 'call_leave', guildId, actorId: ownerId }, gateway), 'left');
+  authorizeJoin(true);
+  assert.equal(await delayed, 'unavailable');
+  assert.deepEqual(wire, []);
+});
+
+test('worker consumes native dispatch and returns ephemeral result without public chat', async () => {
+  const sent = [], coreRequests = [], callbacks = [];
+  const worker = new DiscordWorker({
+    token: 'synthetic', testGuildId: guildId,
+    core: {
+      presenceControl: async (payload) => { coreRequests.push(payload); return { verified_discord_owner: true }; },
+      reportPresence: async () => {},
+    },
+    rest: { request: async (url, params) => {
+      if (url === `/channels/${channelId}`) return { id: channelId, guild_id: guildId, type: 2 };
+      callbacks.push({ url, params });
+    } },
+  });
+  const driver = mockDriver();
+  worker.voicePilot.config = config;
+  worker.voicePilot.loadDriver = async () => driver;
+  worker.ready = true;
+  worker.botUserId = botId;
+  worker.socket = { readyState: WebSocket.OPEN, send: (data) => sent.push(JSON.parse(data)) };
+  const emit = (t, d) => worker.handleGatewayData(JSON.stringify({ op: 0, t, d }));
+  await emit('INTERACTION_CREATE', { id: 'i', token: 't', application_id: 'a', type: 2, guild_id: guildId,
+    member: { user: { id: ownerId } }, data: { name: 'amora', options: [{ name: 'acao', value: 'call_join' }] } });
+  await emit('VOICE_STATE_UPDATE', joined);
+  assert.equal(coreRequests.length, 1);
+  assert.equal(coreRequests[0].verifyDiscordOwner, true);
+  assert.equal(callbacks.length, 2);
+  assert.equal(callbacks[0].params.body.data.flags, 64);
+  assert.equal(sent[0].op, 4);
+  assert.equal(driver.seen.events.length, 1);
+  const oldSocket = worker.socket;
+  oldSocket.readyState = WebSocket.CLOSED;
+  await worker.handleGatewayClose(oldSocket, { code: 1006 });
+  assert.equal(driver.seen.destroys, 1);
+  assert.equal(sent.length, 1);
+});
+
+test('synthetic segments preserve separate overlapping speakers and discard every buffer on expiry or invalidation', () => {
+  let now = 50;
+  const a = ownerId, b = memberId;
+  const gate = new VoiceSegmentGate({ now: () => now, maxBytesPerSpeaker: 5 });
+  const scope = 'private-call-sim';
+  const grants = [a, b].map((userId) => ({ userId, scope, purpose: 'discord-call-stt', expiresAt: 100 }));
+  const open = (verifiedGrants = grants) => gate.open({ scope, authenticatedRoster: [a, b], verifiedGrants });
+  const push = (userId, text) => gate.push({ scope, userId, packet: Buffer.from(text) });
+  const take = (userId) => gate.take({ scope, userId });
+  assert.equal(open(grants.slice(0, 1)), false);
+  assert.equal(push(a, 'x'), false);
+  assert.equal(open([grants[0], { ...grants[1], scope: 'other' }]), false);
+  assert.equal(open(), true);
+  assert.equal(push(a, 'a1'), true);
+  assert.equal(push(b, 'b1'), true);
+  assert.equal(push(a, 'a2'), true);
+  assert.deepEqual(take(a), { userId: a, packets: [Buffer.from('a1'), Buffer.from('a2')] });
+  assert.deepEqual(take(b), { userId: b, packets: [Buffer.from('b1')] });
+  assert.equal(push(a, 'a3'), true);
+  assert.equal(push(botId, 'x'), false);
+  assert.equal(take(a), null);
+  assert.equal(open(), true);
+  assert.equal(push(a, 'bigger'), false);
+  assert.equal(push(b, 'x'), false);
+  assert.equal(open(), true);
+  assert.equal(push(b, 'b2'), true);
+  now = 100;
+  assert.equal(take(b), null);
+  assert.equal(push(a, 'x'), false);
+});
+
+test('pinned native DAVE can initialize offline', { skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1' }, async () => {
+  const voice = await loadDiscordVoiceDriver();
+  assert.equal(voice.version, '0.19.2');
+  assert.match(voice.generateDependencyReport(), /@snazzah\/davey: 0\.1\.10/);
+});
