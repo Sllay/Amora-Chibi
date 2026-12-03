@@ -122,6 +122,7 @@ class ModelRouter:
                 key=lambda item: (
                     bool(item.metadata.get("primary_social_preference", False)),
                     bool(item.metadata.get("social_secondary_preference", False)),
+                    item.metadata.get("social_fallback_precedence", 0) == 1,
                     self._score(item),
                 ),
                 reverse=True,
