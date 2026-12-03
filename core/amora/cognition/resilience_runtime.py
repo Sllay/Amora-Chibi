@@ -47,6 +47,7 @@ class CognitiveEngine(IdentityAwareCognitiveEngine):
         error_code: str,
         status_code: int | None,
         started: float,
+        failover_eligible: bool = True,
     ) -> None:
         semantic_code, provider_failure_code = self._structured_failure_details(descriptor.name)
         normalized_error = provider_failure_code or error_code
@@ -65,6 +66,7 @@ class CognitiveEngine(IdentityAwareCognitiveEngine):
             error_code=normalized_error,
             status_code=status_code,
             started=started,
+            failover_eligible=failover_eligible,
         )
 
     def _backoff(

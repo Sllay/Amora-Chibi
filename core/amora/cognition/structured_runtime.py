@@ -701,8 +701,11 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     self._surface_performance.observe(descriptor,workload,perf_counter()-provider_started,False)
                 # Keep canonical failure classification even on legacy HTTP.
                 # Raw provider error strings may echo private input.
-                last_failure = failure.code if isinstance(exc, ProviderError) or is_durable else type(exc).__name__
-                category = ("context" if context_rejection(exc) else
+                last_failure = failure.code
+                output_limit = last_failure in {"PROVIDER_OUTPUT_TOKEN_LIMIT", "PROVIDER_OUTPUT_INCOMPLETE"}
+                filtered = last_failure == "PROVIDER_CONTENT_FILTERED"
+                category = ("context" if context_rejection(exc) else "filtered" if filtered else
+                            "output" if output_limit else
                             "configuration" if status in {401, 403, 404} else "temporary")
                 failures.append((category, failure.retry_after_seconds))
                 self._last_realization_rejection = {
@@ -717,9 +720,12 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     error_code=last_failure,
                     status_code=status,
                     started=provider_started,
+                    failover_eligible=not filtered,
                 )
-                # Envelope size is a turn-specific rejection, not global health.
-                if not context_rejection(exc):
+                # Size, token exhaustion and moderation are turn-specific, not circuit health.
+                if filtered:
+                    break
+                if not (context_rejection(exc) or output_limit):
                     self._backoff(descriptor, status_code=status, retry_after=getattr(exc, "retry_after", None))
                 continue
             finally:
@@ -790,7 +796,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 context=context,
             )
 
-        if detail is not None and not is_durable:
+        if detail is not None and not is_durable and last_failure != "PROVIDER_CONTENT_FILTERED":
             partial = detail.partial()
             if partial is not None:
                 await detail.authorize()
@@ -800,10 +806,14 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     reason_codes=list(partial.reason_codes),usage={},context=context)
         if is_durable and failures:
             kinds = {kind for kind, _ in failures}
+            if last_failure == "PROVIDER_CONTENT_FILTERED":
+                raise DeferredRealization([last_failure])
             # A candidate skipped for cooldown or exhausted total budget may
             # recover later. Never block a turn merely because the last route
             # failed permanently while another remains temporarily unavailable.
             if not excluded and last_failure != "PROVIDER_TOTAL_BUDGET_EXHAUSTED" and len(failures) == attempted_count:
+                if kinds == {"output"}:
+                    raise DeferredRealization([last_failure])
                 if kinds == {"context"}:
                     raise DeferredRealization(["CONTEXT_ENVELOPE_OVERFLOW"])
                 if kinds == {"configuration"}:

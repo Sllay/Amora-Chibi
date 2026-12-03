@@ -542,13 +542,15 @@ class DurableReplyRuntime:
                 raise InboundGenerationLost("DURABLE_REPLY_FINALIZE_LOST")
             _LOG.info("durable_reply_ready turn_id=%s attempts=%d", claim.turn_id, claim.attempts)
         except DeferredRealization as exc:
-            if "CONTEXT_ENVELOPE_OVERFLOW" in exc.reasons:
+            if any(reason in {"CONTEXT_ENVELOPE_OVERFLOW", "PROVIDER_OUTPUT_TOKEN_LIMIT",
+                              "PROVIDER_OUTPUT_INCOMPLETE"} for reason in exc.reasons):
                 await self.call("block", claim, ReplyReason.CONTEXT_BLOCKED)
             elif "DURABLE_AUTHORIZATION_LOST" in exc.reasons:
                 await self.call("cancel_invalidated")
                 await self.call("block", claim, ReplyReason.AUTHORIZATION_REVOKED)
             elif any(reason in {"DURABLE_CALLBACK_UNSUPPORTED",
-                                "CONFIDENTIAL_OUTPUT_SUPPRESSED", "PROVIDER_CONFIGURATION_BLOCKED"} for reason in exc.reasons):
+                                "CONFIDENTIAL_OUTPUT_SUPPRESSED", "PROVIDER_CONFIGURATION_BLOCKED",
+                                "PROVIDER_CONTENT_FILTERED"} for reason in exc.reasons):
                 await self.call("block", claim, ReplyReason.CONFIGURATION_BLOCKED)
             else:
                 await self.defer(claim, ReplyReason.PROVIDER_BACKOFF if exc.retry_after_seconds is not None

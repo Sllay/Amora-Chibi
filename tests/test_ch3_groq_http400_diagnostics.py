@@ -381,3 +381,76 @@ async def test_run02_b_irreducible_rejection_checks_guard_without_second_request
     finally:
         DURABLE_AUTHORIZATION.reset(auth)
         DURABLE_REALIZATION.reset(marker)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "output", "expected"),
+    [
+        ("max_output_tokens", '{"moves":[]}', "PROVIDER_OUTPUT_TOKEN_LIMIT"),
+        ("max_output_tokens", '{"moves":', "PROVIDER_OUTPUT_TOKEN_LIMIT"),
+        ("content_filter", '{"moves":[]}', "PROVIDER_CONTENT_FILTERED"),
+        ("unknown", '{"moves":[]}', "PROVIDER_OUTPUT_INCOMPLETE"),
+    ],
+)
+async def test_groq_incomplete_is_not_accepted_or_classified_as_transport(monkeypatch, reason, output, expected):
+    from amora.cognition.provider_resilience import classify_provider_failure
+    from amora.cognition.providers import ProviderError
+    from amora.cognition.providers_identity import GroqCognitiveProvider as LiveGroq
+
+    async def post(*args, **kw):
+        return {"status": "incomplete", "incomplete_details": {"reason": reason},
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": output}]}]}, httpx.Response(200)
+
+    provider = LiveGroq(_Secrets())
+    monkeypatch.setattr(provider, "_post_responses", post)
+    with pytest.raises(ProviderError) as exc:
+        await provider._responses_realize(_context(), api_key="test")
+    result = classify_provider_failure(exc.value)
+    assert result.code == expected and not result.retryable and result.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_groq_verified_dm_retry_only_expands_output_budget(monkeypatch):
+    from amora.cognition.providers_identity import GroqCognitiveProvider as LiveGroq
+    from amora.cognition.surface_performance import SYNC_REALIZATION_RETRY
+
+    ctx = _context()
+    attempts = []
+    guards = []
+    async def guard():
+        guards.append(True)
+        return True
+
+    async def post(payload, **kw):
+        attempts.append(payload)
+        root = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}} if len(attempts) == 1 else {
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text":
+                '{"moves":[{"kind":"acknowledge_disclosure","text":"Entendi o ponto."}],"closing":"statement"}'}]}],
+        }
+        return root, httpx.Response(200)
+
+    provider = LiveGroq(_Secrets())
+    monkeypatch.setattr(provider, "_post_responses", post)
+    pin = SYNC_REALIZATION_RETRY.set((str(ctx.turn_id), guard))
+    try:
+        parsed = await provider._responses_realize(ctx, api_key="test")
+    finally:
+        SYNC_REALIZATION_RETRY.reset(pin)
+    assert parsed["moves"][0]["text"] == "Entendi o ponto."
+    assert len(attempts) == 2 and guards == [True]
+    assert attempts[1]["max_output_tokens"] > attempts[0]["max_output_tokens"]
+    assert {**attempts[1], "max_output_tokens": attempts[0]["max_output_tokens"]} == attempts[0]
+
+
+def test_completion_limit_is_distinct_from_request_bytes_quota_and_timeout():
+    from amora.cognition.provider_resilience import classify_provider_failure, terminal_realization_error
+    from amora.cognition.providers import ProviderError
+
+    observations = [ProviderError("large", status_code=413),
+                    ProviderError("quota", status_code=429, retry_after="3"),
+                    httpx.ReadTimeout("waited"),
+                    terminal_realization_error("output_token_limit")]
+    assert [classify_provider_failure(exc).code for exc in observations] == [
+        "PROVIDER_INPUT_TOO_LARGE", "PROVIDER_RATE_LIMIT", "PROVIDER_TIMEOUT", "PROVIDER_OUTPUT_TOKEN_LIMIT"]

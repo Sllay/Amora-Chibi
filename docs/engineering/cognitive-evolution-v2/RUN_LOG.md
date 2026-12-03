@@ -584,3 +584,9 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Plano em [AMORA_DISCORD_RELIABILITY_2026-12-03.md](../AMORA_DISCORD_RELIABILITY_2026-12-03.md). Evidência histórica de falha de MIME e de saída inválida separadas de moderação explícita; reprodução da hipótese de estrutura espacial inválida com fixtures neutras.
 - Correção: preserva descrição geral validada quando só o bloco espacial falha; saída vazia não conta como visão. HTTP sem marcador de moderação não é recusa; a recusa explícita não atravessa fallback. Não inclui imagens privadas, conteúdo de logs ou mudança de autorização.
 - Testes locais de imagem/ingress e regressões de sticker incluídos; teste do arquivo original permanece manual. Nada a migrar.
+
+### Confiabilidade Discord (03/12) — RUN 2: contexto, cota e saída
+
+- Groq distingue HTTP 413 e rejeição explícita de contexto, 429/cota e timeout. Resposta 200 incompleta agora é checada antes de interpretar o JSON; repetição de um conteúdo parcial não conta como sucesso. Gemini também identifica MAX_TOKENS/recusa estruturada.
+- Mantém o orçamento normal, técnico e Cena. Quando há limite comprovado na saída curta de uma DM verificada, tenta uma vez com o mesmo texto/contexto e teto maior dentro do orçamento, após renovar autorização. Não empilha recuperação de tamanho de entrada com recuperação de saída. Mantém Gemini de reserva para falhas elegíveis; não repassa recusa explícita.
+- Gate local: 117 passaram, 51 variantes dependem do lab descartável PostgreSQL do CI. Leituras e sinais técnicos não comprovam qual limite afetou uma interação específica sem horário/ID.
