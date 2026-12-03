@@ -98,7 +98,7 @@ class InboundImageContent(BaseModel):
 
 
 class QuotedDiscordSticker(BaseModel):
-    """Trusted worker attestation for a native same-author reply; no URL."""
+    """Trusted worker attestation for one native sticker on an exact source; no URL."""
 
     model_config = ConfigDict(extra="forbid")
     source_message_id: str = Field(pattern=r"^[0-9]{17,20}$")
@@ -254,6 +254,7 @@ class InboundMessage(BaseModel):
     incoming_image_status: str | None = Field(default=None, max_length=96)
     incoming_images: list[InboundImageItem] = Field(default_factory=list, max_length=3)
     quoted_sticker: QuotedDiscordSticker | None = None
+    current_sticker: QuotedDiscordSticker | None = None
     expressions: list[ExpressionRef] = Field(default_factory=list, max_length=8)
     available_expressions: list[ExpressionRef] = Field(default_factory=list, max_length=64)
     timestamp: datetime
@@ -279,6 +280,32 @@ class InboundMessage(BaseModel):
             or (quoted.image is not None and not self.remote_processing_allowed)
         ):
             raise ValueError("quoted sticker must bind to a same-author native reply in its Discord group")
+        current = self.current_sticker
+        if current is not None and (
+            quoted is not None
+            or self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
+            or not self.text.strip()
+            or (not self.mentions_amora and not self.reply_to_amora)
+            or (self.reply_to_message_id is not None and not self.reply_to_amora)
+            or (self.reply_to_amora and (not self.reply_to_message_id
+                or self.reply_to_message_id == self.native_source_message_id
+                or len(self.reply_to_author_identifiers) != 1
+                or self.reply_to_author_identifiers[0].identifier_type != "discord_user_id"
+                or self.reply_to_author_identifiers[0].external_actor_id == current.source_actor_id))
+            or self.conversation_id != current.channel_id or self.guild_or_group_id != current.guild_id
+            or self.native_source_message_id != current.source_message_id
+            or len(self.sender_identifiers) != 1 or self.sender_identifiers[0].identifier_type != "discord_user_id"
+            or self.sender_identifiers[0].external_actor_id != current.source_actor_id
+            or len(self.expressions) != 1 or self.expressions[0].kind != ExpressionKind.STICKER
+            or self.expressions[0].native_id != current.sticker_id
+            or self.expressions[0].format_type != current.format_type
+            or self.expressions[0].guild_or_group_id != current.guild_id
+            or len(self.attachments) != 1
+            or self.attachments[0].attachment_id != f"sticker:{current.sticker_id}"
+            or self.attachments[0].media_type != "application/vnd.discord.sticker"
+            or (current.image is not None and not self.remote_processing_allowed)
+        ):
+            raise ValueError("current sticker must bind to exactly one sticker in the directly addressed native message")
         if self.incoming_images:
             if (self.incoming_image is not None or self.incoming_image_status
                     or self.platform != MessagingPlatform.DISCORD

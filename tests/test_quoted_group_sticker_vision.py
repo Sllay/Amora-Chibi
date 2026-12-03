@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from amora.app import AmoraCore
 from amora.messaging import ChannelType, MessagingPlatform, RoutingAction
 from amora.messaging.models import InboundMessage, TransportInvalidation
-from amora.messaging.quoted_sticker import NO_VIEW, PROMPT
+from amora.messaging.quoted_sticker import NO_VIEW, NO_VIEW_CURRENT, PROMPT
 from amora.messaging.visual_authorization import require_visual_authorization
 from amora.time import SimulatedClock
 from test_platform_messaging_step2 import _bind_bk
@@ -208,3 +208,101 @@ async def test_storyboard_cache_compares_original_hash_not_sample_png(core, monk
     quote["image"]["content_base64"] = storyboard_png()
     result = await core.messaging.receive(InboundMessage.model_validate(incoming))
     assert result.outbound[0].text.endswith("Careta.")
+
+
+def current_packet(core, *, actor=OWNER, reply=False, attested=True, remote=True):
+    incoming = packet(core, actor=actor, image=remote, remote=remote)
+    asset = incoming.pop("quoted_sticker")
+    asset["source_message_id"] = QUESTION
+    incoming.update(
+        mentions_amora=not reply, reply_to_amora=reply,
+        reply_to_message_id=SOURCE if reply else None,
+        reply_to_author_identifiers=(
+            [{"identifier_type": "discord_user_id", "external_actor_id": "300000000000000001"}] if reply else []
+        ),
+        expressions=[dict(kind="sticker", native_id=STICKER, format_type=1,
+                          guild_or_group_id=GUILD, name="FAKE_LAUGH_LABEL")],
+        attachments=[dict(attachment_id=f"sticker:{STICKER}", media_type="application/vnd.discord.sticker",
+                          filename="FAKE_LAUGH_LABEL")],
+    )
+    if attested:
+        incoming["current_sticker"] = asset
+    return incoming
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply,actor,flags,attested,remote,seen", [
+    (False, OWNER, ("1", "1"), True, True, True),
+    (True, OWNER, ("1", "1"), True, True, True),
+    (False, OTHER, ("1", "1"), True, True, False),
+    (True, OWNER, ("1", "0"), True, True, False),
+    (False, OWNER, ("0", "1"), True, True, False),
+    (True, OWNER, ("1", "1"), False, True, False),
+    (False, OWNER, ("1", "1"), True, False, False),
+])
+async def test_current_sticker_uses_explicit_native_attention_and_no_dialogue_or_cache_write(
+    core, monkeypatch, reply, actor, flags, attested, remote, seen,
+):
+    for key, value in zip(("AMORA_DISCORD_QUOTED_STICKER_VISION", "AMORA_DISCORD_CURRENT_STICKER_VISION"), flags):
+        monkeypatch.setenv(key, value)
+    primary = Primary()
+    core.messaging.incoming_vision = primary
+
+    async def not_dialogue(*_args, **_kwargs):
+        pytest.fail("visual sticker turn must not enter conversation model")
+
+    monkeypatch.setattr(core.cognition, "respond_observed", not_dialogue)
+    payload = current_packet(core, actor=actor, reply=reply, attested=attested, remote=remote)
+    inbound = InboundMessage.model_validate(payload)
+    result = await core.messaging.receive(inbound)
+    assert len(primary.calls) == (1 if seen else 0)
+    assert result.decision.action == RoutingAction.RESPOND
+    text = result.outbound[0].text
+    if seen:
+        assert "olhos arregalados" in text and primary.calls[0][1] == PROMPT
+    else:
+        assert text == NO_VIEW_CURRENT
+    assert "FAKE_LAUGH_LABEL" not in result.outbound[0].text
+    assert "quoted_sticker_source_id" not in result.outbound[0].metadata
+    assert core.messaging.expression_memory.get(
+        platform=MessagingPlatform.DISCORD, account_scope="primary", scope_id=GUILD,
+        kind="sticker", native_id=STICKER,
+    ) is None
+
+
+@pytest.mark.parametrize("part,field,value", [
+    ("current_sticker", "source_message_id", SOURCE),
+    ("current_sticker", "source_actor_id", OTHER),
+    ("current_sticker", "channel_id", SOURCE),
+    ("current_sticker", "guild_id", SOURCE),
+    ("expressions", "native_id", SOURCE),
+    ("expressions", "format_type", 4),
+    ("attachments", "media_type", "image/png"),
+])
+def test_current_sticker_rejects_wrong_asset_sender_channel_or_message(core, part, field, value):
+    incoming = current_packet(core)
+    slot = incoming[part]
+    if isinstance(slot, list):
+        slot = slot[0]
+    slot[field] = value
+    with pytest.raises(ValidationError):
+        InboundMessage.model_validate(incoming)
+
+
+@pytest.mark.asyncio
+async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallback(core, monkeypatch):
+    monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", "1")
+    monkeypatch.setenv("AMORA_DISCORD_CURRENT_STICKER_VISION", "1")
+    from amora.messaging.groq_vision import GroqVisionError
+
+    class RefusingPrimary(Primary):
+        async def analyze(self, image, prompt):
+            self.calls.append((image, prompt))
+            raise GroqVisionError("INCOMING_VISION_REFUSAL", "test refusal")
+
+    primary = RefusingPrimary()
+    fallback = Primary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary, fallback=fallback)
+    result = await core.messaging.receive(InboundMessage.model_validate(current_packet(core)))
+    assert result.outbound[0].text == NO_VIEW_CURRENT
+    assert len(primary.calls) == 1 and not fallback.calls

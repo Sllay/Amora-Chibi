@@ -9,6 +9,53 @@ const VISUAL = /\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o qu
 const MAX_BYTES = 1024 * 1024;
 let mediaInFlight = false;
 
+export function inspectNativeCurrentSticker(message, botUserId, runtime) {
+  const stickers = message?.sticker_items;
+  if (!message?.guild_id || !botUserId || !Array.isArray(stickers) || !stickers.length
+      || !SUBJECT.test(message.content ?? '') || !VISUAL.test(message.content ?? '')) {
+    return { reason: 'NOT_REQUEST' };
+  }
+  const validId = value => typeof value === 'string' && SNOWFLAKE.test(value);
+  const mention = Array.isArray(message.mentions) && message.mentions.some(actor => actor?.id === botUserId);
+  const ref = message.message_reference;
+  let repliedToBot = false;
+  if (ref != null) {
+    const entry = runtime?.state?.(message.channel_id, ref.message_id);
+    const target = message.referenced_message ?? entry?.message;
+    repliedToBot = Boolean((ref.type == null || ref.type === 0)
+      && validId(ref.message_id) && message.id !== ref.message_id
+      && (ref.channel_id == null || ref.channel_id === message.channel_id)
+      && (ref.guild_id == null || ref.guild_id === message.guild_id)
+      && !entry?.deleted && message.referenced_message !== null && target
+      && target.id === ref.message_id && target.channel_id === message.channel_id
+      && (target.guild_id == null || target.guild_id === message.guild_id)
+      && target.author?.id === botUserId && target.author.bot === true && !target.webhook_id);
+  }
+  if (!mention && !repliedToBot) return { reason: 'NOT_REQUEST' };
+  // If a non-bot reference and a current sticker coexist there are two possible
+  // readings. Do not substitute the current image for the cited content.
+  if (ref != null && !repliedToBot) return { reason: 'AMBIGUOUS_CURRENT_AND_CITED' };
+  if (stickers.length !== 1 || (message.attachments?.length ?? 0) !== 0
+      || ![message.id, message.author?.id, message.channel_id, message.guild_id, stickers[0]?.id].every(validId)
+      || ![1, 2, 3, 4].includes(stickers[0].format_type)
+      || message.webhook_id || message.author.bot
+      || (Number.isInteger(message.type) && message.type !== 0 && message.type !== 19)) {
+    return { reason: 'CURRENT_NOT_SINGLE_NATIVE_STICKER' };
+  }
+  return {
+    reason: repliedToBot ? 'CURRENT_BOUND_BOT_REPLY' : 'CURRENT_BOUND_MENTION',
+    repliedToBot,
+    reference: {
+      source_message_id: message.id,
+      source_actor_id: message.author.id,
+      channel_id: message.channel_id,
+      guild_id: message.guild_id,
+      sticker_id: stickers[0].id,
+      format_type: stickers[0].format_type,
+    },
+  };
+}
+
 export function inspectNativeQuotedSticker(message, botUserId, runtime) {
   if (!message?.guild_id || !botUserId || !Array.isArray(message.mentions)
       || !message.mentions.some(actor => actor?.id === botUserId)

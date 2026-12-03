@@ -590,3 +590,9 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Groq distingue HTTP 413 e rejeição explícita de contexto, 429/cota e timeout. Resposta 200 incompleta agora é checada antes de interpretar o JSON; repetição de um conteúdo parcial não conta como sucesso. Gemini também identifica MAX_TOKENS/recusa estruturada.
 - Mantém o orçamento normal, técnico e Cena. Quando há limite comprovado na saída curta de uma DM verificada, tenta uma vez com o mesmo texto/contexto e teto maior dentro do orçamento, após renovar autorização. Não empilha recuperação de tamanho de entrada com recuperação de saída. Mantém Gemini de reserva para falhas elegíveis; não repassa recusa explícita.
 - Gate local: 117 passaram, 51 variantes dependem do lab descartável PostgreSQL do CI. Leituras e sinais técnicos não comprovam qual limite afetou uma interação específica sem horário/ID.
+
+### Confiabilidade Discord (03/12) — RUN 3: figurinha no próprio pedido
+
+- Reprodução local confirmou: o envio nativo entregue como metadados, junto de uma menção ou resposta à Amora, não acionava pixels sem citar a figurinha num segundo turno.
+- Atende uma figurinha nativa no pedido explícito, com dono verificado, consentimento e vínculo exato à mensagem/grupo. Preserva a citação já existente, não descreve pelo nome da figurinha, não passa pixels a modelo de diálogo e não encaminha recusa explícita.
+- Gate local: 72 testes Python focados e 147 Node do worker. Ativar AMORA_DISCORD_CURRENT_STICKER_VISION nos dois serviços somente após confirmada a versão compatível, mantendo o gate preexistente. Lottie continua sem leitura nova quando não há renderização certificada; somente cache semântico verificado, se houver.
