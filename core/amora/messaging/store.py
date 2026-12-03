@@ -10,6 +10,7 @@ from amora.storage.backend import execute_atomic_statement
 from amora.time import Clock
 
 from .generation_lifecycle import InboundGenerationLost
+from .discord_voice import VOICE_REQUEST
 from .session_identity import messaging_session_ref
 from .delivery_segments import CHECKPOINT, DeliveryCheckpoint, split_delivery_text
 from .models import (
@@ -339,6 +340,24 @@ class MessagingStore:
             ).fetchone()
         return self._outbound_from_row(row) if row is not None else None
 
+    def discord_voice_claim(self, message_id: UUID, account: str, lease: str) -> OutboundMessage | None:
+        """Recheck the private source-owned outbox lease before and after rendering."""
+        with trace_lock(self.database._lock):
+            row = self.database._conn.execute(
+                "SELECT * FROM messaging_outbound_queue WHERE id=?", (str(message_id),),
+            ).fetchone()
+            if (row is None or row["status"] != "claimed" or row["claimed_at"] != lease
+                    or not row["claim_expires_at"]
+                    or datetime.fromisoformat(row["claim_expires_at"]) <= self.clock.now()):
+                return None
+            item = self._outbound_from_row(row)
+            if (item.platform != MessagingPlatform.DISCORD or item.account_scope != account
+                    or item.target_entity_id != "PERSON_BK" or not item.source_message_id
+                    or item.source_message_id != item.reply_to_message_id
+                    or item.metadata.get(VOICE_REQUEST) is not True):
+                return None
+            return item
+
     def _causal_group_delivery_allowed(self, candidate):
         members=candidate.metadata.get("causal_group_members")
         sources=candidate.metadata.get("causal_group_sources")
@@ -477,6 +496,10 @@ class MessagingStore:
                             "UPDATE messaging_outbound_queue SET status='cancelled',error_code='MEMORY_DISCLOSURE_STALE',claim_expires_at=NULL WHERE id=? AND status IN ('queued','claimed')",
                             (row["id"],))
                         continue
+                if row["status"] == "claimed" and candidate.metadata.get(VOICE_REQUEST) is True:
+                    # Do not grant a second synthesis or upload after a potentially accepted POST.
+                    self.ack_outbound(candidate.id, sent=False, error_code="DISCORD_VOICE_DELIVERY_UNCERTAIN")
+                    continue
                 cursor = self.database._conn.execute(
                     """UPDATE messaging_outbound_queue
                        SET status='claimed', claimed_at=?, claim_expires_at=?
@@ -535,6 +558,8 @@ class MessagingStore:
                         and (candidate.metadata.get("web_capture_requested")
                              or candidate.metadata.get("web_capture_source"))):
                     claimed_candidate.metadata["web_capture_reclaim"] = True
+                if candidate.metadata.get(VOICE_REQUEST) is True:
+                    claimed_candidate.metadata["discord_voice_lease"] = now.isoformat()
                 claimed.append(claimed_candidate)
         return tuple(claimed)
 

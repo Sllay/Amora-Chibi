@@ -25,6 +25,7 @@ from amora.cognition.speech import SpeechSegmenter
 from amora.events import PrivacyScope
 from amora.web_tools import parse_web_intent
 from .explicit_memory import is_verified_owner
+from . import discord_voice
 from .generation_lifecycle import InboundGenerationBusy, InboundGenerationLost
 from .models import AttentionDecision, ChannelType, InboundMessage, InboundResult, RoutingAction
 from .reply_jobs import ReplyJobRepository, ReplyReason
@@ -135,6 +136,7 @@ class DurableReplyRuntime:
             and len(message.sender_identifiers) == 1
             and message.sender_identifiers[0].identifier_type == "discord_user_id"
             and parse_web_intent(message.text) is None
+            and not (discord_voice.enabled() and discord_voice.request_topic(message.text) is not None)
             and visual_reference_intent(message) is None
             and is_verified_owner(self.service.attention.profiles, message,
                                   decision.speaker_entity_id))

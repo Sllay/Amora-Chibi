@@ -986,7 +986,8 @@ export class DiscordWorker {
         let externalMessageId = null;
         const sendStarted = performance.now();
         try {
-          externalMessageId = await this.sendOutbound(item);
+          externalMessageId = item?.metadata?.discord_owner_voice_v1 === true
+            ? await this.sendVoiceOutbound(item) : await this.sendOutbound(item);
           traceDelivery('send', item, { send_ms: performance.now() - sendStarted });
         } catch (error) {
           const label = errorLabel(error);
@@ -1063,6 +1064,59 @@ export class DiscordWorker {
         segment:{...segment,phase:'confirm'}});
     }
     safeLog('OUTBOUND_SEGMENTS_SENT');
+  }
+
+  async sendVoiceOutbound(item) {
+    const lease = item.metadata?.discord_voice_lease;
+    const current = () => this.runtime.validateOutbound(item).reason === 'SOURCE_CURRENT';
+    const stop = (code) => {
+      const error = new Error(code);
+      error.code = code;
+      error.retryable = false;
+      throw error;
+    };
+    const fallback = () => this.sendOutbound({
+      ...item, text: `Não consegui enviar o áudio. Vai em texto:\n\n${item.text}`,
+    });
+    if (!enabled('AMORA_DISCORD_OWNER_VOICE') || item.platform !== 'discord' ||
+        item.target_entity_id !== 'PERSON_BK' || typeof lease !== 'string' ||
+        typeof this.core.discordVoiceAttachment !== 'function') return fallback();
+    if (!current()) return stop('DISCORD_VOICE_SOURCE_STALE');
+    let bytes;
+    try {
+      bytes = await this.core.discordVoiceAttachment(item.id, lease);
+    } catch (error) {
+      if (error?.status === 410 || error?.status === 409 || !current())
+        return stop('DISCORD_VOICE_SOURCE_STALE');
+      // Core synthesis never sends to Discord, so a transport failure here has
+      // no ambiguous Discord side effect; original answer can go out as text.
+      return fallback();
+    }
+    if (!current()) return stop('DISCORD_VOICE_SOURCE_STALE');
+    const filename = 'amora-voz.wav';
+    const payload = discordReplyPayload('', {
+      replyToMessageId: item.reply_to_message_id, nonce: discordNonce(item.id, 0),
+    });
+    const form = new FormData();
+    form.append('payload_json', JSON.stringify({
+      ...payload, attachments: [{ id: 0, filename, description: 'Áudio gerado na voz da Amora' }],
+    }));
+    form.append('files[0]', new Blob([bytes], { type: 'audio/wav' }), filename);
+    let created;
+    try {
+      created = await this.rest.request(`/channels/${encodeURIComponent(item.conversation_id)}/messages`, {
+        method: 'POST', multipart: form, maxAttempts: 1,
+      });
+    } catch (error) {
+      if (isDefinitiveDiscordSendFailure(error) && [400, 413, 415, 422].includes(Number(error.status))
+          && current()) return fallback();
+      throw error;
+    }
+    if (!created?.id || String(created.channel_id) !== String(item.conversation_id) ||
+        !created.attachments?.some((asset) => asset?.id && asset.filename === filename && asset.size === bytes.byteLength))
+      return stop('DISCORD_VOICE_ATTACHMENT_UNCONFIRMED');
+    this.runtime.rememberBotMessage(created);
+    return created.id;
   }
 
   async sendOutbound(item) {

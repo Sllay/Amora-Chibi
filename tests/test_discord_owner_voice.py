@@ -1,0 +1,166 @@
+from datetime import timedelta
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from amora.api import create_api
+from amora.app import AmoraCore
+from amora.cognition.models import CognitiveResponsePlan
+from amora.messaging import ChannelType, MessagingPlatform
+from amora.messaging.discord_voice import VOICE_REQUEST, request_topic
+from amora.time import SimulatedClock
+from amora.voice.cloud import FishGeminiVoiceBackend
+from amora.voice.local_amora import LocalVoiceUnavailable
+
+from test_cloud_voice import FakeGemini, _utterance, _wav
+from test_platform_messaging_step2 import _bind_bk, _message
+
+
+@pytest.fixture
+def core(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    monkeypatch.setenv("AMORA_DISCORD_OWNER_VOICE", "true")
+    result = AmoraCore.bootstrap(clock=SimulatedClock())
+    _bind_bk(result)
+
+    async def fake_response(request, **kwargs):
+        return CognitiveResponsePlan(turn_id=request.turn_id, display_text="O mar guarda histórias.",
+                                     speech_text="O mar guarda histórias.", provider="fixture")
+
+    async def ignore_event(*args):
+        pass
+
+    monkeypatch.setattr(result.cognition, "respond_observed", fake_response)
+    monkeypatch.setattr(result.cognition, "emit_event", ignore_event)
+    try:
+        yield result
+    finally:
+        result.close()
+
+
+def incoming(core, name, text, *, owner=True, dm=True, remote=True):
+    return _message(
+        core, message_id=name, actor_id="111111111111111111" if owner else "999999999999999999",
+        channel_type=ChannelType.DM if dm else ChannelType.GROUP, mention=not dm, text=text,
+    ).model_copy(update={"remote_processing_allowed": remote})
+
+
+def test_explicit_parser_requires_the_current_command():
+    assert request_topic("Fala em áudio!") == ""
+    assert request_topic("manda o áudio") == ""
+    assert request_topic("Responde em áudio: fale do mar.") == "fale do mar."
+    assert request_topic('Eu disse "fala em áudio"') is None
+    assert request_topic("não responde em áudio: fale do mar") is None
+
+
+@pytest.mark.asyncio
+async def test_only_explicit_verified_owner_dm_mints_voice_metadata(core, monkeypatch):
+    text = "responde em áudio: conte uma curiosidade do mar"
+    result = await core.messaging.receive(incoming(core, "yes", text))
+    assert result.outbound[0].metadata[VOICE_REQUEST] is True
+    duplicates = await core.messaging.receive(incoming(core, "yes", text))
+    assert duplicates.outbound[0].id == result.outbound[0].id
+    for name, kwargs in (("no-consent", {"remote": False}), ("room", {"dm": False}),
+                         ("stranger", {"owner": False})):
+        refused = await core.messaging.receive(incoming(core, name, text, **kwargs))
+        assert all(VOICE_REQUEST not in item.metadata for item in refused.outbound)
+    ordinary = await core.messaging.receive(incoming(core, "ordinary", "conte algo do mar"))
+    assert VOICE_REQUEST not in ordinary.outbound[0].metadata
+    bare = await core.messaging.receive(incoming(core, "bare", "manda o áudio"))
+    assert VOICE_REQUEST not in bare.outbound[0].metadata
+    assert "O que você quer que eu fale?" in bare.outbound[0].text
+    monkeypatch.delenv("AMORA_DISCORD_OWNER_VOICE")
+    off = await core.messaging.receive(incoming(core, "off", text))
+    assert VOICE_REQUEST not in off.outbound[0].metadata
+
+
+def test_audio_route_role_claim_binary_retry_and_expiry(core, monkeypatch):
+    token = "fixture-messaging-token-discord-voice-minimum"
+    monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", token)
+    headers = {"Authorization": f"Bearer {token}"}
+    fixture = _wav()
+    from amora.messaging import discord_voice
+    calls = []
+
+    def render(item, _):
+        calls.append(item.id)
+        return fixture
+
+    monkeypatch.setattr(discord_voice, "render_attachment", render)
+    with TestClient(create_api(core)) as client:
+        command = incoming(core, "yes", "responde em áudio: fala sobre o mar")
+        out = client.post("/v1/messaging/worker/inbound", headers=headers,
+                          json=command.model_dump(mode="json")).json()["outbound"][0]
+        path = f'/v1/messaging/worker/outbound/{out["id"]}/discord-voice'
+        data = {"account_scope": "primary", "lease": core.clock.now().isoformat()}
+        assert client.post(path, json=data, headers=headers).status_code == 410
+        item = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")[0]
+        data["lease"] = item.metadata["discord_voice_lease"]
+        assert client.post(path, json=data).status_code == 401
+        admin = {"Authorization": f'Bearer {core.secrets.get("LOCAL_API_TOKEN")}'}
+        assert client.post(path, json=data, headers=admin).status_code == 403
+        assert client.post(path, json={**data, "account_scope": "wrong"}, headers=headers).status_code == 410
+        binary = client.post(path, json=data, headers=headers)
+        assert binary.status_code == 200 and binary.content == fixture
+        assert binary.headers["content-type"] == "audio/wav"
+        assert binary.headers["cache-control"] == "no-store"
+        assert client.post(path, json=data, headers=headers).status_code == 409
+        assert len(calls) == 1
+        core.clock.advance(timedelta(seconds=31))
+        assert client.post(path, json=data, headers=headers).status_code == 410
+        assert not core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+        assert core.messaging_store.get_outbound(item.id).status.value == "failed"
+
+
+def test_discord_fish_only_cannot_use_gemini_or_return_provider_error(core):
+    core.secrets.set("FISH_API_KEY", "fish-test")
+    gemini = FakeGemini()
+
+    def render(request):
+        assert request.headers["model"] == "s2.1-pro-free"
+        assert b'"reference_id":"existing-clone"' in request.content
+        assert b'"format":"wav"' in request.content
+        return httpx.Response(402, text="PRIVATE_RESPONSE_BODY")
+
+    backend = FishGeminiVoiceBackend(core.secrets, reference_id="existing-clone",
+                                    gemini=gemini, transport=httpx.MockTransport(render))
+    try:
+        with pytest.raises(LocalVoiceUnavailable, match="^FISH_TTS_UNAVAILABLE$"):
+            backend.render_fish_only(_utterance(core))
+        assert not gemini.calls
+    finally:
+        backend.close()
+
+
+def test_audio_discarded_if_source_invalidated_during_synthesis(core, monkeypatch):
+    token = "fixture-messaging-token-discord-voice-minimum"
+    monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", token)
+    from amora.messaging import discord_voice
+
+    def render(item, _):
+        core.messaging_store.cancel_outbound_by_source(
+            platform=item.platform, account_scope=item.account_scope, conversation_id=item.conversation_id,
+            source_message_id=item.source_message_id, reason="DISCORD_MESSAGE_DELETED",
+        )
+        return _wav()
+
+    monkeypatch.setattr(discord_voice, "render_attachment", render)
+    headers = {"Authorization": f"Bearer {token}"}
+    with TestClient(create_api(core)) as client:
+        command = incoming(core, "to-delete", "fala em áudio: fale de um livro")
+        client.post("/v1/messaging/worker/inbound", headers=headers, json=command.model_dump(mode="json"))
+        item, = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+        result = client.post(f"/v1/messaging/worker/outbound/{item.id}/discord-voice", headers=headers,
+                             json={"account_scope": "primary", "lease": item.metadata["discord_voice_lease"]})
+        assert result.status_code == 410
+        assert "audio" not in result.headers["content-type"]
+        assert core.messaging_store.get_outbound(item.id).status.value == "cancelled"
+
+
+def test_ordinary_portuguese_address_can_ask_for_audio_without_being_a_topic():
+    from amora.messaging.discord_voice import request_topic
+    assert request_topic("Amora, manda o áudio aí") == ""
+    assert request_topic("Fala em áudio") == ""
+    assert request_topic("Amora, responde em áudio: me conta uma curiosidade") == "me conta uma curiosidade"
+    assert request_topic("Ele falou: Amora, manda o áudio aí") is None
