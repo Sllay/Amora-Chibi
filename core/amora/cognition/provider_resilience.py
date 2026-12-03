@@ -84,6 +84,20 @@ def context_rejection(exc: BaseException) -> bool:
     )
 
 
+_TERMINAL_REALIZATION_CODES = {
+    "output_token_limit": "PROVIDER_OUTPUT_TOKEN_LIMIT",
+    "incomplete_output": "PROVIDER_OUTPUT_INCOMPLETE",
+    "content_filter": "PROVIDER_CONTENT_FILTERED",
+}
+
+
+def terminal_realization_error(category: str) -> ProviderError:
+    if category not in _TERMINAL_REALIZATION_CODES:
+        raise ValueError("unsupported provider completion category")
+    return ProviderError("provider completion did not finish", status_code=200,
+                         diagnostics={"provider_error_category": category})
+
+
 def classify_provider_failure(
     exc: BaseException,
     *,
@@ -100,6 +114,9 @@ def classify_provider_failure(
     if isinstance(exc, ProviderError):
         status = exc.status_code
         retry_after = retry_after_seconds(exc.retry_after, now=now)
+        category = (getattr(exc, "diagnostics", None) or {}).get("provider_error_category")
+        if isinstance(category, str) and category in _TERMINAL_REALIZATION_CODES:
+            return ProviderFailure(_TERMINAL_REALIZATION_CODES[category], False, status)
         if context_rejection(exc):
             return ProviderFailure("PROVIDER_INPUT_TOO_LARGE", False, status)
         if status in _NON_RETRYABLE_STATUS:

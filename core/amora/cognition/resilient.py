@@ -320,6 +320,7 @@ class CognitiveEngine(HardenedCognitiveEngine):
         error_code: str,
         status_code: int | None,
         started: float,
+        failover_eligible: bool = True,
     ) -> None:
         latency_ms = max(0.0, (perf_counter() - started) * 1000.0)
         self._record_usage(
@@ -330,14 +331,14 @@ class CognitiveEngine(HardenedCognitiveEngine):
             turn_id=request.turn_id,
             latency_ms=latency_ms,
             status_code=status_code,
-            metadata={"error_code": error_code, "failover_eligible": True},
+            metadata={"error_code": error_code, "failover_eligible": failover_eligible},
         )
         self._journal(
             request,
             JournalStage.ERROR,
             summary="provider generation failed",
             duration_ms=latency_ms,
-            reason_codes=["PROVIDER_FAILURE", "FAILOVER_ELIGIBLE"],
+            reason_codes=["PROVIDER_FAILURE", "FAILOVER_ELIGIBLE" if failover_eligible else "FAILOVER_SUPPRESSED"],
             provider=descriptor.name,
             model=descriptor.model,
             error_code=error_code,

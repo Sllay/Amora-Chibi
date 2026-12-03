@@ -374,7 +374,17 @@ class GeminiCognitiveProvider(BaseGeminiCognitiveProvider):
             )
         try:
             root = response.json()
-            parts = root["candidates"][0]["content"]["parts"]
+            candidate = (root.get("candidates") or [{}])[0]
+            finish = candidate.get("finishReason")
+            feedback = root.get("promptFeedback") or {}
+            from .provider_resilience import terminal_realization_error
+            if finish == "MAX_TOKENS":
+                raise terminal_realization_error("output_token_limit")
+            if finish in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"} or (
+                    not root.get("candidates") and feedback.get("blockReason")
+                    in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"}):
+                raise terminal_realization_error("content_filter")
+            parts = candidate["content"]["parts"]
             content = "".join(str(part.get("text") or "") for part in parts)
             parsed = json.loads(content)
         except (KeyError, IndexError, TypeError, json.JSONDecodeError, ValueError) as exc:

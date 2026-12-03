@@ -316,7 +316,10 @@ class RealizationValidator:
 
 def realization_instruction(context: CognitiveContext, *, compact_support: bool = False) -> str:
     if getattr(context, "_fiction_scene", None) is not None:
-        capsule = json.dumps(context._fiction_scene, ensure_ascii=False, separators=(",", ":"))
+        scene = context._fiction_scene
+        # The current literal already carries the full premise on a new scene.
+        capsule = json.dumps(scene if scene.get("mode") == "continue" else {"mode": "start"},
+                             ensure_ascii=False, separators=(",", ":"))
         return (
             "Modo Cena: escreva ficção em português brasileiro, na voz da Amora em primeira pessoa. "
             "Use 3 a 5 parágrafos desenvolvidos (alvo de 800 a 2300 caracteres), um move por parágrafo. "

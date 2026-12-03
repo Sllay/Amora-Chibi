@@ -316,6 +316,7 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
         from .context_budget import fit_adaptive_dialogue
         projected, payload = fit_adaptive_dialogue(context, build, descriptor=self.descriptor, provider="groq")
         started = perf_counter()
+        compacted = False
         try:
             root, response = await self._post_responses(payload, api_key=api_key, error_label="structured realization")
         except ProviderError as exc:
@@ -361,6 +362,37 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
             # Projection is synchronous and contains no await between guard and
             # dispatch. A second failed HTTP request is terminal for this route.
             root, response = await self._post_responses(reduced, api_key=api_key, error_label="structured realization compacted")
+            compacted = True
+
+        from .provider_resilience import terminal_realization_error
+        outcome = _responses_realization_outcome(root)
+        if outcome == "output_token_limit" and not compacted:
+            # No fragments have been delivered. A verified owner DM may retry
+            # once with the same prompt and a larger (never smaller) output cap.
+            # Don't stack this on an input-compaction retry or raise existing
+            # long-form/scene caps, which already reserve more generation.
+            from .surface_performance import SYNC_REALIZATION_RETRY
+            sync = SYNC_REALIZATION_RETRY.get()
+            cap = payload["max_output_tokens"]
+            eligible = (sync is not None and sync[0] == str(context.turn_id)
+                and context.remote_processing_allowed and context.scene_visibility == "private"
+                and context.speaker_id == "PERSON_BK" and context.target_id == "ENTITY_AMORA"
+                and context.privacy_scope.value == "PERSONAL" and not context.visual_observation
+                and not context.temporal_opportunity and not context.web_research
+                and projected._adaptive_projection is None and isinstance(cap, int) and cap < 900
+                and estimate_payload(payload) + min(900, cap + 360) <= 7600)
+            if eligible:
+                if not await sync[1]():
+                    from amora.messaging.generation_lifecycle import InboundGenerationLost
+                    raise InboundGenerationLost("INBOUND_GENERATION_LEASE_LOST")
+                from amora.latency_trace import increment
+                increment("provider_output_recovery_attempts")
+                expanded = {**payload, "max_output_tokens": min(900, cap + 360)}
+                root, response = await self._post_responses(
+                    expanded, api_key=api_key, error_label="structured realization expanded")
+                outcome = _responses_realization_outcome(root)
+        if outcome:
+            raise terminal_realization_error(outcome)
         set_ms("provider_surface_ms", (perf_counter() - started) * 1000.0)
         parse_started = perf_counter()
         parsed = _parse_responses_json(root, error_message="Groq returned invalid realization JSON")
@@ -695,6 +727,28 @@ def _realization_schema(context: CognitiveContext) -> dict[str, object]:
         "required": ["moves", "closing"],
         "additionalProperties": False,
     }
+
+
+def _responses_realization_outcome(root: dict[str, object]) -> str | None:
+    status = root.get("status")
+    for message in root.get("output") or []:
+        if isinstance(message, dict) and any(
+            isinstance(item, dict) and item.get("type") == "refusal"
+            for item in (message.get("content") or [])
+        ):
+            return "content_filter"
+    if status == "incomplete":
+        details = root.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        if reason == "max_output_tokens":
+            return "output_token_limit"
+        if reason == "content_filter":
+            return "content_filter"
+        return "incomplete_output"
+    if isinstance(status, str) and status not in {"completed", "succeeded"}:
+        return "incomplete_output"
+    # Legacy success envelopes/fixtures may omit status.
+    return None
 
 
 def _responses_output_text(root: dict[str, object]) -> str:
