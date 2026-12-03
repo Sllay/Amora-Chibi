@@ -678,11 +678,21 @@ class PlatformMessagingService:
                   and is_verified_owner(self.attention.profiles,message,decision.speaker_entity_id)
                   else None)
         shadow_token = CANDIDATE_SINK.set(shadow) if shadow is not None else None
+        from contextlib import nullcontext
+        from amora.cognition.providers_oneaiapikey import grant_verified_owner_dm, oneai_owner_dm_enabled
+        limited_dm = (
+            oneai_owner_dm_enabled() and retry_eligible
+            and request.text == message.text and not web_owner_verified
+            and not message.incoming_image and not message.incoming_images
+            and not message.expressions and not message.incoming_image_status
+            and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
+        )
         try:
-            plan = await asyncio.wait_for(
-                self.cognition.respond_observed(request, on_segment=None, fallback_text=fallback),
-                timeout=self.cognition_timeout_seconds,
-            )
+            with grant_verified_owner_dm(request.turn_id, message.text, retry_guard) if limited_dm else nullcontext():
+                plan = await asyncio.wait_for(
+                    self.cognition.respond_observed(request, on_segment=None, fallback_text=fallback),
+                    timeout=self.cognition_timeout_seconds,
+                )
             if self._source_invalidated(message):
                 return self._invalidated_result(message)
             if isinstance(visual_observation,dict) and visual_observation.get("observation_version")==4:

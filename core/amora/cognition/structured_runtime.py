@@ -353,6 +353,12 @@ class CognitiveEngine(ProductionCognitiveEngine):
             )
 
         excluded = self._cooldown_names()
+        policy_excluded = excluded
+        if request.privacy_scope == PrivacyScope.PERSONAL:
+            from .providers_oneaiapikey import oneai_owner_dm_candidate
+            if (self.router.descriptor("oneaiapikey") is not None
+                    and not oneai_owner_dm_candidate(request.turn_id, request.text)):
+                policy_excluded = excluded | {"oneaiapikey"}
         adaptive_only = context._compiler_overflow
         candidates = self.router.ranked_candidates(
             TaskClass.SOCIAL_DIALOGUE,
@@ -360,7 +366,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
             remote_processing_allowed=context.remote_processing_allowed,
             require_structured_output=True,
             estimated_input_tokens=estimated_tokens,
-            excluded_names=excluded,
+            excluded_names=policy_excluded,
         )
         if (adaptive_only or (not candidates and not excluded)) and adaptive_context_allowed(context):
             # Discover eligible specialist interfaces without pretending that
@@ -369,7 +375,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 TaskClass.SOCIAL_DIALOGUE, privacy_scope=request.privacy_scope,
                 remote_processing_allowed=context.remote_processing_allowed,
                 require_structured_output=True, estimated_input_tokens=1,
-                excluded_names=excluded,
+                excluded_names=policy_excluded,
             )
             adaptive_candidates = tuple(d for d in adaptive_candidates
                 if callable(getattr(self._providers.get(d.name), "realize_adaptive", None)))

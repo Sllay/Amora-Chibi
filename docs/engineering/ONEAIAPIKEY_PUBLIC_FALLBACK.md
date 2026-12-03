@@ -21,7 +21,7 @@ remota, decisões de identidade, lembretes, reflexão e iniciativa. Não envia
 memória, histórico, perfis, anexos, IDs ou fatos canônicos.
 `X-No-Log: true` protege o registro de prompts do gateway, não a retenção
 do servidor que roda o modelo. Por isso nenhuma configuração desta entrega
-desbloqueia DMs pessoais. A validação do Core não registra o texto bruto.
+desbloqueia DMs pessoais por si só. A validação do Core não registra o texto bruto.
 
 Antes de habilitar:
 
@@ -50,3 +50,26 @@ mesmas restrições de preço, retenção e JSON: HTTP 200 em 1,41 s. O ID
 foi confirmado na nova instância do Core e passa a ser o padrão do código.
 O OneAIAPIKey respondeu ao teste sintético com modelo exato, sem troca
 detectada e JSON válido (HTTP 200, 1,56 s); o custo não veio no corpo.
+
+## Piloto de DM do proprietário
+
+Expansão opt-in independente: `AMORA_ONEAIAPIKEY_OWNER_DM=1`. Antes de qualquer
+envio, o Core exige DM Discord textual, consentimento para processamento remoto,
+conta do proprietário verificada e vínculo ao turno original. O grant fica só
+na execução em curso, não no payload ou numa flag enviada por quem chama a API.
+O direito e a lease são conferidos novamente imediatamente antes da chamada.
+A fila durável não precisa ser ligada para o piloto e preserva suas próprias
+verificações quando usada.
+
+Somente o texto do turno atual é enviado, com mascaramento local de formatos
+conhecidos (e-mail, telefone formatado, CPF/CNPJ formatado, URL e menção Discord).
+Credenciais detectadas e confidencialidade configurada bloqueiam o envio, em
+vez de tentarem adivinhar a parte sensível. Não envia histórico, anexos,
+fatos canônicos, memória ou dados de ferramentas. Esses filtros não garantem
+anonimato; o texto residual é visível na cadeia do provedor. Sem mascaramento
+remoto e sem reidratação de placeholders na resposta.
+
+Flag desligada por padrão. Antes de habilitar: verificar custo zero no
+registro de uso, decisão do operador e uma prova controlada no Discord. Se a
+rota não responder no prazo ou substituir o modelo, seguir ao próximo provedor.
+O piloto não inclui grupos, voz, captura web ou mídia.

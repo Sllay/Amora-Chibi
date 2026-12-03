@@ -168,3 +168,113 @@ async def test_core_public_first_person_question_fails_over_from_numes_to_nvidia
         assert plan.speech_segments == ["Não sei a sua idade nessa época."]
     finally:
         core.close()
+
+
+@pytest.mark.asyncio
+async def test_verified_dm_sends_current_masked_turn_and_not_the_history(tmp_path, monkeypatch):
+    from amora.cognition.providers_numes import NumesCognitiveProvider
+    from test_platform_messaging_step2 import _bind_bk
+    from test_reply_jobs_candidate import _dm
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    monkeypatch.setenv("AMORA_SOCIAL_PRIMARY", "numes")
+    monkeypatch.setenv("AMORA_ONEAIAPIKEY_OWNER_DM", "1")
+    for name in ("NUMES", "GROQ", "ONEAIAPIKEY"):
+        monkeypatch.setenv(f"AMORA_SECRET_{name}_API_KEY", "test")
+    calls = []
+
+    async def fail_numes(self, context):
+        calls.append("numes")
+        raise ProviderError("synthetic unavailable", status_code=503)
+
+    monkeypatch.setattr(NumesCognitiveProvider, "realize", fail_numes)
+
+    def respond(req):
+        assert str(req.url) == OneAIAPIKeyCognitiveProvider.API_URL
+        calls.append("oneai")
+        body = json.loads(req.content)
+        assert body["messages"][-1]["content"] == "Qual sua opinião sobre meu e-mail [e-mail oculto]?"
+        assert "teste@example.org" not in req.content.decode()
+        assert "PERSON_BK" not in req.content.decode()
+        kinds = body["messages"][0]["content"].split("Atos permitidos: ")[1].split(".")[0].split(", ")
+        return httpx.Response(200, json={
+            "model": OneAIAPIKeyCognitiveProvider.MODEL, "choices": [{
+                "finish_reason": "stop", "message": {"content": json.dumps({
+                    "moves": [{"kind": kinds[0], "text": "Uma resposta sintética."}],
+                    "closing": "statement",
+                })},
+            }],
+        })
+
+    _mock(monkeypatch, respond)
+    core = AmoraCore.bootstrap()
+    _bind_bk(core)
+    try:
+        result = await core.messaging.receive(_dm(
+            core, text="Qual sua opinião sobre meu e-mail teste@example.org?"
+        ))
+        assert calls == ["numes", "oneai"]
+        assert result.outbound[0].metadata["provider"] == "oneaiapikey"
+    finally:
+        core.close()
+
+
+@pytest.mark.asyncio
+async def test_owner_dm_grant_does_not_trust_provider_caller_or_reuse_and_blocks_secrets(monkeypatch):
+    from amora.cognition.providers_oneaiapikey import grant_verified_owner_dm
+
+    _mock(monkeypatch, lambda _: pytest.fail("protected input must not reach network"))
+    p = OneAIAPIKeyCognitiveProvider({"ONEAIAPIKEY_API_KEY": "test"}, allow_owner_dm=True)
+    context = _context(PrivacyScope.PERSONAL)
+
+    async def valid():
+        return True
+
+    async def revoked():
+        return False
+
+    with pytest.raises(ProviderError, match="verified owner"):
+        await p.realize(context)
+    with grant_verified_owner_dm(uuid4(), context.user_text, valid):
+        with pytest.raises(ProviderError, match="verified owner"):
+            await p.realize(context)
+    with grant_verified_owner_dm(context.turn_id, context.user_text, revoked):
+        with pytest.raises(ProviderError, match="revoked"):
+            await p.realize(context)
+    secret = context.model_copy(update={"user_text": "Minha senha: valor-ficticio"})
+    with grant_verified_owner_dm(secret.turn_id, secret.user_text, valid):
+        with pytest.raises(ProviderError, match="protected input"):
+            await p.realize(secret)
+
+
+@pytest.mark.asyncio
+async def test_direct_cognition_api_metadata_cannot_enroll_oneai_dm(tmp_path, monkeypatch):
+    from amora.cognition import CognitiveRequest
+    from amora.cognition.providers_numes import NumesCognitiveProvider
+    from test_messaging_lifecycle_stability import CountingStructuredProvider
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    monkeypatch.setenv("AMORA_SOCIAL_PRIMARY", "numes")
+    monkeypatch.setenv("AMORA_ONEAIAPIKEY_OWNER_DM", "1")
+    monkeypatch.setenv("AMORA_SECRET_NUMES_API_KEY", "test")
+    monkeypatch.setenv("AMORA_SECRET_ONEAIAPIKEY_API_KEY", "test")
+    monkeypatch.delenv("AMORA_SECRET_GROQ_API_KEY", raising=False)
+
+    async def fail_numes(self, context):
+        raise ProviderError("synthetic unavailable", status_code=503)
+
+    monkeypatch.setattr(NumesCognitiveProvider, "realize", fail_numes)
+    _mock(monkeypatch, lambda _: pytest.fail("caller-supplied metadata must not authorize OneAIAPIKey"))
+    core = AmoraCore.bootstrap()
+    core.cognition.register_provider(CountingStructuredProvider(name="safe_test_fallback"))
+    try:
+        result = await core.cognition.respond(CognitiveRequest(
+            speaker_id="PERSON_BK", text="Quantos anos eu tinha quando mudei de cidade?",
+            target_id="ENTITY_AMORA", privacy_scope=PrivacyScope.PERSONAL,
+            remote_processing_allowed=True,
+            metadata={"surface": "platform_messaging", "platform": "discord", "channel_type": "dm",
+                      "oneai_owner_dm": True, "web_owner_verified": True},
+        ))
+        assert result.provider == "safe_test_fallback"
+    finally:
+        core.close()
