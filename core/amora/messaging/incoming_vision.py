@@ -50,6 +50,15 @@ class VisionResponse(BaseModel):
     uncertainties: list[str] = Field(max_length=6)
     confidence: float = Field(ge=0, le=1)
 
+    @field_validator("description")
+    @classmethod
+    def verify_description(cls, value: str) -> str:
+        # The Core projection already rejects whitespace-only evidence. Do
+        # not report it as an analyzed photo just to discard it downstream.
+        if not value.strip():
+            raise ValueError("empty visual description")
+        return value
+
     @field_validator("visible_text", "uncertainties")
     @classmethod
     def verify_entries(cls, values: list[str]) -> list[str]:
@@ -95,6 +104,42 @@ def visual_schema_error_tag(error: ValidationError) -> tuple[str, str]:
             kind if kind in _PUBLIC_SCHEMA_ERRORS else "invalid")
 
 
+_EXPLICIT_HTTP_REFUSALS = frozenset({"content_filter", "content_policy_violation", "moderation_blocked"})
+
+
+def explicit_visual_http_refusal(response: httpx.Response) -> bool:
+    """A generic HTTP error is not evidence of moderation.
+
+    Only closed, structured machine markers count here; never inspect free
+    text or provider echoes, and never expose the remote error body.
+    """
+    if response.status_code < 400 or len(response.content) > 16_384:
+        return False
+    try:
+        body = response.json()
+    except (ValueError, UnicodeError):
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, dict) and any(
+        isinstance(error.get(field), str) and error[field] in _EXPLICIT_HTTP_REFUSALS
+        for field in ("code", "type")
+    )
+
+
+def visual_http_error(response: httpx.Response, *, provider: str) -> GroqVisionError:
+    prefix = "INCOMING_VISION" if provider == "groq" else "NVIDIA_VISION"
+    refused = explicit_visual_http_refusal(response)
+    _VISUAL_LOG.info(
+        "incoming_visual_provider_http provider=%s status=%d classification=%s",
+        provider, response.status_code, "refused" if refused else "http_failure",
+    )
+    return GroqVisionError(
+        prefix + ("_REFUSAL" if refused else "_HTTP_" + str(response.status_code)),
+        "image analysis was refused" if refused else "visual provider HTTP request failed",
+        status_code=response.status_code, retry_after=response.headers.get("retry-after"),
+    )
+
+
 def visual_reply_limits(mode: str) -> str:
     if mode == "detailed":
         return ("Limites: descrição até 1200 caracteres, no máximo 16 trechos visíveis "
@@ -111,6 +156,26 @@ def observation_from_response(decoded, focus, *, provider: str, model: str) -> d
     return IncomingVisualObservation(
         status="analyzed", source="vision_model", **result.model_dump(exclude_none=True), **details
     ).as_context()
+
+
+def provider_observation_from_response(decoded, focus, *, provider: str, model: str) -> dict:
+    try:
+        return observation_from_response(decoded, focus, provider=provider, model=model)
+    except ValidationError as exc:
+        # A structurally valid description/OCR can survive an unusable
+        # optional spatial estimate, but never repair a base observation,
+        # unknown keys, refusal, or empty description.
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        spatial_only = errors and all(row.get("loc", ())[:1] == ("spatial",) for row in errors)
+        if (focus.mode != "detailed" or not isinstance(decoded, dict) or not spatial_only
+                or not isinstance(decoded.get("uncertainties"), list) or len(decoded["uncertainties"]) >= 8):
+            raise
+        bounded = {key: value for key, value in decoded.items() if key != "spatial"}
+        bounded["uncertainties"] = [*bounded["uncertainties"],
+            "A análise por regiões não pôde ser validada; só a descrição geral foi preservada."]
+        result = observation_from_response(bounded, focus, provider=provider, model=model)
+        _VISUAL_LOG.info("incoming_visual_spatial_unavailable provider=%s", provider)
+        return result
 
 
 def valid_image_bytes(image: InboundImageContent) -> bytes:
@@ -234,7 +299,10 @@ class GroqIncomingImageVision:
                             self.endpoint, json=payload, headers=headers,
                             timeout=httpx.Timeout(first_timeout),
                         )
-                        if response.status_code in {400, 403, 404, 413, 422}:
+                        # Only clear missing/oversized URL-path status is
+                        # recoverable. A generic 400/403/422 gives no assurance
+                        # that the provider permits another form of the image.
+                        if response.status_code in {404, 413} and not explicit_visual_http_refusal(response):
                             reason = "PROVIDER_URL_REJECTED"
                         elif response.status_code >= 400:
                             reason = ""
@@ -262,29 +330,25 @@ class GroqIncomingImageVision:
         except httpx.TransportError as exc:
             raise GroqVisionError("INCOMING_VISION_TRANSPORT_FAILED", "image analysis transport failed") from exc
         if response.status_code >= 400:
-            _VISUAL_LOG.info("incoming_visual_provider_http provider=groq status=%d", response.status_code)
-            raise GroqVisionError(
-                "INCOMING_VISION_HTTP_" + str(response.status_code),
-                "image analysis rejected by model provider",
-                status_code=response.status_code,
-                retry_after=response.headers.get("retry-after"),
-            )
+            raise visual_http_error(response, provider="groq")
         # Keep the envelope, JSON syntax and schema validation separate:
         # all operator logs are safe codes only, never model text/OCR/pixels.
         try:
             envelope = response.json()
             choices = envelope["choices"]
             choice = choices[0]
+            finish_reason = choice.get("finish_reason")
+            if finish_reason == "content_filter":
+                raise GroqVisionError("INCOMING_VISION_REFUSAL", "image analysis refused")
             message = choice["message"]
             if not isinstance(message, dict):
                 raise TypeError("message")
-            finish_reason = choice.get("finish_reason")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise GroqVisionError(
                 "INCOMING_VISION_ENVELOPE_INVALID",
                 "visual provider response envelope invalid",
             ) from exc
-        if message.get("refusal") or finish_reason == "content_filter":
+        if message.get("refusal"):
             raise GroqVisionError("INCOMING_VISION_REFUSAL", "image analysis refused")
         # The provider may return HTTP 200 and no content when output tokens
         # are exhausted. Don't confuse this with valid JSON or hallucinate.
@@ -308,7 +372,7 @@ class GroqIncomingImageVision:
                 "INCOMING_VISION_JSON_INVALID", "visual provider did not return valid JSON"
             ) from exc
         try:
-            result = observation_from_response(decoded, focus, provider="groq", model=self.model)
+            result = provider_observation_from_response(decoded, focus, provider="groq", model=self.model)
         except ValidationError as exc:
             field, kind = visual_schema_error_tag(exc)
             _VISUAL_LOG.info("incoming_visual_schema_invalid provider=groq field=%s kind=%s", field, kind)
@@ -323,12 +387,16 @@ def visual_failure_reason(exc: Exception) -> str:
     code = getattr(exc, "code", "")
     code = code if isinstance(code, str) else ""
     status = getattr(exc, "status_code", None)
-    if status == 429 or code.endswith("_HTTP_429"):
-        return "quota"
-    if isinstance(exc, TimeoutError) or "TIMEOUT" in code or "BUDGET_EXHAUSTED" in code:
-        return "timeout"
     if code.endswith("_REFUSAL"):
         return "refused"
+    if status == 429 or code.endswith("_HTTP_429"):
+        return "quota"
+    if status == 413 or code.endswith("_HTTP_413"):
+        return "too_large"
+    if status == 415 or code.endswith("_HTTP_415"):
+        return "unsupported_format"
+    if isinstance(exc, TimeoutError) or "TIMEOUT" in code or "BUDGET_EXHAUSTED" in code:
+        return "timeout"
     if code.endswith("_FOCUS_LIMIT"):
         return "focus_limit"
     if code in {"INCOMING_VISION_MIME_REJECTED", "INCOMING_VISION_CONTENT_REJECTED",
