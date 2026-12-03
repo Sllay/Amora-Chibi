@@ -207,6 +207,17 @@ class DialogueOrchestrator:
                 reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "REFLECTION_MODE"],
             )
 
+        if context._fiction_scene is not None:
+            return DialoguePlan(
+                act=DialogueAct.CONTINUE_TOPIC,
+                objective="write a complete fictional scene segment; keep the owner's agency",
+                depth=DialogueDepth.DEEP,
+                response_moves=["narrate_scene", "scene_unavailable"],
+                ask_followup=False, offer_help=False, closing_mode="statement",
+                style_register=style, tone_tags=tone, relational_attitude=attitude,
+                reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "FICTION_SCENE_NARRATIVE_PLAN"],
+            )
+
         if "SCHEDULED_REMINDER" in context.reason_codes:
             return DialoguePlan(
                 act=DialogueAct.CONTINUE_TOPIC,

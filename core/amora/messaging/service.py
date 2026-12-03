@@ -581,7 +581,24 @@ class PlatformMessagingService:
                              remote_processing_allowed=message.remote_processing_allowed)
             return result
 
-        enqueue_reflection = message.remote_processing_allowed and (
+        from amora.cognition.fiction_scene import SCENE_KEY, scene_intent
+        scene_mode = scene_intent(message.text) if (
+            decision.action == RoutingAction.RESPOND and not web_owner_verified
+            and message.platform.value == "discord" and message.channel_type == ChannelType.DM
+            and message.privacy_scope == PrivacyScope.PERSONAL and message.remote_processing_allowed
+            and not message.attachments and not message.incoming_image and not message.incoming_images
+        ) else None
+        if scene_mode and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id):
+            scene = ({"mode": "start", "premise": message.text.strip()[:700]}
+                     if scene_mode == "start" else await self._previous_fiction_scene(message, request))
+            if scene:
+                request._fiction_authorized = True
+                request.metadata[SCENE_KEY] = {**scene, "outbound_id": str(self._outbound_id(message))}
+                request.metadata["memory_consolidation"] = False
+                request.metadata["emotion_persistence"] = False
+                request.metadata["fictional_output"] = True
+
+        enqueue_reflection = SCENE_KEY not in request.metadata and message.remote_processing_allowed and (
             decision.action == RoutingAction.RESPOND or (
                 decision.action == RoutingAction.CONTEXT_ONLY
                 and decision.speaker_entity_id is not None
@@ -654,7 +671,7 @@ class PlatformMessagingService:
             self._active_dm_progress.add(str(request.turn_id))
 
         appraise = getattr(self.conversation, "_appraise_interaction", None)
-        if callable(appraise):
+        if SCENE_KEY not in request.metadata and callable(appraise):
             with span("interaction_appraisal"):
                 await appraise(
                     cognitive_text,
@@ -942,6 +959,34 @@ class PlatformMessagingService:
             remote_processing_allowed=message.remote_processing_allowed,
         )
         return result
+
+    async def _previous_fiction_scene(self, message, request):
+        from amora.cognition.fiction_scene import SCENE_KEY, RENDERED_REASON
+        from amora.events import PrivacyScope
+        store = self.cognition.store
+        options = dict(limit=5, session_id=request.session_id, speaker_id=request.speaker_id,
+                       exclude_invalidated=True)
+        lane = getattr(store, "async_lane", None)
+        rows = await lane.call("list_messages", **options) if lane else store.list_messages(**options)
+        previous = next((row for row in reversed(rows) if row.turn_id != request.turn_id
+                         and row.metadata.get("surface") == "platform_messaging"
+                         and not row.metadata.get("observed_only")), None)
+        if (previous is None or previous.privacy_scope != PrivacyScope.PERSONAL
+                or not previous.remote_processing_allowed or previous.metadata.get("test_mode")):
+            return None
+        scene = previous.metadata.get(SCENE_KEY)
+        if (not isinstance(scene, dict) or not isinstance(scene.get("outbound_id"), str)
+                or not isinstance(scene.get("premise"), str)):
+            return None
+        outbound = await self._audit_call(message, "get_outbound", scene["outbound_id"])
+        if (outbound is None or outbound.status.value != "sent"
+                or outbound.platform != message.platform or outbound.account_scope != message.account_scope
+                or outbound.conversation_id != message.conversation_id
+                or outbound.target_entity_id != request.speaker_id
+                or outbound.metadata.get("cognitive_turn_id") != str(previous.turn_id)
+                or RENDERED_REASON not in outbound.metadata.get("cognitive_reason_codes", [])):
+            return None
+        return {"mode": "continue", "premise": scene["premise"], "last_beat": outbound.text[-1100:]}
 
     def _completed_duplicate_result(
         self,

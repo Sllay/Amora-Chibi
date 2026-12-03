@@ -387,7 +387,7 @@ class CognitiveEngine:
             metadata={
                 "segment_id": str(segment.id), "ordinal": ordinal,
                 "nonverbal_cues": list(rendered.nonverbal_cues),
-                **{key: request.metadata[key] for key in ("surface", "channel_type", "temporal_initiative")
+                **{key: request.metadata[key] for key in ("surface", "channel_type", "temporal_initiative", "fictional_output")
                    if key in request.metadata},
             },
             dedupe_key=f"cognitive:{request.turn_id}:{ordinal}",
