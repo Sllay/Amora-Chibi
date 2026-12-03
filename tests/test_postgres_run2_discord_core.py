@@ -7,7 +7,7 @@ store are exercised. Multi-worker queue claims remain separately tested.
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 import os
 
 import pytest
@@ -15,7 +15,7 @@ import pytest
 from amora.app import AmoraCore
 from amora.identity import BindingTrust,PlatformIdentityBinding,PlatformKind
 from amora.messaging import (
-    ChannelType,ExternalActorRef,InboundMessage,MessagingPlatform,RoutingAction,
+    ChannelType,ExternalActorRef,ExpressionKind,ExpressionRef,InboundMessage,MessagingPlatform,RoutingAction,
 )
 from amora.storage.postgres_runtime_registry import synthetic_core_backend
 from amora.storage.postgres_runtime_synthetic_setup import prepare_disposable_core_v18
@@ -131,6 +131,22 @@ async def test_pg18_full_discord_like_inbound_identity_outbound_and_restart(
                 assert "GROUP_NATIVE_MENTION_AMORA" in mentioned.decision.reason_codes
                 assert len(mentioned.outbound) == 1
                 assert all("pg18-owner-inbound" not in m.text for m in mentioned.outbound)
+                clock.advance(timedelta(seconds=33))
+                sticker = _incoming(id="pg18-group-sticker", channel=ChannelType.GROUP).model_copy(
+                    update={"text": "", "guild_or_group_id": "pg18-guild",
+                            "expressions": [ExpressionRef(kind=ExpressionKind.STICKER,
+                                                          native_id="555555555555555555", name="Feliz")]})
+                sticker_received = await restarted.messaging.receive(sticker)
+                assert sticker_received.decision.action == RoutingAction.RESPOND
+                assert len(sticker_received.outbound) == 1
+                sticker_key = {"platform": MessagingPlatform.DISCORD, "account_scope": "primary",
+                               "scope_id": "pg18-guild", "kind": "sticker",
+                               "native_id": "555555555555555555"}
+                record = restarted.messaging.expression_memory.get(**sticker_key)
+                assert record is not None and record.seen_count == 1
+                # The transport withheld remote consent; successful delivery is
+                # not permission to send this sticker to a visual provider.
+                assert not restarted.messaging.visual_enrichment._remote_processing_allowed(**sticker_key)
                 other_mention = _incoming(id="pg18-other-mention", channel=ChannelType.GROUP).model_copy(
                     update={"text": "<@444444444444444444> ola",
                             "mentioned_actor_ids": ["444444444444444444"]})

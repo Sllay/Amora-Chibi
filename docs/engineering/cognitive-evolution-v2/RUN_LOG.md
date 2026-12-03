@@ -483,3 +483,16 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   fonte quando a busca só retorna uma.
 - Testes locais focados SQLite/PG18: 158 passaram. CI e Discord físico pendentes
   na revisão publicada para validação.
+
+### Reteste de grupo e figurinha (03/12)
+
+- Menção nativa respondeu em produção após #409. A interação com figurinha
+  seguinte reproduziu outro HTTP 500 em PG18 no caminho antes de enfileirar a
+  resposta: faltavam as consultas estáticas do registro da política visual.
+- As consultas preservam plataforma/conta/escopo/tipo/id e a autorização
+  existente. Teste real em PG18: menção, figurinha sem texto no mesmo canal,
+  resposta enfileirada, registro de expressão persistido e processamento
+  remoto segue negado quando não concedido. Sem alterações de schema.
+- Isso não libera imagem de grupo para provedores nem certifica percepção de
+  figurinha citada. A evidência de perícia visual para diálogo permanece
+  limitada à DM verificada; metadados não são pixels.
