@@ -72,6 +72,8 @@ def test_age_can_be_derived_locally_from_canonical_birth_date() -> None:
     "Por que você não pergunta minha idade ou meu nome de verdade?",
     "Qual é a data de nascimento dele?",
     "O Rui perguntou: “Quantos anos você tem?”",
+    "Amora, eu te perguntei: “Quantos anos eu tinha?”",
+    "Amora, responde isto pra mim: “Qual teu nome e qual minha idade?”",
     "Quantos anos você tem e o que acha da minha idade?",
     "Conta quantos anos já passaram desde a viagem.",
 ])
@@ -93,6 +95,7 @@ def test_self_fact_fast_path_never_seizes_noncanonical_or_composite_turns(prompt
     ("Qual é o seu sexo?", "sex"),
     ("Qual a sua data de nascimento, Amora?", "birth_date"),
     ("Quando tu foi criada?", "activation_date"),
+    ("Amora, eu te perguntei: “Qual é tua idade?”", "age"),
 ])
 def test_clear_amora_question_preserves_canonical_lookup(prompt, fact_key):
     plan = DialogueOrchestrator().plan(_context(prompt))

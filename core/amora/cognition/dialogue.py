@@ -258,7 +258,7 @@ class DialogueOrchestrator:
                 reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "AUTONOMOUS_INTENTION_OWNS_ACT"],
             )
 
-        self_fact = self._self_fact_request(addressed_text)
+        self_fact = self._self_fact_request(addressed_raw)
         if self_fact is not None:
             status, value = self._resolve_self_fact(context, self_fact)
             moves = ["answer_requested_self_fact"] if status == FactStatus.KNOWN else ["acknowledge_self_fact_undefined"]
@@ -747,11 +747,23 @@ class DialogueOrchestrator:
         }
 
     @staticmethod
-    def _self_fact_request(text: str) -> str | None:
+    def _self_fact_request(addressed_raw: str) -> str | None:
         # The local answer short-circuits realization. Only do that for
         # a complete, direct question about Amora, not a lexical fragment in
         # a broader prompt (e.g. "quantos anos eu tinha quando me mudei?").
-        question = text.rstrip("?").strip()
+        # Address attribution already excluded third-party reports. Strip only
+        # an explicit direct-request wrapper around one fully quoted question.
+        direct = re.sub(r"(?i)^(?:(?:oi|ei|olá)[ ,]+)?(?:amora|a mora)\s*,\s*",
+                        "", addressed_raw.strip())
+        direct = re.sub(r"(?i)\s*,\s*(?:amora|a mora)\s*[.!?]?\s*$", "", direct)
+        quoted = re.fullmatch(
+            r'(?:(?:eu te perguntei|responde isto pra mim)\s*:\s*)?(?:"([^"]+)"|“([^”]+)”)',
+            direct,
+            flags=re.IGNORECASE,
+        )
+        if quoted:
+            direct = quoted.group(1) or quoted.group(2)
+        question = _normalize(direct).rstrip("?").strip()
         question = re.sub(r"^(?:(?:oi|ei|ola) )?(?:amora|a mora) ", "", question)
         question = re.sub(r" (?:amora|a mora)$", "", question)
         forms = (

@@ -444,3 +444,6 @@ arquivo fora do repositório para entender o escopo técnico.
 - Integração: 63 testes do recorte local passaram sobre a árvore conjunta.
   Novo teste no Core verifica primeira pessoa e failover público após 503,
   mantendo a pergunta original e sem adivinhar o dado.
+- A matriz achou quatro regressões com perguntas diretas entre aspas de
+  quem fala com a Amora. Corrigido sem reabrir o atalho a falas de terceiros
+  ou a perguntas compostas. 123 testes do recorte atualizado passaram.
