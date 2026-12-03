@@ -139,3 +139,45 @@ def test_normal_private_dialogue_brings_original_remote_allowed_source(tmp_path,
         assert "MEMORY_V2_SOURCE_LINKED_EVIDENCE" not in local_only.reason_codes
     finally:
         core.close()
+
+
+def test_style_uses_grounded_character_affect_only_in_the_owner_discord_dm(tmp_path, monkeypatch):
+    from amora.cognition.realization import realization_instruction
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    core = AmoraCore.bootstrap(clock=SimulatedClock())
+    try:
+        _bind_bk(core)
+        request = CognitiveRequest(
+            text="O que você sente quando fala comigo?", speaker_id="PERSON_BK",
+            session_id="fictional-dm", privacy_scope=PrivacyScope.PERSONAL,
+            remote_processing_allowed=True,
+            metadata={"surface": "platform_messaging", "platform": "discord", "channel_type": "dm"},
+        )
+        dm = core.cognition.compiler.compile(request)
+        assert "OWNER_DISCORD_DM_STYLE" in dm.reason_codes
+        assert "estado afetivo que o Core já forneceu" in realization_instruction(dm)
+        group = core.cognition.compiler.compile(request.model_copy(update={
+            "session_id": "fictional-group", "metadata": {**request.metadata, "channel_type": "group"},
+        }))
+        assert "OWNER_DISCORD_DM_STYLE" not in group.reason_codes
+        assert "estado afetivo que o Core já forneceu" not in realization_instruction(group)
+    finally:
+        core.close()
+
+
+
+def test_long_assistant_reply_does_not_displace_previous_dm_exchanges():
+    history = _history()[-10:]
+    latest_turn = history[-1]["turn_id"]
+    originals = history[:]
+    history.extend({"turn_id": latest_turn, "speaker_id": "ENTITY_AMORA", "text": f"Trecho {n}"}
+                   for n in range(16))
+    selected, older = select_recent(history, "E o que você mesma tinha dito?")
+    assert older == 0
+    assert len(selected) == 10
+    assert len({row["turn_id"] for row in selected}) == 5
+    assert [r for r in selected if r["turn_id"] == latest_turn] == [
+        originals[-2], originals[-1], history[-1],
+    ]
+    assert all(any(row is original for original in history) for row in selected)

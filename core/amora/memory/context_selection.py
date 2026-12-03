@@ -78,32 +78,38 @@ def select_recent(recent: list[dict], text: str) -> tuple[list[dict], int]:
     """
     if not recent:
         return [], 0
+    # Discord can persist many spoken segments for one reply. Reserve at most
+    # its opening and its closing for the recent window; otherwise a single
+    # long answer can evict every preceding exchange and its own user prompt.
+    # Topic matching still sees the full already-authorized corpus below.
+    all_recent = recent
+    amora_segments: dict[str, list[int]] = {}
+    for i, row in enumerate(all_recent):
+        if row.get("speaker_id") == "ENTITY_AMORA" and row.get("turn_id"):
+            amora_segments.setdefault(row["turn_id"], []).append(i)
+    dropped = {i for items in amora_segments.values() for i in items[1:-1]}
+    anchor_indexes = [i for i in range(len(all_recent)) if i not in dropped]
     anchor_count = 8 if is_social_only(text) else 10
-    if len(recent) <= anchor_count:
-        return recent, 0
-    latest_start = len(recent) - anchor_count
-    keep = set(range(latest_start, len(recent)))
+    anchor_indexes = anchor_indexes[-anchor_count:]
+    keep = set(anchor_indexes)
+    anchor_turns = {all_recent[i].get("turn_id") for i in anchor_indexes}
     terms = subject_terms(text)
     if terms:
         matched_turns = []
-        for i in range(latest_start):
-            value = recent[i]
-            if (value.get("speaker_id") and value.get("turn_id")
-                    and terms & topic_terms(str(value.get("text") or ""))):
-                key = value["turn_id"]
-                if key not in matched_turns:
-                    matched_turns.append(key)
+        for i in range(anchor_indexes[0]):
+            value = all_recent[i]
+            key = value.get("turn_id")
+            if (value.get("speaker_id") and key and key not in anchor_turns
+                    and terms & topic_terms(str(value.get("text") or "")) and key not in matched_turns):
+                matched_turns.append(key)
         for turn_id in matched_turns[-2:]:
-            indexes = [
-                i for i in range(latest_start)
-                if recent[i].get("turn_id") == turn_id
-            ]
-            # Include both participants for a historical turn, bounded to
-            # prevent one unusually long spoken turn from consuming the budget.
+            indexes = [i for i in range(anchor_indexes[0])
+                       if all_recent[i].get("turn_id") == turn_id and i not in dropped]
+            # Prior turns preserve both participants without duplicating an
+            # anchored answer or projecting unselected interior segments.
             keep.update(indexes[:4])
-    selected = [record for index, record in enumerate(recent) if index in keep]
-    # Keep the newest 10 even when the historical query is very long.
-    return selected, max(0, len(selected) - anchor_count)
+    selected = [record for index, record in enumerate(all_recent) if index in keep]
+    return selected, len(keep) - len(anchor_indexes)
 
 
 def measured_projection_chars(memories, recent) -> int:

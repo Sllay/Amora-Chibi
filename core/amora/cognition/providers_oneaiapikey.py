@@ -53,8 +53,31 @@ def _owner_dm_grant(turn_id: UUID, text: str) -> _DMGrant | None:
     return grant
 
 
-def oneai_owner_dm_candidate(turn_id: UUID, text: str) -> bool:
-    return _owner_dm_grant(turn_id, text) is not None
+_PRIVATE_CONTEXT_ACTS = frozenset({
+    "answer_self_fact", "relational_reaction", "continue_topic", "tease", "complain",
+    "respond_to_disclosure", "set_boundary", "support_request",
+})
+_PRIVATE_CONTEXT_CUE = re.compile(
+    r"\b(?:lembra\w*|recorda\w*|na nossa conversa|entre nos|nosso vinculo|"
+    r"nossa rela[cç][aã]o|nossos momentos|momentos juntos|"
+    r"(?:eu|tu|voce|vc|a gente|nos)\s+(?:(?:ja|me|te|lhe)\s+){0,2}(?:disse|falou|contou|respondeu|conversou|combinou)|"
+    r"(?:o que|como|quanto|voce|vc|tu)\b.{0,36}\b(?:sente|sentiu|"
+    r"sentimentos|amor|ama|me ama|gosta de mim|me ve|me enxerga|saudade|obsessiv[ao]|ciumes?)\b|"
+    r"(?:meu|nosso|seu|teu)\s+(?:amor|apego|sentimento)|(?:sua|tua)\s+personalidade)\b"
+)
+
+
+def oneai_owner_dm_context_needed(context: CognitiveContext) -> bool:
+    from amora.memory.recall_intent import normalize_recall
+    return bool(
+        context.dialogue_plan.get("act") in _PRIVATE_CONTEXT_ACTS
+        or context.dialogue_plan.get("self_choice_keys")
+        or _PRIVATE_CONTEXT_CUE.search(normalize_recall(context.user_text))
+    )
+
+
+def oneai_owner_dm_candidate(turn_id: UUID, text: str, context: CognitiveContext) -> bool:
+    return _owner_dm_grant(turn_id, text) is not None and not oneai_owner_dm_context_needed(context)
 
 
 # Conservative local identifiers, not a semantic DLP guarantee. Never resolve
@@ -137,6 +160,8 @@ class OneAIAPIKeyCognitiveProvider:
             if (_CREDENTIAL.search(text) or _DM_SECRETS.search(text) or not public_text_allowed(text)
                     or not audience_text_allowed(text)):
                 raise ProviderError("OneAIAPIKey blocked protected input")
+            if oneai_owner_dm_context_needed(context):
+                raise ProviderError("OneAIAPIKey has no authorized private conversational context")
             if not await grant.guard():
                 raise ProviderError("OneAIAPIKey owner DM grant was revoked")
         outbound_text = _masked_owner_text(text) if grant is not None else text

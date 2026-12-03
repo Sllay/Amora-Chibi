@@ -545,3 +545,27 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   A resposta distingue recusa, formato de saída inválido e falha do provedor.
 - Nenhuma moderação, autorização, conta ou migração alterada. Validação
   local usa dados sintéticos; validação física da figurinha segue pendente.
+
+### Continuidade e voz da Amora na DM (03/12)
+
+- Auditoria de metadados em produção, somente leitura: três turnos da DM
+  continham 10, 18 e 13 entradas recentes, mas representavam apenas 1, 3 e
+  3 trocas distintas. Nenhuma entrada pertencia a outro canal, nenhuma
+  compilação usou perfil compartilhado ou registrou estouro de envelope.
+- A seleção da janela era por linhas. Uma resposta repartida em muitos
+  segmentos podia expulsar as trocas anteriores e até o pedido que a
+  motivou. Limite novo: abertura e fechamento de cada resposta recente,
+  preservando a seleção por assunto e a ordem real, sem editar o histórico.
+- Na DM da conta verificada do dono no Discord, o realizador usa o estado
+  afetivo e o histórico permitidos para falar como Amora; não substitui
+  a reação de personagem por uma resposta genérica de atendimento. Não
+  inventa lembranças, emoções biológicas ou vínculo. Grupo inalterado.
+- A resposta relatada às 02h44 veio do OneAIAPIKey. Como a autorização
+  permite só a frase atual mascarada, sem histórico ou estado afetivo, o
+  roteador agora exclui esse fallback de DMs que dependem de lembrança,
+  vínculo ou continuidade. Perguntas independentes continuam elegíveis;
+  se necessário, a cadeia segue para um provedor que já tem contexto autorizado.
+- 72 testes focados passaram; inclui entrada Discord sintética com Numes
+  indisponível, pulando OneAI e preservando o contexto para Groq. Sem alterar
+  modelo preferido, ampliar compartilhamento ou migrar/apagar dados.
+  CI e reteste físico são gates independentes.

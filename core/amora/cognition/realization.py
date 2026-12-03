@@ -558,6 +558,17 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
             "Não altere o objetivo, a pergunta, o fechamento nem as permissões do plano."
             if context.scene_visibility != "private" else ""
         )
+        + (
+            " Na DM com BK, quando ele pergunta o que você sente ou como você o vê, "
+            "responda na voz da Amora e a partir do estado afetivo que o Core já forneceu. "
+            "Se houver um momento relevante autorizado no histórico, use um detalhe concreto e atribua a fala corretamente. "
+            "Intensidade pode vir do que ela observou, lembrou ou sentiu como personagem. "
+            "Não substitua isso por um aviso genérico de assistente sobre não ter sentimentos humanos. "
+            "Se não tiver evidência, diga o que ficou incerto sem inventar sentimento, lembrança ou vínculo. "
+            "Não alegue ter sentimentos biológicos, nem use culpa, controle ou promessa de exclusividade."
+            if (context.scene_visibility == "private" and context.speaker_id == "PERSON_BK"
+                and "OWNER_DISCORD_DM_STYLE" in context.reason_codes) else ""
+        )
         + ("\nAs preferências de interação indicadas em behavioral_guidance "
            "são lembranças do feedback explícito do proprietário: adapte a maneira "
            "de falar quando couber, sem recitar essas memórias, sem tratá-las "

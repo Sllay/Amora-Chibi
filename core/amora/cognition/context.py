@@ -207,6 +207,12 @@ class ContextCompiler:
         reasons = ["CANONICAL_STATE_OUTSIDE_PROVIDER", "REMOTE_CONTEXT_ALLOWED" if remote else "REMOTE_CONTEXT_BLOCKED"]
         if shared and configured != profile:
             reasons.append("SHARED_PROFILE_ISOLATED")
+        if (not shared and request.speaker_id == "PERSON_BK"
+                and request.metadata.get("surface") == "platform_messaging"
+                and request.metadata.get("platform") == "discord"
+                and request.metadata.get("channel_type") == "dm"
+                and request.metadata.get("cognitive_mode", "reply") == "reply"):
+            reasons.append("OWNER_DISCORD_DM_STYLE")
         if bool(request.metadata.get("test_mode", False)):
             reasons.append("TEST_MODE_ACTIVE")
 

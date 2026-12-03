@@ -278,3 +278,67 @@ async def test_direct_cognition_api_metadata_cannot_enroll_oneai_dm(tmp_path, mo
         assert result.provider == "safe_test_fallback"
     finally:
         core.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "De zero a dez, quanto você me ama?",
+    "Como você me vê e o que sente por mim?",
+    "Você se considera obsessiva comigo?",
+    "Como é sua personalidade quando fala comigo?",
+    "Você lembra dos nossos momentos juntos?",
+    "Qual foi a última coisa que você me respondeu na DM?",
+])
+async def test_context_dependent_owner_dm_does_not_use_stateless_vendor(text, monkeypatch):
+    from amora.cognition.providers_oneaiapikey import grant_verified_owner_dm, oneai_owner_dm_candidate
+
+    _mock(monkeypatch, lambda _: pytest.fail("context-dependent private text must not go to OneAI"))
+    provider = OneAIAPIKeyCognitiveProvider({"ONEAIAPIKEY_API_KEY": "test"}, allow_owner_dm=True)
+    context = _context(PrivacyScope.PERSONAL).model_copy(update={"user_text": text})
+
+    async def valid():
+        return True
+
+    with grant_verified_owner_dm(context.turn_id, text, valid):
+        assert not oneai_owner_dm_candidate(context.turn_id, text, context)
+        with pytest.raises(ProviderError, match="private conversational context"):
+            await provider.realize(context)
+
+
+@pytest.mark.asyncio
+async def test_discord_relational_dm_uses_contextful_fallback_when_numes_errors(tmp_path, monkeypatch):
+    from amora.app import GroqCognitiveProvider
+    from amora.cognition.providers_numes import NumesCognitiveProvider
+    from test_platform_messaging_step2 import _bind_bk
+    from test_reply_jobs_candidate import _dm
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
+    monkeypatch.setenv("AMORA_SOCIAL_PRIMARY", "numes")
+    monkeypatch.setenv("AMORA_ONEAIAPIKEY_OWNER_DM", "1")
+    for name in ("NUMES", "GROQ", "ONEAIAPIKEY"):
+        monkeypatch.setenv(f"AMORA_SECRET_{name}_API_KEY", "test")
+    calls = []
+
+    async def fail_numes(self, context):
+        calls.append("numes")
+        raise ProviderError("synthetic unavailable", status_code=503)
+
+    async def respond_groq(self, context):
+        calls.append("groq")
+        assert "OWNER_DISCORD_DM_STYLE" in context.reason_codes
+        assert context.scene_visibility == "private"
+        move = context.dialogue_plan["response_moves"][0]
+        return {"moves": [{"kind": move, "text": "Aqui está uma reação curta e sintética."}],
+                "closing": "statement"}
+
+    monkeypatch.setattr(NumesCognitiveProvider, "realize", fail_numes)
+    monkeypatch.setattr(GroqCognitiveProvider, "realize", respond_groq)
+    _mock(monkeypatch, lambda _: pytest.fail("OneAI should not receive this DM"))
+    core = AmoraCore.bootstrap()
+    try:
+        _bind_bk(core)
+        result = await core.messaging.receive(_dm(core, text="De zero a dez, quanto você me ama?"))
+        assert calls == ["numes", "groq"]
+        assert result.outbound[0].metadata["provider"] == "groq"
+    finally:
+        core.close()
