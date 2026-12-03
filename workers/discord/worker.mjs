@@ -16,7 +16,7 @@ import {
   splitDiscordText,
 } from './normalize.mjs';
 import { DiscordSocialRuntime } from './social-runtime.mjs';
-import { inspectNativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
+import { inspectNativeCurrentSticker, inspectNativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
@@ -604,11 +604,15 @@ export class DiscordWorker {
 
   async deliverNormalized(message, { revision = 1, syntheticMessageId = null } = {}) {
     const normalizedStarted = performance.now();
-    const inspection = inspectNativeQuotedSticker(message, this.botUserId, this.runtime);
+    const current = inspectNativeCurrentSticker(message, this.botUserId, this.runtime);
+    const isCurrent = current.reason !== 'NOT_REQUEST';
+    const inspection = isCurrent ? current : inspectNativeQuotedSticker(message, this.botUserId, this.runtime);
     const normalized = normalizeDiscordMessage(message, {
       botUserId: this.botUserId,
       accountScope: this.accountScope,
-      referencedAuthorId: inspection.reference?.source_actor_id
+      referencedAuthorId: (isCurrent
+        ? (current.repliedToBot ? this.botUserId : null)
+        : inspection.reference?.source_actor_id)
         ?? (inspection.reason === 'NOT_REQUEST' ? await this.referencedAuthorId(message) : null),
       remoteProcessingAllowed: this.remoteProcessingAllowed,
       transportRevision: revision,
@@ -616,15 +620,17 @@ export class DiscordWorker {
     });
     if (!normalized) return null;
     if (inspection.reason !== 'NOT_REQUEST') {
-      const quoted = inspection.reference;
-      const active = enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false);
-      safeLog('QUOTED_STICKER', `stage=binding reason=${active ? inspection.reason : 'FLAG_OFF'}`);
-      if (quoted && active) {
-        const evidence = this.remoteProcessingAllowed ? await nativeQuotedStickerImage(quoted)
+      const reference = inspection.reference;
+      const active = enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)
+        && (!isCurrent || enabled('AMORA_DISCORD_CURRENT_STICKER_VISION', false));
+      const logType = isCurrent ? 'CURRENT_STICKER' : 'QUOTED_STICKER';
+      safeLog(logType, `stage=binding reason=${active ? inspection.reason : 'FLAG_OFF'}`);
+      if (reference && active) {
+        const evidence = this.remoteProcessingAllowed ? await nativeQuotedStickerImage(reference)
           : { stage: 'REMOTE_DISABLED' };
-        safeLog('QUOTED_STICKER', `stage=media reason=${evidence.stage} format=${quoted.format_type}`);
+        safeLog(logType, `stage=media reason=${evidence.stage} format=${reference.format_type}`);
         const { stage: _stage, ...payload } = evidence;
-        normalized.quoted_sticker = { ...quoted, ...payload };
+        normalized[isCurrent ? 'current_sticker' : 'quoted_sticker'] = { ...reference, ...payload };
       }
     }
     // Only DMs that allow remote processing carry ephemeral image bytes.

@@ -441,8 +441,15 @@ class PlatformMessagingService:
                 }
                 if cited_source:
                     metadata["quoted_sticker_source_id"] = cited_source
+                # Reply from the exact one-shot evidence only. Do not feed the
+                # specialist turn back into the ordinary asynchronous expression
+                # learning or sticker response selection path.
+                delivery = message.model_copy(update={
+                    "current_sticker": None, "quoted_sticker": None,
+                    "expressions": [], "available_expressions": [],
+                })
                 outbound = await self._queue_generated_outbound(
-                    message, decision, text, metadata=metadata, reason_codes=[reason],
+                    delivery, decision, text, metadata=metadata, reason_codes=[reason],
                 )
                 result = InboundResult(decision=decision, outbound=[outbound])
                 self._log_result(result, provider="local_sticker_vision", fallback_used=False)

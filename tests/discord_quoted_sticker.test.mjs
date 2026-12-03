@@ -140,3 +140,54 @@ test('official wire shape allows omitted guild and exact local Gateway fallback,
     else process.env.AMORA_DISCORD_QUOTED_STICKER_VISION = prior;
   }
 });
+
+test('one current native sticker binds a direct mention and a verified reply without ping', async () => {
+  const payloads = [];
+  const dualFlag = 'AMORA_DISCORD_CURRENT_STICKER_VISION';
+  const quotedFlag = 'AMORA_DISCORD_QUOTED_STICKER_VISION';
+  const priorFlags = [process.env[dualFlag], process.env[quotedFlag]];
+  process.env[dualFlag] = '1';
+  process.env[quotedFlag] = '1';
+  const worker = new DiscordWorker({
+    token: 'test', core: { inbound: async value => { payloads.push(value); return {}; } },
+    rest: { request: async () => { assert.fail('must not fetch other messages'); } },
+    remoteProcessingAllowed: false,
+  });
+  worker.botUserId = ids.bot;
+  const direct = packet();
+  direct.sticker_items = direct.referenced_message.sticker_items;
+  delete direct.message_reference;
+  delete direct.referenced_message;
+  const reply = {
+    ...direct, type: 19, mentions: [],
+    message_reference: { type: 0, channel_id: ids.chat, message_id: ids.original },
+    referenced_message: { id: ids.original, channel_id: ids.chat, author: { id: ids.bot, bot: true } },
+  };
+  try {
+    await worker.deliverNormalized(direct);
+    await worker.deliverNormalized(reply);
+    await worker.deliverNormalized(packet()); // quoted path stands
+    await worker.deliverNormalized({ ...reply, referenced_message: {
+      ...reply.referenced_message, channel_id: ids.guild,
+    } });
+    await worker.deliverNormalized({ ...direct, attachments: [{ id: ids.original, filename: 'other.png' }] });
+    delete process.env[dualFlag];
+    await worker.deliverNormalized(direct);
+    assert.equal(payloads[0].current_sticker.source_message_id, ids.current);
+    assert.equal(payloads[0].current_sticker.sticker_id, ids.asset);
+    assert.equal(payloads[0].quoted_sticker, undefined);
+    assert.equal(payloads[1].mentions_amora, false);
+    assert.equal(payloads[1].reply_to_amora, true);
+    assert.equal(payloads[1].current_sticker.source_message_id, ids.current);
+    assert.equal(payloads[2].quoted_sticker.source_message_id, ids.original);
+    assert.equal(payloads[3].current_sticker, undefined);
+    assert.equal(payloads[4].current_sticker, undefined);
+    assert.equal(payloads[5].current_sticker, undefined);
+    assert.equal(payloads[0].current_sticker.image, undefined);
+  } finally {
+    [dualFlag, quotedFlag].forEach((flag, i) => {
+      if (priorFlags[i] === undefined) delete process.env[flag];
+      else process.env[flag] = priorFlags[i];
+    });
+  }
+});
