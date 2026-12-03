@@ -748,17 +748,21 @@ class DialogueOrchestrator:
 
     @staticmethod
     def _self_fact_request(text: str) -> str | None:
-        if "qual seu sexo" in text or "qual e o seu sexo" in text or "seu sexo e" in text:
-            return "sex"
-        if "quantos anos" in text or "sua idade" in text or "idade voce" in text or "idade vc" in text or "idade tu" in text:
-            return "age"
-        if "qual seu nome" in text or "qual e seu nome" in text or "como voce se chama" in text or "como vc se chama" in text:
-            return "canonical_name"
-        if "quando voce nasceu" in text or "data de nascimento" in text:
-            return "birth_date"
-        if "quando voce foi criada" in text or "quando vc foi criada" in text or "quando tu foi criada" in text:
-            return "activation_date"
-        return None
+        # The local answer short-circuits realization. Only do that for
+        # a complete, direct question about Amora, not a lexical fragment in
+        # a broader prompt (e.g. "quantos anos eu tinha quando me mudei?").
+        question = text.rstrip("?").strip()
+        question = re.sub(r"^(?:(?:oi|ei|ola) )?(?:amora|a mora) ", "", question)
+        question = re.sub(r" (?:amora|a mora)$", "", question)
+        forms = (
+            ("sex", r"qual (?:e )?(?:o )?(?:seu|teu) sexo|(?:seu|teu) sexo e (?:feminino|masculino)"),
+            ("age", r"quantos anos (?:voce|vc|tu) tem|(?:voce|vc|tu) tem quantos anos"
+                    r"|qual (?:e )?(?:a )?(?:sua|tua) idade"),
+            ("canonical_name", r"qual (?:e )?(?:o )?(?:seu|teu) nome|como (?:voce|vc|tu) se chama"),
+            ("birth_date", r"quando (?:voce|vc|tu) nasceu|qual (?:e )?(?:a )?(?:sua|tua) data de nascimento"),
+            ("activation_date", r"quando (?:voce|vc|tu) foi criada"),
+        )
+        return next((key for key, pattern in forms if re.fullmatch(pattern, question)), None)
 
     @staticmethod
     def _resolve_self_fact(context: CognitiveContext, fact_key: str) -> tuple[FactStatus, Any | None]:

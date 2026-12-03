@@ -400,3 +400,20 @@ origem, RUN proprietária, escopo, decisão, motivo, referência e impacto nos
 gates. Se não aprovada, manter como proposta; se rejeitada, registrar por quê.
 Nenhuma implementação futura deve depender de uma mensagem privada ou de um
 arquivo fora do repositório para entender o escopo técnico.
+
+### 2026-12-03 — Correção pontual: escopo de perguntas sobre a Amora
+
+- Base: `227891e`. O caminho local de fatos próprios aceitava substrings
+  como “quantos anos”, inclusive em perguntas sobre o interlocutor. Isso
+  interrompia o fluxo de diálogo e gerava uma frase fixa sem inferência.
+- Restringir o atalho local a uma pergunta direta e completa sobre a Amora.
+  Menções, perguntas compostas, primeira pessoa e falas citadas seguem o
+  fluxo normal, com texto, permissões e identidade canônica preservados.
+  Sem nova chamada de interpretação, ferramenta de memória ou mudança de schema.
+- Regressões: perguntas sobre o interlocutor, terceiros, discurso citado
+  e mensagens compostas não interceptadas; consultas inequívocas continuam
+  locais. 99 testes locais passaram no recorte de diálogo, providers e worker.
+  CI integral e validação no Discord pendentes; sem deploy ou flags.
+- Triagem separada: a rota gratuita GLM do Numes devolveu HTTP 503
+  `provider_unavailable` repetidamente. Não relaxar controles de custo ou
+  privacidade para recuperar essa rota; não mudar ordem dos providers aqui.
