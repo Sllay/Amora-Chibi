@@ -20,7 +20,7 @@ from amora.cognition import (
     OpenRouterCognitiveProvider,
 )
 from amora.cognition.providers_numes import NumesCognitiveProvider
-from amora.cognition.providers_oneaiapikey import OneAIAPIKeyCognitiveProvider
+from amora.cognition.providers_oneaiapikey import OneAIAPIKeyCognitiveProvider, oneai_owner_dm_enabled
 from amora.cognition.providers_memory import GroqMemoryProvider
 from amora.conversation import ConversationEngine, ConversationStore
 from amora.emotion import EmotionEngine, EmotionStore
@@ -262,8 +262,11 @@ class AmoraCore:
             numes_cognition = NumesCognitiveProvider(secrets)
             if numes_cognition.descriptor.available:
                 cognition.register_provider(numes_cognition)
-            if _env_true("AMORA_ONEAIAPIKEY_PUBLIC_DIALOGUE"):
-                oneai = OneAIAPIKeyCognitiveProvider(secrets)
+            public_oneai = _env_true("AMORA_ONEAIAPIKEY_PUBLIC_DIALOGUE")
+            owner_oneai = oneai_owner_dm_enabled()
+            if public_oneai or owner_oneai:
+                oneai = OneAIAPIKeyCognitiveProvider(secrets, allow_public=public_oneai,
+                                                     allow_owner_dm=owner_oneai)
                 if oneai.descriptor.available:
                     cognition.register_provider(oneai)
         if social_primary == "mistral":
@@ -279,7 +282,7 @@ class AmoraCore:
         if groq_cognition.descriptor.available:
             memory_model = os.getenv("AMORA_GROQ_MEMORY_MODEL", "").strip()
             if social_primary == "numes":
-                # After Numes, optional public OneAIAPIKey is tried before
+                # After Numes, optional OneAIAPIKey is tried before
                 # Groq/Qwen; all candidates still pass the same policy gates. This spoken-surface provider is distinct
                 # from the GPT-OSS source-only memory specialist below.
                 from dataclasses import replace

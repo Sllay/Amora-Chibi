@@ -383,11 +383,16 @@ class DurableReplyRuntime:
                         **request.metadata, "provider_total_budget_seconds":budget}})
                     if not await live_guard():
                         raise DeferredRealization(["DURABLE_AUTHORIZATION_LOST"])
+                from contextlib import nullcontext
+                from amora.cognition.providers_oneaiapikey import grant_verified_owner_dm, oneai_owner_dm_enabled
+                limited_dm = (oneai_owner_dm_enabled() and current.text == message.text
+                              and not message.attachments)
                 try:
-                    plan = await asyncio.wait_for(
-                        self.service.cognition.respond_observed(current,on_segment=None,
-                            fallback_text=self.service.conversation.composer.operational_provider_fallback()),
-                        timeout=remaining)
+                    with grant_verified_owner_dm(current.turn_id, message.text, live_guard) if limited_dm else nullcontext():
+                        plan = await asyncio.wait_for(
+                            self.service.cognition.respond_observed(current,on_segment=None,
+                                fallback_text=self.service.conversation.composer.operational_provider_fallback()),
+                            timeout=remaining)
                     snapshot = await self.call("causal_snapshot", claim.session_id)
                     if checked_context is not None and not await causal_check(checked_context):
                         raise CausalReplanRequired()

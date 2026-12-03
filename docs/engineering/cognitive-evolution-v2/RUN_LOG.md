@@ -447,3 +447,19 @@ arquivo fora do repositório para entender o escopo técnico.
 - A matriz achou quatro regressões com perguntas diretas entre aspas de
   quem fala com a Amora. Corrigido sem reabrir o atalho a falas de terceiros
   ou a perguntas compostas. 123 testes do recorte atualizado passaram.
+
+### 2026-12-03 — Piloto OneAIAPIKey em DM verificada
+
+Proprietário autorizou testar a rota em DM. O piloto envia apenas o texto
+verificado do turno e mascara formatos conhecidos localmente; grupos,
+memória, anexos e ferramentas ficam fora. Grant transitório interno,
+amarrado ao turno e rechecado antes da chamada. Flag independente e desligada.
+Testes cobrem fallback do Numes na entrada Discord, mascaramento, revogação,
+reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila.
+- Validação local: 194 passaram; 51 casos PostgreSQL/CI não executados nesse ambiente.
+- Próxima bateria na entrada real do Discord: inventariar recursos do Core
+  presentes/ausentes no worker; provar foto + legenda e figurinha; provar
+  pesquisa com fontes, navegação persistente, links e anexos de captura;
+  provar áudio recebido e resposta de voz Fish. Calls de grupo vêm depois
+  com identidade por falante, sobreposição, consentimento e áudio real.
+  Agente auxiliar de tarefas é experimento separado, não requisito do piloto.
