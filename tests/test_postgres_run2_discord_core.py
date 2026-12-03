@@ -154,6 +154,20 @@ async def test_pg18_full_discord_like_inbound_identity_outbound_and_restart(
                 assert shifted.decision.action == RoutingAction.CONTEXT_ONLY
                 assert "FLOOR_SHIFTED_AWAY" in shifted.decision.reason_codes
                 assert not shifted.outbound
+                # Prove the native-quote feature traverses the real PG-backed
+                # messaging entry point, not just the SQLite prompt contract.
+                from test_quoted_group_sticker_vision import PNG, PROMPT, SOURCE, Primary, packet
+                monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", "1")
+                visual_probe = Primary()
+                restarted.messaging.incoming_vision = type("Cascade", (), {"primary": visual_probe})()
+                quote = InboundMessage.model_validate(packet(restarted))
+                seen_quote = await restarted.messaging.receive(quote)
+                assert len(seen_quote.outbound) == 1
+                answer = seen_quote.outbound[0]
+                assert answer.metadata["quoted_sticker_source_id"] == SOURCE
+                assert "olhos arregalados" in answer.text
+                assert len(visual_probe.calls) == 1 and visual_probe.calls[0][1] == PROMPT
+                assert PNG not in str(restarted.messaging_store.list_audit(limit=20))
                 assert all(
                     "pg18-owner-inbound" not in m.text
                     for m in observed.outbound

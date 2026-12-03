@@ -484,6 +484,20 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Testes locais focados SQLite/PG18: 158 passaram. CI e Discord físico pendentes
   na revisão publicada para validação.
 
+### Figura citada no mesmo canal do Discord (03/12)
+
+- No teste anterior a Amora só recebeu o nome da figurinha. O novo fluxo
+  exige citação nativa, menção real e pedido visual explícito pelo dono
+  verificado sobre figurinha que ele mesmo enviou no mesmo canal/servidor.
+- Novo exame restrito a PNG estático até 320 KiB, atrás de flag em Core e
+  worker. Outros formatos exigem percepção verificada já em cache ou
+  resposta de indisponibilidade. Não adivinhar expressão pelo nome.
+- Apenas o especialista visual primário recebe os bytes temporários e uma
+  pergunta fixa. Não enviar histórico, OCR, URL, nome ou bytes ao modelo de
+  diálogo; não testar em mídia de terceiros nem alterar escopo de memória.
+- Testes sintéticos abrangem fluxo Discord simulando o CDN, SQLite, PG18,
+  revogação e eventos de documento alterado/excluído. Discord físico pendente.
+
 ### Reteste de grupo e figurinha (03/12)
 
 - Menção nativa respondeu em produção após #409. A interação com figurinha
