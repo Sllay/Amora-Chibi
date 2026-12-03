@@ -90,3 +90,34 @@ def test_envelope_single_serialization_preserves_unicode_measurements():
     assert measured.body_bytes == len(json.dumps(raw, ensure_ascii=False,
         separators=(",", ":")).encode("utf-8"))
     assert measured.output_reserve_tokens == 300
+
+
+
+def test_qwen_tpm_is_a_soft_target_but_operator_limit_is_hard(monkeypatch):
+    from amora.cognition.context_budget import measure_envelope
+
+    monkeypatch.delenv("AMORA_CPGI_GROQ_INPUT_LIMIT", raising=False)
+    monkeypatch.delenv("AMORA_CPGI_GROQ_BODY_LIMIT", raising=False)
+    ctx = context()
+    ctx.expression_profile = "amora-v3"
+    ctx.token_budget = 16384
+    ctx.web_research = {"sources": [{"text": "protected evidence " * 1450}]}
+    original = ctx.model_copy(deep=True)
+
+    def build(projected):
+        return {
+            "model": "qwen/qwen3.8-27b",
+            "max_output_tokens": 1400,
+            "user": projected.user_text,
+            "research": projected.web_research,
+        }
+
+    assert measure_envelope(ctx, build(ctx)).estimated_input_tokens > 6200
+    _, result = fit_adaptive_dialogue(ctx, build, descriptor=None, provider="groq")
+    assert result == build(original)
+    assert ctx == original
+
+    monkeypatch.setenv("AMORA_CPGI_GROQ_INPUT_LIMIT", "6200")
+    with pytest.raises(ContextBudgetExceeded):
+        fit_adaptive_dialogue(ctx, build, descriptor=None, provider="groq")
+    assert ctx == original

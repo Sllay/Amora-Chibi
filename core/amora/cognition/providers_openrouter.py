@@ -47,7 +47,7 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
             "text": {"format": {"type": "json_object"}},
         }
         from .context_budget import ensure_payload
-        ensure_payload(context, payload)
+        ensure_payload(context, payload, descriptor=self.descriptor)
         root, response, latency_ms = await self._post_responses(payload)
         parsed = _parse_response_json(root, purpose="realization")
         usage = root.get("usage") if isinstance(root.get("usage"), dict) else {}
@@ -108,7 +108,11 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
         payload: dict[str, object],
     ) -> tuple[dict[str, object], Any, float]:
         started = perf_counter()
-        timeout = httpx.Timeout(self.timeout_seconds, connect=15.0)
+        from .activity_timeout import ACTIVE_DURABLE_ACTIVITY
+        activity = ACTIVE_DURABLE_ACTIVITY.get()
+        timeout = httpx.Timeout(self.timeout_seconds, connect=15.0,
+            read=min(activity.idle_seconds, activity.remaining()) + 1
+            if activity is not None else self.timeout_seconds)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
                 _OPENROUTER_RESPONSES_URL,
@@ -120,6 +124,7 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
                 f"openrouter Responses request failed ({response.status_code})",
                 status_code=response.status_code,
                 retry_after=response.headers.get("retry-after"),
+                diagnostics={"provider_error_category": _safe_response_error(response)},
             )
         try:
             root = response.json()
@@ -127,7 +132,48 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
             raise ProviderError("openrouter Responses returned invalid JSON envelope") from exc
         if not isinstance(root, dict):
             raise ProviderError("openrouter Responses root must be an object")
+        if root.get("error") or root.get("status") in {"failed", "incomplete", "cancelled"}:
+            category = _safe_error_category(root)
+            raise ProviderError("openrouter Responses did not complete",
+                status_code=_category_status(category),
+                retry_after=response.headers.get("retry-after"),
+                diagnostics={"provider_error_category": category})
         return root, response, (perf_counter() - started) * 1000.0
+
+
+_ERROR_CATEGORIES = {
+    "context_length_exceeded": 400, "max_tokens_exceeded": 400,
+    "token_limit_exceeded": 400, "payload_too_large": 413,
+    "authentication": 401, "permission_denied": 403, "payment_required": 402,
+    "rate_limit_exceeded": 429, "provider_overloaded": 503,
+    "provider_unavailable": 503, "invalid_request": 400, "not_found": 404,
+    "timeout": 504, "server": 500,
+}
+
+
+def _safe_error_category(root):
+    if not isinstance(root, dict):
+        return "unknown"
+    error = root.get("error")
+    error = error if isinstance(error, dict) else {}
+    for value in (root.get("error_type"), error.get("error_type"), error.get("type"),
+                  error.get("code")):
+        if isinstance(value, str) and value in _ERROR_CATEGORIES:
+            return value
+    return "unknown"
+
+
+def _category_status(category):
+    return _ERROR_CATEGORIES.get(category)
+
+
+def _safe_response_error(response):
+    try:
+        if len(response.content) > 65536:
+            return "unknown"
+        return _safe_error_category(response.json())
+    except (ValueError, TypeError, AttributeError):
+        return "unknown"
 
 
 def _parse_response_json(root: dict[str, object], *, purpose: str) -> dict[str, object]:

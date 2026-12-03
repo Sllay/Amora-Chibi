@@ -517,7 +517,11 @@ class GroqCognitiveProvider(_IdentityAwareOpenAIMessages, BaseGroqCognitiveProvi
             "groq", _GROQ_RESPONSES_URL, payload,
             phase="memory_extraction" if error_label == "memory extraction" else "realization"
             if error_label.startswith("structured realization") else "proposal")
-        timeout = httpx.Timeout(self.timeout_seconds, connect=10.0)
+        from .activity_timeout import ACTIVE_DURABLE_ACTIVITY
+        activity = ACTIVE_DURABLE_ACTIVITY.get() if error_label.startswith("structured realization") else None
+        timeout = httpx.Timeout(self.timeout_seconds, connect=10.0,
+            read=min(activity.idle_seconds, activity.remaining()) + 1
+            if activity is not None else self.timeout_seconds)
         http_started=perf_counter()
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(

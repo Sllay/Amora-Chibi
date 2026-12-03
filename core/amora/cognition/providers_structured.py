@@ -175,7 +175,11 @@ class GroqCognitiveProvider(BaseGroqCognitiveProvider):
         _, payload = fit_adaptive_dialogue(effective_context, build_payload, descriptor=self.descriptor, provider="groq")
         messages = payload["messages"]
         started = perf_counter()
-        timeout = httpx.Timeout(self.timeout_seconds, connect=10.0)
+        from .activity_timeout import ACTIVE_DURABLE_ACTIVITY
+        activity = ACTIVE_DURABLE_ACTIVITY.get()
+        timeout = httpx.Timeout(self.timeout_seconds, connect=10.0,
+            read=min(activity.idle_seconds, activity.remaining()) + 1
+            if activity is not None else self.timeout_seconds)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
                 self.API_URL,
@@ -345,7 +349,11 @@ class GeminiCognitiveProvider(BaseGeminiCognitiveProvider):
 
         url = f"{self.API_ROOT}/{self.model}:generateContent"
         started = perf_counter()
-        timeout = httpx.Timeout(self.timeout_seconds, connect=15.0)
+        from .activity_timeout import ACTIVE_DURABLE_ACTIVITY
+        activity = ACTIVE_DURABLE_ACTIVITY.get()
+        timeout = httpx.Timeout(self.timeout_seconds, connect=15.0,
+            read=min(activity.idle_seconds, activity.remaining()) + 1
+            if activity is not None else self.timeout_seconds)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             response = await client.post(
                 url,

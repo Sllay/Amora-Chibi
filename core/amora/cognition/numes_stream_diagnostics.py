@@ -45,6 +45,7 @@ class NumesConnectionLiveness:
         self.last_progress = None
         self.keepalives = 0
         self.progress_deltas = 0
+        self.activity_read_timeout = None
 
     def headers(self, status):
         self.http_ok = status == 200

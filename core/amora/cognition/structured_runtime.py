@@ -421,6 +421,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
         provider_elapsed = 0.0
 
         is_durable = durable_realization(request)
+        from .activity_timeout import ACTIVE_DURABLE_ACTIVITY, ActivityTimeout, await_active_numes
+        activity = (ACTIVE_DURABLE_ACTIVITY.get()
+                    if is_durable and DURABLE_AUTHORIZATION.get() is not None else None)
         from .detail_sections import create_detail_session
         detail = create_detail_session(self,request,context,on_segment)
         failures = []
@@ -481,6 +484,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
             remaining_budget = None
             if total_budget is not None:
                 remaining_budget = total_budget - provider_elapsed
+                if activity is not None:
+                    remaining_budget = min(remaining_budget, activity.remaining())
                 if remaining_budget <= 0:
                     last_failure = "PROVIDER_TOTAL_BUDGET_EXHAUSTED"
                     await self._journal_async(
@@ -497,7 +502,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
 
             attempt_available = remaining_budget
             reserved_failover = 0.0
-            if remaining_budget is not None and request.metadata.get("surface") == "platform_messaging":
+            if (activity is None and remaining_budget is not None
+                    and request.metadata.get("surface") == "platform_messaging"):
                 later_available = [
                     later for later in candidates[provider_index+1:]
                     if callable(getattr(self._providers.get(later.name), "realize", None))
@@ -507,7 +513,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 reserves=[self._surface_performance.fallback_reserve(d,workload) for d in later_available]
                 attempt_available, reserved_failover = attempt_window(remaining_budget,len(later_available),
                                                                        measured_reserves=reserves)
-            timeout = attempt_budget
+            active_stream = (activity is not None and descriptor.name == "numes"
+                             and (detail is None or adaptive))
+            timeout = (attempt_available if active_stream else
+                       activity.idle_seconds if activity is not None else attempt_budget)
             if attempt_available is not None:
                 timeout = min(timeout,attempt_available) if timeout is not None else attempt_available
             await self._journal_async(
@@ -529,6 +538,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     "remaining_provider_budget_seconds": remaining_budget,
                     "effective_attempt_budget_seconds": timeout,
                     "reserved_failover_seconds": reserved_failover,
+                    **({"activity_level": activity.level,
+                        "activity_idle_seconds": activity.idle_seconds,
+                        "activity_stream_observable": active_stream}
+                       if activity is not None else {}),
                 },
             )
             await self._journal_async(
@@ -556,7 +569,11 @@ class CognitiveEngine(ProductionCognitiveEngine):
             usage = {}
             try:
                 if timeout is not None:
-                    if (descriptor.name == "numes"
+                    if active_stream:
+                        raw_result = await await_active_numes(timed_realize(realize),
+                            idle_seconds=activity.idle_seconds,
+                            absolute_seconds=min(timeout, activity.remaining()))
+                    elif (descriptor.name == "numes"
                             and request.metadata.get("surface") == "platform_messaging"
                             and remaining_budget is not None):
                         raw_result = await _await_numes_adaptive(
@@ -607,10 +624,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     payload={"failure_stage": safe_stage, "timeout_kind": "idle" if kind == "idle" else "total_safety"})
                 self._backoff(descriptor, status_code=None)
                 continue
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 if empirical and not adaptive:
                     self._surface_performance.observe(descriptor,workload,perf_counter()-provider_started,False)
-                last_failure = "PROVIDER_ATTEMPT_TIMEOUT"
+                last_failure = exc.code if isinstance(exc, ActivityTimeout) else "PROVIDER_ATTEMPT_TIMEOUT"
                 failures.append(("temporary", None))
                 self._last_realization_rejection = {
                     "provider": descriptor.name,
@@ -677,7 +694,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 failure = classify_provider_failure(exc, now=self.clock.now())
                 if empirical and not adaptive and (status is None or status >= 500) and not context_rejection(exc):
                     self._surface_performance.observe(descriptor,workload,perf_counter()-provider_started,False)
-                last_failure = failure.code if is_durable else type(exc).__name__
+                # Keep canonical failure classification even on legacy HTTP.
+                # Raw provider error strings may echo private input.
+                last_failure = failure.code if isinstance(exc, ProviderError) or is_durable else type(exc).__name__
                 category = ("context" if context_rejection(exc) else
                             "configuration" if status in {401, 403, 404} else "temporary")
                 failures.append((category, failure.retry_after_seconds))
