@@ -100,7 +100,8 @@ class ProviderPerformance:
         result = list(candidates)
         def tier(d):
             return (bool(d.metadata.get("primary_social_preference")),
-                    bool(d.metadata.get("social_secondary_preference")))
+                    bool(d.metadata.get("social_secondary_preference")),
+                    d.metadata.get("social_fallback_precedence", 0) == 1)
         for preference in dict.fromkeys(tier(d) for d in result):
             slots = [i for i,d in enumerate(result) if tier(d)==preference
                      and quota.remaining(d.name,model=d.model)<=0 and self.evidence(d,workload)]

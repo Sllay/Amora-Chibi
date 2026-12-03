@@ -3,8 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
+
 from amora.cognition.dialogue import DialogueAct, DialogueOrchestrator, FactStatus
 from amora.cognition.models import CognitiveContext
+from amora.cognition.realization import RealizationValidator
 
 
 def _context(text: str, *, self_model=None, drives=None, recent=None) -> CognitiveContext:
@@ -58,6 +61,43 @@ def test_age_can_be_derived_locally_from_canonical_birth_date() -> None:
 
     assert plan.fact_status == FactStatus.KNOWN
     assert plan.fact_value == 2
+
+
+
+@pytest.mark.parametrize("prompt", [
+    "Quantos anos eu tinha quando me mudei?",
+    "Amora, quantos anos eu tenho?",
+    "Quantos anos a Lia tem?",
+    "Por que você não pergunta quantos anos eu tenho?",
+    "Por que você não pergunta minha idade ou meu nome de verdade?",
+    "Qual é a data de nascimento dele?",
+    "O Rui perguntou: “Quantos anos você tem?”",
+    "Quantos anos você tem e o que acha da minha idade?",
+    "Conta quantos anos já passaram desde a viagem.",
+])
+def test_self_fact_fast_path_never_seizes_noncanonical_or_composite_turns(prompt):
+    context = _context(prompt)
+    plan = DialogueOrchestrator().plan(context)
+    assert plan.act != DialogueAct.ANSWER_SELF_FACT
+    assert plan.fact_key is None
+    assert RealizationValidator.local_realization(
+        context.model_copy(update={"dialogue_plan": plan.model_dump(mode="json")})
+    ) is None
+
+
+@pytest.mark.parametrize(("prompt", "fact_key"), [
+    ("Amora, qual é o teu nome?", "canonical_name"),
+    ("Como vc se chama?", "canonical_name"),
+    ("Você tem quantos anos?", "age"),
+    ("Ei, Amora, qual é a sua idade?", "age"),
+    ("Qual é o seu sexo?", "sex"),
+    ("Qual a sua data de nascimento, Amora?", "birth_date"),
+    ("Quando tu foi criada?", "activation_date"),
+])
+def test_clear_amora_question_preserves_canonical_lookup(prompt, fact_key):
+    plan = DialogueOrchestrator().plan(_context(prompt))
+    assert plan.act == DialogueAct.ANSWER_SELF_FACT
+    assert plan.fact_key == fact_key
 
 
 def test_personal_disclosure_prefers_presence_over_unsolicited_help() -> None:

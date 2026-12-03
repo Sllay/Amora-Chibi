@@ -400,3 +400,47 @@ origem, RUN proprietária, escopo, decisão, motivo, referência e impacto nos
 gates. Se não aprovada, manter como proposta; se rejeitada, registrar por quê.
 Nenhuma implementação futura deve depender de uma mensagem privada ou de um
 arquivo fora do repositório para entender o escopo técnico.
+
+### 2026-12-03 — Correção pontual: escopo de perguntas sobre a Amora
+
+- Base: `227891e`. O caminho local de fatos próprios aceitava substrings
+  como “quantos anos”, inclusive em perguntas sobre o interlocutor. Isso
+  interrompia o fluxo de diálogo e gerava uma frase fixa sem inferência.
+- Restringir o atalho local a uma pergunta direta e completa sobre a Amora.
+  Menções, perguntas compostas, primeira pessoa e falas citadas seguem o
+  fluxo normal, com texto, permissões e identidade canônica preservados.
+  Sem nova chamada de interpretação, ferramenta de memória ou mudança de schema.
+- Regressões: perguntas sobre o interlocutor, terceiros, discurso citado
+  e mensagens compostas não interceptadas; consultas inequívocas continuam
+  locais. 99 testes locais passaram no recorte de diálogo, providers e worker.
+  CI integral e validação no Discord pendentes; sem deploy ou flags.
+- Triagem separada: a rota gratuita GLM do Numes devolveu HTTP 503
+  `provider_unavailable` repetidamente. Não relaxar controles de custo ou
+  privacidade para recuperar essa rota; não mudar ordem dos providers aqui.
+
+### 2026-12-03 — Rota GLM e candidato OneAIAPIKey (sem ativação)
+
+- Preflight da conta Numes: catálogo HTTP 200, nenhum GLM gratuito visível e
+  endpoints do ID configurado retornaram 404. Não trocar por versão paga
+  ou por outra família automaticamente. A antiga evidência 503 era de
+  indisponibilidade; a consulta atual demonstra ausência no catálogo da conta.
+- Candidato OneAIAPIKey NVIDIA DeepSeek: adaptador textual público, opt-in,
+  prazo local finito, modelo fixo e falha fechada em respostas substituídas.
+  A ordem pública entre rotas elegíveis é Numes → OneAIAPIKey → Groq.
+  Nenhum payload pessoal, histórico ou memória. Sem mudança no modo da fila.
+- 90 testes locais passaram no recorte de diálogo e failover. CI, chave e prova sintética com custo
+  zero ainda necessários antes de habilitar. Consultar
+  [checklist do candidato](../ONEAIAPIKEY_PUBLIC_FALLBACK.md).
+
+### 2026-12-03 — Integração da correção do Core e dos dois DeepSeek
+
+- Numes: DeepSeek gratuito respondeu HTTP 200 em 1,41 s com a configuração
+  estrita. A nova instância Northflank confirmou o ID já ativo. Fixado o
+  mesmo default no código; não altera privacidade, custo, fila ou memória.
+- OneAIAPIKey: chave dedicada configurada pelo operador; modelo NVIDIA
+  solicitado confirmado na resposta sintética (HTTP 200, 1,56 s), JSON
+  válido, sem troca detectada. O corpo não informou custo. Flag permanece
+  desligada e DMs pessoais inelegíveis.
+- Integração: 63 testes do recorte local passaram sobre a árvore conjunta.
+  Novo teste no Core verifica primeira pessoa e failover público após 503,
+  mantendo a pergunta original e sem adivinhar o dado.

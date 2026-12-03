@@ -60,15 +60,14 @@ def _parse_numes_json(data):
 
 
 class NumesCognitiveProvider:
-    DEFAULT_MODEL = "dealignai/deepseek-v4.1-flash-uncensored-fp8:free"
+    DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash:free"
     API_URL = "https://api.numes.ai/api/v1/chat/completions"
 
     def __init__(self, secrets, *, model=None, timeout_seconds=90.0):
         self.secrets = secrets
         selected = str(model or os.getenv("AMORA_NUMES_DIALOGUE_MODEL", self.DEFAULT_MODEL)).strip()
-        # The previously deployed bare identifier is no longer the published
-        # free-model ID. Normalize just that historical value, even when it is
-        # explicitly configured in Northflank; never switch to a paid route.
+        # Preserve compatibility for the one historical bare Dealign ID.
+        # It maps to the current certified free default, never to a paid route.
         if selected == "dealignai/deepseek-v4.1-flash-uncensored-fp8":
             selected = self.DEFAULT_MODEL
         self.model = selected or self.DEFAULT_MODEL

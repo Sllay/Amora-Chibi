@@ -20,6 +20,7 @@ from amora.cognition import (
     OpenRouterCognitiveProvider,
 )
 from amora.cognition.providers_numes import NumesCognitiveProvider
+from amora.cognition.providers_oneaiapikey import OneAIAPIKeyCognitiveProvider
 from amora.cognition.providers_memory import GroqMemoryProvider
 from amora.conversation import ConversationEngine, ConversationStore
 from amora.emotion import EmotionEngine, EmotionStore
@@ -261,6 +262,10 @@ class AmoraCore:
             numes_cognition = NumesCognitiveProvider(secrets)
             if numes_cognition.descriptor.available:
                 cognition.register_provider(numes_cognition)
+            if _env_true("AMORA_ONEAIAPIKEY_PUBLIC_DIALOGUE"):
+                oneai = OneAIAPIKeyCognitiveProvider(secrets)
+                if oneai.descriptor.available:
+                    cognition.register_provider(oneai)
         if social_primary == "mistral":
             mistral_cognition = NvidiaMistralLarge4ProductionProvider(secrets)
             if mistral_cognition.descriptor.available:
@@ -274,8 +279,8 @@ class AmoraCore:
         if groq_cognition.descriptor.available:
             memory_model = os.getenv("AMORA_GROQ_MEMORY_MODEL", "").strip()
             if social_primary == "numes":
-                # The social failover order is Numes, Groq/Qwen, then other
-                # eligible providers. This spoken-surface provider is distinct
+                # After Numes, optional public OneAIAPIKey is tried before
+                # Groq/Qwen; all candidates still pass the same policy gates. This spoken-surface provider is distinct
                 # from the GPT-OSS source-only memory specialist below.
                 from dataclasses import replace
                 groq_cognition.descriptor = replace(

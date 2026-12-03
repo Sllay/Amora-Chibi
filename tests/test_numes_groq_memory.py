@@ -28,7 +28,7 @@ def configure(monkeypatch, tmp_path):
 
 def test_numes_free_route_public_catalog_id(monkeypatch):
     monkeypatch.delenv("AMORA_NUMES_DIALOGUE_MODEL", raising=False)
-    assert NumesCognitiveProvider.DEFAULT_MODEL == "dealignai/deepseek-v4.1-flash-uncensored-fp8:free"
+    assert NumesCognitiveProvider.DEFAULT_MODEL == "deepseek/deepseek-v4.1-flash:free"
     assert NumesCognitiveProvider.DEFAULT_MODEL.endswith(":free")
     # A deployed Northflank environment may still contain this legacy value.
     monkeypatch.setenv(
@@ -128,7 +128,7 @@ async def test_numes_catalogue_audit_is_readonly_and_does_not_assume_zdr(tmp_pat
             assert req.method == "GET"
             assert req.url.host == "api.numes.ai"
             assert req.url.path.endswith(
-                "/models/dealignai/deepseek-v4.1-flash-uncensored-fp8:free/endpoints"
+                "/models/deepseek/deepseek-v4.1-flash:free/endpoints"
             )
             assert "synthetic-numes-key" == req.headers["authorization"].split()[-1]
             assert not req.content
