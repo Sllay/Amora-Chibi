@@ -59,11 +59,15 @@ def _safe_description(text: object, audience: str) -> str | None:
 async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, str | None] | None:
     if not is_quoted_sticker_request(message, decision):
         return None
-    if (
-        message.quoted_sticker is None or message.privacy_scope not in _ALLOWED
-        or not is_verified_owner(service.attention.profiles, message, decision.speaker_entity_id)
-    ):
+    def unavailable(category: str):
+        _LOG.info("quoted_sticker stage=core reason=%s", category)
         return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
+
+    if message.quoted_sticker is None:
+        return unavailable("ATTESTATION_MISSING")
+    if (message.privacy_scope not in _ALLOWED
+            or not is_verified_owner(service.attention.profiles, message, decision.speaker_entity_id)):
+        return unavailable("OWNER_OR_PRIVACY_DENIED")
 
     quoted = message.quoted_sticker
     session = service._session_ref(message)
@@ -81,7 +85,7 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
         return still_current()
 
     if not still_current():
-        return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
+        return unavailable("SOURCE_STALE")
 
     # CPF is grouped by account/guild/native asset id, not a room's conversation
     # content. Never use metadata-derived profiles or catalogue attributes.
@@ -94,10 +98,20 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
         try:
             image_bytes = valid_image_bytes(quoted.image)
         except Exception:
-            return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
-        if len(image_bytes) > 320 * 1024 or service.visual_enrichment._has_apng_control(image_bytes):
-            return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
-        image_hash = hashlib.sha256(image_bytes).hexdigest()
+            return unavailable("IMAGE_INVALID")
+        if (len(image_bytes) > 1024 * 1024
+                or service.visual_enrichment._has_apng_control(image_bytes)):
+            return unavailable("IMAGE_INVALID")
+        if quoted.sampled_frames is not None:
+            if len(image_bytes) < 33 or image_bytes[12:16] != b"IHDR" or (
+                int.from_bytes(image_bytes[16:20], "big"),
+                int.from_bytes(image_bytes[20:24], "big"),
+            ) != (480, 480):
+                return unavailable("STORYBOARD_INVALID")
+            # Never compare the derived storyboard hash to the stored original.
+            image_hash = quoted.native_content_sha256
+        else:
+            image_hash = hashlib.sha256(image_bytes).hexdigest()
     if (cached is not None and cached.semantic_profile is not None
             and cached.semantic_revision >= 1 and not cached.needs_visual_enrichment
             and cached.semantic_profile.source == "visual_perception"
@@ -108,28 +122,44 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
             and (image_hash is None or image_hash == cached.content_fingerprint)):
         text = _safe_description(cached.semantic_profile.short_description, session)
         if text is not None and still_current():
+            _LOG.info("quoted_sticker stage=core reason=VERIFIED_CACHE")
             return f"Pela análise da figurinha citada: {text}", "QUOTED_STICKER_VERIFIED_CACHE", quoted.source_message_id
 
     enabled = os.getenv(_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
     # The group request never enters the DM provider cascade or its fallback;
     # only the already configured primary image specialist is eligible.
     provider = getattr(service.incoming_vision, "primary", service.incoming_vision)
-    if (not enabled or not message.remote_processing_allowed or quoted.image is None
-            or provider is None or not provider.available or not still_current()):
-        return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
+    if not enabled or not message.remote_processing_allowed:
+        return unavailable("REMOTE_DISABLED")
+    if quoted.image is None:
+        return unavailable("NO_MEDIA")
+    if provider is None or not provider.available:
+        return unavailable("PRIMARY_UNAVAILABLE")
+    if not still_current():
+        return unavailable("SOURCE_STALE")
 
+    prompt = PROMPT
+    if quoted.sampled_frames is not None:
+        prompt += (
+            f" A imagem é uma grade 2×2 com {quoted.sampled_frames} quadros amostrados em ordem. "
+            "Ignore células vazias. Descreva expressão visível nos quadros; "
+            "não afirme detalhes que aconteceram entre quadros."
+        )
     token = VISUAL_AUTHORIZATION.set(guard)
     try:
-        value = await asyncio.wait_for(provider.analyze(quoted.image, PROMPT), timeout=12)
+        value = await asyncio.wait_for(provider.analyze(quoted.image, prompt), timeout=12)
         result = visual_context_for_request(value, remote=True, private=True, mode="reply")
     except Exception as exc:
-        _LOG.info("quoted_sticker_unavailable reason=%s", visual_failure_reason(exc))
-        return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
+        return unavailable("PRIMARY_" + visual_failure_reason(exc).upper())
     finally:
         VISUAL_AUTHORIZATION.reset(token)
-    if not result or result["status"] != "analyzed" or result["confidence"] < .45 or not still_current():
-        return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
+    if not still_current():
+        return unavailable("SOURCE_STALE")
+    if not result or result["status"] != "analyzed" or result["confidence"] < .45:
+        return unavailable("NO_RELIABLE_OBSERVATION")
     text = _safe_description(result["description"], session)
     if text is None:
-        return NO_VIEW, "QUOTED_STICKER_UNAVAILABLE", None
-    return f"Pelo desenho da figurinha: {text}", "QUOTED_STICKER_VISUAL", quoted.source_message_id
+        return unavailable("DESCRIPTION_BLOCKED")
+    _LOG.info("quoted_sticker stage=core reason=%s", "STORYBOARD_OBSERVED" if quoted.sampled_frames else "PNG_OBSERVED")
+    prefix = "Pelos quadros que consegui ver da figurinha" if quoted.sampled_frames else "Pelo desenho da figurinha"
+    return f"{prefix}: {text}", "QUOTED_STICKER_VISUAL", quoted.source_message_id

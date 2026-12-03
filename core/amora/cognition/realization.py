@@ -381,6 +381,13 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
                 "não responda como se a tivesse visto; indique a parte indisponível. "
                 "Use o código de falha como limitação, não como característica dos pixels. "
             )
+            reason = context.visual_observation.get("failure_reason")
+            if reason == "refused":
+                visual_cue += " Neste turno o provedor recusou a análise. Diga isso sem adivinhar o motivo ou o conteúdo. "
+            elif reason == "invalid_observation":
+                visual_cue += " A análise retornou um resultado inválido, não uma recusa confirmada. Diga que não recebeu uma descrição confiável. "
+            elif reason == "provider_failed":
+                visual_cue += " O anexo chegou, mas a análise do provedor falhou; a causa exata não foi confirmada. Não diga que o arquivo não chegou nem que houve recusa. "
     if isinstance(context.visual_observation,dict):
         visual_cue += (
             " Se houver spatial, use regiões, posição, estado, cor, forma e confiança como estimativas do sensor. "

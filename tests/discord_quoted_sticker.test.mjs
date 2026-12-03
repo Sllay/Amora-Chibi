@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nativeQuotedSticker } from '../workers/discord/quoted-sticker.mjs';
+import { inspectNativeQuotedSticker, nativeQuotedSticker } from '../workers/discord/quoted-sticker.mjs';
 import { DiscordWorker } from '../workers/discord/worker.mjs';
 
 const ids = {
@@ -92,9 +92,9 @@ test('opted-in worker fetches only the sticker CDN PNG with bounded body and no 
     const good = packet();
     good.referenced_message.sticker_items[0].url = 'https://example.invalid/not-used';
     await worker.deliverNormalized(good);
-    const gif = packet();
-    gif.referenced_message.sticker_items[0].format_type = 4;
-    await worker.deliverNormalized(gif);
+    const lottie = packet();
+    lottie.referenced_message.sticker_items[0].format_type = 3;
+    await worker.deliverNormalized(lottie);
     assert.equal(calls, 1);
     assert.equal(received[0].quoted_sticker.image.content_base64, bytes.toString('base64'));
     assert.equal(received[0].quoted_sticker.image.source_url, undefined);
@@ -103,5 +103,40 @@ test('opted-in worker fetches only the sticker CDN PNG with bounded body and no 
     if (prior === undefined) delete process.env.AMORA_DISCORD_QUOTED_STICKER_VISION;
     else process.env.AMORA_DISCORD_QUOTED_STICKER_VISION = prior;
     globalThis.fetch = priorFetch;
+  }
+});
+
+test('official wire shape allows omitted guild and exact local Gateway fallback, never null or edited sources', async () => {
+  const original = packet();
+  original.type = 19;
+  delete original.message_reference.guild_id;
+  const target = original.referenced_message;
+  delete original.referenced_message;
+  const runtime = { state: (channel, id) => channel === ids.chat && id === ids.original
+    ? { message: target, revision: 1 } : null };
+  assert.equal(inspectNativeQuotedSticker(original, ids.bot).reason, 'SOURCE_NOT_INCLUDED_OR_OBSERVED');
+  assert.equal(inspectNativeQuotedSticker(original, ids.bot, runtime).reason, 'LOCAL_GATEWAY_BOUND');
+  assert.equal(inspectNativeQuotedSticker(
+    { ...original, referenced_message: null }, ids.bot, runtime,
+  ).reason, 'SOURCE_DELETED_OR_CHANGED');
+  assert.equal(inspectNativeQuotedSticker(original, ids.bot, {
+    state: () => ({ message: target, revision: 2 }),
+  }).reason, 'SOURCE_DELETED_OR_CHANGED');
+  const envelopes = [];
+  const worker = new DiscordWorker({
+    token: 'test', core: { inbound: async value => { envelopes.push(value); return {}; } },
+    rest: { request: async () => { assert.fail('must not fetch other messages'); } },
+    runtime, remoteProcessingAllowed: false,
+  });
+  worker.botUserId = ids.bot;
+  const prior = process.env.AMORA_DISCORD_QUOTED_STICKER_VISION;
+  process.env.AMORA_DISCORD_QUOTED_STICKER_VISION = '1';
+  try {
+    await worker.deliverNormalized(original);
+    assert.equal(envelopes[0].quoted_sticker.sticker_id, ids.asset);
+    assert.equal(envelopes[0].reply_to_author_identifiers[0].external_actor_id, ids.actor);
+  } finally {
+    if (prior === undefined) delete process.env.AMORA_DISCORD_QUOTED_STICKER_VISION;
+    else process.env.AMORA_DISCORD_QUOTED_STICKER_VISION = prior;
   }
 });

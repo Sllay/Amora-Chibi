@@ -16,7 +16,7 @@ import {
   splitDiscordText,
 } from './normalize.mjs';
 import { DiscordSocialRuntime } from './social-runtime.mjs';
-import { nativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
+import { inspectNativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
@@ -604,27 +604,28 @@ export class DiscordWorker {
 
   async deliverNormalized(message, { revision = 1, syntheticMessageId = null } = {}) {
     const normalizedStarted = performance.now();
+    const inspection = inspectNativeQuotedSticker(message, this.botUserId, this.runtime);
     const normalized = normalizeDiscordMessage(message, {
       botUserId: this.botUserId,
       accountScope: this.accountScope,
-      referencedAuthorId: await this.referencedAuthorId(message),
+      referencedAuthorId: inspection.reference?.source_actor_id
+        ?? (inspection.reason === 'NOT_REQUEST' ? await this.referencedAuthorId(message) : null),
       remoteProcessingAllowed: this.remoteProcessingAllowed,
       transportRevision: revision,
       syntheticMessageId,
     });
     if (!normalized) return null;
-    const quoted = nativeQuotedSticker(message, this.botUserId);
-    if (quoted && enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)) {
-      if (this.remoteProcessingAllowed && quoted.format_type === 1) {
-        try {
-          const image = await nativeQuotedStickerImage(quoted);
-          if (image) quoted.image = image;
-        } catch {
-          // Perception must fail closed; no user text or signed URL in logs.
-          safeLog('QUOTED_STICKER_MEDIA_UNAVAILABLE');
-        }
+    if (inspection.reason !== 'NOT_REQUEST') {
+      const quoted = inspection.reference;
+      const active = enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false);
+      safeLog('QUOTED_STICKER', `stage=binding reason=${active ? inspection.reason : 'FLAG_OFF'}`);
+      if (quoted && active) {
+        const evidence = this.remoteProcessingAllowed ? await nativeQuotedStickerImage(quoted)
+          : { stage: 'REMOTE_DISABLED' };
+        safeLog('QUOTED_STICKER', `stage=media reason=${evidence.stage} format=${quoted.format_type}`);
+        const { stage: _stage, ...payload } = evidence;
+        normalized.quoted_sticker = { ...quoted, ...payload };
       }
-      normalized.quoted_sticker = quoted;
     }
     // Only DMs that allow remote processing carry ephemeral image bytes.
     // Core still checks the verified owner and response permission before Groq.
