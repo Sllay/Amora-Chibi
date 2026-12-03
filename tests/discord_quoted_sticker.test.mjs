@@ -196,3 +196,60 @@ test('one current native sticker binds a direct mention and a verified reply wit
     });
   }
 });
+
+test('Gateway accepts literal Amora with exactly current or cited PNG without fabricating a ping', async () => {
+  const flags = ['AMORA_DISCORD_QUOTED_STICKER_VISION', 'AMORA_DISCORD_CURRENT_STICKER_VISION'];
+  const prior = flags.map(flag => process.env[flag]);
+  const fetchBefore = globalThis.fetch;
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC3sAAAAASUVORK5CYII=', 'base64');
+  const inbound = [];
+  const worker = new DiscordWorker({
+    token: 'test', core: { inbound: async m => { inbound.push(m); return {}; } },
+    rest: { request: async () => { assert.fail('no Discord REST read'); } },
+    remoteProcessingAllowed: true,
+  });
+  worker.botUserId = ids.bot;
+  const cited = { ...packet(), type: 19, mentions: [], content: 'Amora, vê essa figurinha?' };
+  const same = { ...cited, id: ids.original, type: 0, content: '  Amora qual é a expressão desta figurinha?',
+    message_reference: undefined, referenced_message: undefined, sticker_items: cited.referenced_message.sticker_items };
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    return new Response(bytes, { headers: { 'content-type': 'image/png' } });
+  };
+  try {
+    for (const flag of flags) delete process.env[flag];
+    await worker.handleMessageCreate({ ...cited, id: '100000000000000020' });
+    assert.equal(inbound[0].quoted_sticker, undefined);
+    assert.equal(requests.length, 0);
+    for (const flag of flags) process.env[flag] = '1';
+    await worker.handleMessageCreate(cited);
+    await worker.handleMessageCreate(same);
+    assert.equal(inbound[1].quoted_sticker.source_message_id, ids.original);
+    assert.equal(inbound[2].current_sticker.source_message_id, same.id);
+    for (const [index, field] of [[1, 'quoted_sticker'], [2, 'current_sticker']]) {
+      assert.equal(inbound[index].mentions_amora, false);
+      assert.equal(inbound[index].reply_to_amora, false);
+      assert.equal(inbound[index][field].image.content_base64, bytes.toString('base64'));
+    }
+    for (const [i, patch] of [
+      { content: 'Eu perguntei a Amora sobre a expressão da figurinha' },
+      { content: 'Amorax vê essa figurinha' },
+      { content: 'Amora, obrigada pela figurinha!' },
+      { mentions: [{ id: ids.original }] },
+      { referenced_message: { ...cited.referenced_message, author: { id: ids.original } } },
+      { sticker_items: cited.referenced_message.sticker_items },
+    ].entries()) {
+      await worker.handleMessageCreate({ ...cited, ...patch, id: String(100000000000000030n + BigInt(i)) });
+      assert.equal(inbound.at(-1).quoted_sticker, undefined);
+      assert.equal(inbound.at(-1).current_sticker, undefined);
+    }
+    assert.deepEqual(requests, Array(2).fill('https://cdn.discordapp.com/stickers/' + ids.asset + '.png'));
+  } finally {
+    for (const [i, flag] of flags.entries()) {
+      if (prior[i] === undefined) delete process.env[flag];
+      else process.env[flag] = prior[i];
+    }
+    globalThis.fetch = fetchBefore;
+  }
+});

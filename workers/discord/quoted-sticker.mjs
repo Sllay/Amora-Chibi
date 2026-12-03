@@ -10,6 +10,14 @@ const VISUAL = /\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o qu
 const DIRECT_VISUAL = /^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece) +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$/iu;
 const visualRequest = (content = '') => SUBJECT.test(content) && (VISUAL.test(content) || DIRECT_VISUAL.test(content.trim()));
 
+// Literal address is not a ping: require it at the start, and do not
+// countermand an actual mention of another account.
+const LEADING_VOCATIVE = /^\s*@?amora(?:[ \t]*[,!?:;–—-][ \t]*|[ \t]+)\S/iu;
+const nativeMention = (message, botUserId) =>
+  Array.isArray(message.mentions) && message.mentions.some(actor => actor?.id === botUserId);
+const literalAddress = message => (message.mentions?.length ?? 0) === 0
+  && LEADING_VOCATIVE.test(message.content ?? '');
+
 const MAX_BYTES = 1024 * 1024;
 let mediaInFlight = false;
 
@@ -20,7 +28,8 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
     return { reason: 'NOT_REQUEST' };
   }
   const validId = value => typeof value === 'string' && SNOWFLAKE.test(value);
-  const mention = Array.isArray(message.mentions) && message.mentions.some(actor => actor?.id === botUserId);
+  const mention = nativeMention(message, botUserId);
+  const literal = literalAddress(message);
   const ref = message.message_reference;
   let repliedToBot = false;
   if (ref != null) {
@@ -35,7 +44,7 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
       && (target.guild_id == null || target.guild_id === message.guild_id)
       && target.author?.id === botUserId && target.author.bot === true && !target.webhook_id);
   }
-  if (!mention && !repliedToBot) return { reason: 'NOT_REQUEST' };
+  if (!mention && !repliedToBot && !literal) return { reason: 'NOT_REQUEST' };
   // If a non-bot reference and a current sticker coexist there are two possible
   // readings. Do not substitute the current image for the cited content.
   if (ref != null && !repliedToBot) return { reason: 'AMBIGUOUS_CURRENT_AND_CITED' };
@@ -47,7 +56,7 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
     return { reason: 'CURRENT_NOT_SINGLE_NATIVE_STICKER' };
   }
   return {
-    reason: repliedToBot ? 'CURRENT_BOUND_BOT_REPLY' : 'CURRENT_BOUND_MENTION',
+    reason: repliedToBot ? 'CURRENT_BOUND_BOT_REPLY' : mention ? 'CURRENT_BOUND_MENTION' : 'CURRENT_BOUND_VOCATIVE',
     repliedToBot,
     reference: {
       source_message_id: message.id,
@@ -61,8 +70,8 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
 }
 
 export function inspectNativeQuotedSticker(message, botUserId, runtime) {
-  if (!message?.guild_id || !botUserId || !Array.isArray(message.mentions)
-      || !message.mentions.some(actor => actor?.id === botUserId)
+  if (!message?.guild_id || !botUserId
+      || (!nativeMention(message, botUserId) && !(message.message_reference && literalAddress(message)))
       || !visualRequest(message.content ?? '')) {
     return { reason: 'NOT_REQUEST' };
   }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -9,6 +10,17 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from amora.events import PrivacyScope
+
+
+# Match the leading literal address used by the Discord sticker worker. This
+# is not an identity or a native mention and cannot authorize general media.
+_LEADING_STICKER_VOCATIVE = re.compile(
+    r"^\s*@?amora(?:[ \t]*[,!?:;–—-][ \t]*|[ \t]+)\S", re.I,
+)
+
+
+def has_leading_sticker_vocative(text: str, other_mentions: list[str]) -> bool:
+    return not other_mentions and bool(_LEADING_STICKER_VOCATIVE.match(text))
 
 
 class MessagingPlatform(StrEnum):
@@ -265,10 +277,15 @@ class InboundMessage(BaseModel):
 
     @model_validator(mode="after")
     def require_content(self) -> "InboundMessage":
+        literal_sticker_address = (
+            not self.mentions_amora
+            and (self.quoted_sticker is not None or self.current_sticker is not None)
+            and has_leading_sticker_vocative(self.text, self.mentioned_actor_ids)
+        )
         quoted = self.quoted_sticker
         if quoted is not None and (
             self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
-            or not self.mentions_amora or self.reply_to_amora or not self.text.strip()
+            or not (self.mentions_amora or literal_sticker_address) or self.reply_to_amora or not self.text.strip()
             or self.conversation_id != quoted.channel_id or self.guild_or_group_id != quoted.guild_id
             or self.reply_to_message_id != quoted.source_message_id
             or self.native_source_message_id == quoted.source_message_id
@@ -285,7 +302,7 @@ class InboundMessage(BaseModel):
             quoted is not None
             or self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
             or not self.text.strip()
-            or (not self.mentions_amora and not self.reply_to_amora)
+            or not (self.mentions_amora or self.reply_to_amora or literal_sticker_address)
             or (self.reply_to_message_id is not None and not self.reply_to_amora)
             or (self.reply_to_amora and (not self.reply_to_message_id
                 or self.reply_to_message_id == self.native_source_message_id
