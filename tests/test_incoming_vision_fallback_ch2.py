@@ -8,7 +8,7 @@ import pytest
 
 from amora.messaging.groq_vision import GroqVisionError
 from amora.messaging.incoming_vision import (
-    GroqIncomingImageVision, IncomingVisionCascade,
+    GroqIncomingImageVision, IncomingVisionCascade, visual_failure_reason,
 )
 from amora.messaging.nvidia_incoming_vision import NvidiaMistralIncomingImageVision
 from test_discord_incoming_vision_ch2 import payload, secrets, observation
@@ -67,6 +67,25 @@ async def test_deterministic_or_protected_failure_does_not_trigger_fallback(monk
         await chain.analyze(payload())
     assert exc.value.code == primary_error
     assert fallback.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_visual_content_filter_is_not_retried_or_routed_to_another_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("AMORA_VISION_NVIDIA_FALLBACK", "true")
+    calls = []
+    def handler(_request):
+        calls.append(True)
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "content_filter", "message": {"content": ""}}],
+        })
+    primary = GroqIncomingImageVision(secrets(tmp_path), transport=httpx.MockTransport(handler))
+    other = MockVisual()
+    cascade = IncomingVisionCascade(primary, other)
+    with pytest.raises(GroqVisionError) as failure:
+        await cascade.analyze(payload())
+    assert failure.value.code == "INCOMING_VISION_REFUSAL"
+    assert visual_failure_reason(failure.value) == "refused"
+    assert len(calls) == 1 and other.calls == 0
 
 
 @pytest.mark.asyncio
@@ -145,6 +164,7 @@ async def test_nvidia_contract_receives_only_allowed_image_and_uses_local_schema
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response,code", [
     ({"choices": [{"finish_reason": "length", "message": {"content": None}}]}, "NVIDIA_VISION_TRUNCATED"),
+    ({"choices": [{"finish_reason": "content_filter", "message": {"content": None}}]}, "NVIDIA_VISION_REFUSAL"),
     ({"choices": [{"finish_reason": "stop", "message": {"content": "```json\n{}\n```"}}]}, "NVIDIA_VISION_JSON_INVALID"),
     ({"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}, "NVIDIA_VISION_SCHEMA_INVALID"),
     ({"choices": []}, "NVIDIA_VISION_ENVELOPE_INVALID"),

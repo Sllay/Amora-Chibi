@@ -130,7 +130,7 @@ class NvidiaMistralIncomingImageVision:
             raise GroqVisionError(
                 "NVIDIA_VISION_ENVELOPE_INVALID", "NVIDIA visual envelope invalid"
             ) from exc
-        if message.get("refusal"):
+        if message.get("refusal") or finish == "content_filter":
             raise GroqVisionError("NVIDIA_VISION_REFUSAL", "NVIDIA visual output refused")
         if finish == "length":
             raise GroqVisionError("NVIDIA_VISION_TRUNCATED", "NVIDIA output was truncated")

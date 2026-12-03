@@ -163,6 +163,72 @@ test('reject native CDN payload with substituted MIME despite valid signature', 
   }), (error) => error.code === 'IMAGE_MIME_MISMATCH');
 });
 
+test('mismatched original is discarded and only a separately bound Discord media proxy may recover', async () => {
+  const uploaded = message();
+  const proxy = `https://media.discordapp.net/attachments/${CHANNEL}/${ATTACHMENT}/foto.png`;
+  uploaded.attachments[0].proxy_url = proxy;
+  const opened = [];
+  const stages = [];
+  const image = await collectDiscordIncomingImage(uploaded, {
+    onStage: (stage) => stages.push(stage),
+    fetchImpl: async (url, options) => {
+      opened.push(url);
+      assert.equal(options.redirect, 'error');
+      return response(url === proxy ? PNG : WEBP);
+    },
+  });
+  assert.deepEqual(opened, [uploaded.attachments[0].url, proxy]);
+  assert.ok(stages.includes('original_mime_mismatch'));
+  assert.equal(image.content_mime, 'image/png');
+  assert.deepEqual(Buffer.from(image.content_base64, 'base64'), PNG);
+  assert.equal(image.source_url, undefined);
+
+  for (const forbidden of [
+    proxy.replace(ATTACHMENT, '123456789012345679'),
+    proxy.replace(CHANNEL, '123456789012345679'),
+    proxy.replace('media.discordapp.net', 'evil.example'),
+    uploaded.attachments[0].url,
+  ]) {
+    uploaded.attachments[0].proxy_url = forbidden;
+    const seen = [];
+    await assert.rejects(() => collectDiscordIncomingImage(uploaded, {
+      fetchImpl: async (url) => { seen.push(url); return response(WEBP); },
+    }), (error) => error.code === 'IMAGE_MIME_MISMATCH');
+    assert.deepEqual(seen, [uploaded.attachments[0].url]);
+  }
+
+  uploaded.attachments[0].proxy_url = proxy;
+  await assert.rejects(() => collectDiscordIncomingImage(uploaded, {
+    fetchImpl: async (url) => response(url === proxy ? Buffer.from('not a raster') : WEBP),
+  }), (error) => error.code === 'IMAGE_SIGNATURE_INVALID');
+});
+
+test('large raster with a Core-ineligible original URL carries only its validated preview', async () => {
+  const native = oversizedPng();
+  const origin = `https://cdn.discordapp.com/attachments/${CHANNEL}/${ATTACHMENT}/foto.png`;
+  for (const [query, eligible] of [
+    ['ex=abc&is=def&hm=ghi', true],
+    ['ex=abc&is=def&hm=ghi&format=webp', false],
+    ['ex=abc&ex=def', false],
+    ['ex=', false],
+    ['ex=abc&&is=def', false],
+  ]) {
+    const href = origin + '?' + query;
+    const uploaded = message(href);
+    uploaded.attachments[0].size = native.length;
+    const stages = [];
+    const image = await collectDiscordIncomingImage(uploaded, {
+      onStage: (stage) => stages.push(stage),
+      fetchImpl: async (url) => { assert.equal(url, href); return response(native); },
+      convertImpl: async () => ({ bytes: WEBP, mime: 'image/webp' }),
+    });
+    assert.equal(image.source_url, eligible ? href : undefined);
+    assert.equal(stages.includes('original_url_preview_only'), !eligible);
+    assert.equal(image.content_mime, 'image/webp');
+    assert.deepEqual(Buffer.from(image.content_base64, 'base64'), WEBP);
+  }
+});
+
 test('oversize image failure has safe reason and does not masquerade as image', async () => {
   await assert.rejects(() => collectDiscordIncomingImage(message(), {
     fetchImpl: async () => response(oversizedPng()),

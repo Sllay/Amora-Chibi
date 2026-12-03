@@ -252,7 +252,7 @@ class GroqIncomingImageVision:
                 "INCOMING_VISION_ENVELOPE_INVALID",
                 "visual provider response envelope invalid",
             ) from exc
-        if message.get("refusal"):
+        if message.get("refusal") or finish_reason == "content_filter":
             raise GroqVisionError("INCOMING_VISION_REFUSAL", "image analysis refused")
         # The provider may return HTTP 200 and no content when output tokens
         # are exhausted. Don't confuse this with valid JSON or hallucinate.
