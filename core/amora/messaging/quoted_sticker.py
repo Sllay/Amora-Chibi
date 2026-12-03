@@ -18,7 +18,9 @@ from amora.events import PrivacyScope
 from .disclosure import audience_text_allowed, public_text_allowed
 from .explicit_memory import is_verified_owner
 from .incoming_vision import valid_image_bytes, visual_failure_reason
-from .models import ChannelType, ExpressionKind, MessagingPlatform, RoutingAction
+from .models import (
+    ChannelType, ExpressionKind, MessagingPlatform, RoutingAction, has_leading_sticker_vocative,
+)
 from .visual_authorization import VISUAL_AUTHORIZATION
 
 _SUBJECT = re.compile(r"\b(?:figurinha|sticker|adesivo)s?\b", re.I)
@@ -56,17 +58,27 @@ def _explicit_sticker_request(message, decision) -> bool:
     )
 
 
+def _bound_literal_request(message, decision, asset) -> bool:
+    return (
+        asset is not None
+        and "GROUP_EXPLICIT_VOCATIVE_AMORA" in decision.reason_codes
+        and has_leading_sticker_vocative(message.text, message.mentioned_actor_ids)
+    )
+
+
 def is_current_sticker_request(message, decision) -> bool:
     return bool(
         _explicit_sticker_request(message, decision)
-        and (message.mentions_amora or message.reply_to_amora)
+        and (message.mentions_amora or message.reply_to_amora
+             or _bound_literal_request(message, decision, message.current_sticker))
         and any(item.kind == ExpressionKind.STICKER for item in message.expressions)
     )
 
 
 def is_quoted_sticker_request(message, decision) -> bool:
     return bool(
-        _explicit_sticker_request(message, decision) and message.mentions_amora
+        _explicit_sticker_request(message, decision)
+        and (message.mentions_amora or _bound_literal_request(message, decision, message.quoted_sticker))
         and not message.reply_to_amora and message.reply_to_message_id
     )
 

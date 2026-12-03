@@ -306,3 +306,54 @@ async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallbac
     result = await core.messaging.receive(InboundMessage.model_validate(current_packet(core)))
     assert result.outbound[0].text == NO_VIEW_CURRENT
     assert len(primary.calls) == 1 and not fallback.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["quoted", "current"])
+@pytest.mark.parametrize("actor,remote,flag,allowed", [
+    (OWNER, True, "1", True),
+    (OWNER, False, "1", False),
+    (OWNER, True, "0", False),
+    (OTHER, True, "1", False),
+])
+async def test_literal_sticker_address_uses_existing_group_floor_and_authorization(
+    core, monkeypatch, kind, actor, remote, flag, allowed,
+):
+    monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", flag)
+    monkeypatch.setenv("AMORA_DISCORD_CURRENT_STICKER_VISION", flag)
+    primary = Primary()
+    core.messaging.incoming_vision = primary
+
+    async def not_dialogue(*_args, **_kwargs):
+        pytest.fail("bound literal sticker evidence must not reach dialogue")
+
+    monkeypatch.setattr(core.cognition, "respond_observed", not_dialogue)
+    payload = (current_packet(core, actor=actor, remote=remote) if kind == "current"
+               else packet(core, actor=actor, remote=remote, image=remote))
+    payload.update(text="Amora, vê essa figurinha?" if kind == "quoted"
+                   else "  Amora qual é a expressão desta figurinha?", mentions_amora=False)
+    result = await core.messaging.receive(InboundMessage.model_validate(payload))
+    assert result.decision.action == RoutingAction.RESPOND
+    assert "GROUP_EXPLICIT_VOCATIVE_AMORA" in result.decision.reason_codes
+    if allowed:
+        assert len(primary.calls) == 1 and primary.calls[0][1] == PROMPT
+        assert "olhos arregalados" in result.outbound[0].text
+        assert result.outbound[0].metadata.get("quoted_sticker_source_id") == (SOURCE if kind == "quoted" else None)
+    else:
+        assert not primary.calls
+        assert result.outbound[0].text == (NO_VIEW_CURRENT if kind == "current" else NO_VIEW)
+
+
+@pytest.mark.parametrize("builder", [packet, current_packet])
+@pytest.mark.parametrize("override", [
+    {"text": "Eu perguntei a Amora qual a expressão da figurinha"},
+    {"text": "Amorax vê essa figurinha"},
+    {"mentioned_actor_ids": [OTHER]},
+    {"conversation_id": GUILD},
+])
+def test_literal_address_does_not_bypass_native_binding(core, builder, override):
+    payload = builder(core)
+    payload.update(text="Amora, vê essa figurinha?", mentions_amora=False)
+    payload.update(override)
+    with pytest.raises(ValidationError):
+        InboundMessage.model_validate(payload)
