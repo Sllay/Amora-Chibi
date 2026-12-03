@@ -12,8 +12,8 @@ from .postgres_runtime_connection import ReviewedStatement
 
 def expression_statements() -> dict[str, ReviewedStatement]:
     statements: dict[str, ReviewedStatement] = {}
-    # Each entry was individually inventoried from the 22 static canonical
-    # SELECT/UPDATE/INSERT statements and targets one explicit PG table.
+    # Each static statement targets the same reviewed PG namespace; the
+    # sticker policy lookup/update retains all five isolation keys.
     entries = (
         # 1: SELECT * FROM perceptual_expression_assets WHERE platform=? AND account_scope=? AND scope_id=? 
         ("SELECT * FROM perceptual_expression_assets WHERE platform=? AND account_scope=? AND scope_id=? AND kind=? AND native_id=? LIMIT 1",
@@ -81,6 +81,13 @@ def expression_statements() -> dict[str, ReviewedStatement]:
         # 22: SELECT COUNT(*) FROM perceptual_expression_assets
         ("SELECT COUNT(*) FROM perceptual_expression_assets",
          "SELECT COUNT(*) FROM amora_pg_v18_lab.perceptual_expression_assets", 0, 1),
+        # Visual enrichment stores and rechecks the original transport policy.
+        ("SELECT metadata_json, remote_processing_allowed FROM perceptual_expression_assets WHERE platform=? AND account_scope=? AND scope_id=? AND kind=? AND native_id=?",
+         "SELECT metadata_json, remote_processing_allowed FROM amora_pg_v18_lab.perceptual_expression_assets WHERE platform=%s AND account_scope=%s AND scope_id=%s AND kind=%s AND native_id=%s", 5, 1),
+        ("UPDATE perceptual_expression_assets SET metadata_json=?, remote_processing_allowed=?, privacy_scope=?, visual_defer_until=CASE WHEN ? THEN NULL ELSE visual_defer_until END, visual_last_error_code=CASE WHEN ? AND visual_last_error_code='REMOTE_PROCESSING_DENIED' THEN NULL ELSE visual_last_error_code END WHERE platform=? AND account_scope=? AND scope_id=? AND kind=? AND native_id=?",
+         "UPDATE amora_pg_v18_lab.perceptual_expression_assets SET metadata_json=%s, remote_processing_allowed=%s, privacy_scope=%s, visual_defer_until=CASE WHEN %s=1 THEN NULL ELSE visual_defer_until END, visual_last_error_code=CASE WHEN %s=1 AND visual_last_error_code='REMOTE_PROCESSING_DENIED' THEN NULL ELSE visual_last_error_code END WHERE platform=%s AND account_scope=%s AND scope_id=%s AND kind=%s AND native_id=%s", 10, 1),
+        ("SELECT remote_processing_allowed, privacy_scope FROM perceptual_expression_assets WHERE platform=? AND account_scope=? AND scope_id=? AND kind=? AND native_id=?",
+         "SELECT remote_processing_allowed, privacy_scope FROM amora_pg_v18_lab.perceptual_expression_assets WHERE platform=%s AND account_scope=%s AND scope_id=%s AND kind=%s AND native_id=%s", 5, 1),
     )
     for key, pg, count, cap in entries:
         if key in statements:
