@@ -184,3 +184,21 @@ test('actual entry worker does not let a later DM pass an audio awaiting its CDN
   assert.equal(submitted[0].attachments[0].url, undefined);
   assert.equal(submitted[1].text, 'texto depois do áudio');
 });
+
+test('typed audio tag obeys DM audio flag independently of the old sample flag', async (t) => {
+  const before = process.env.AMORA_DISCORD_DM_AUDIO;
+  t.after(() => {
+    if (before === undefined) delete process.env.AMORA_DISCORD_DM_AUDIO;
+    else process.env.AMORA_DISCORD_DM_AUDIO = before;
+  });
+  const { worker, calls, voice } = setup(t, { enabled: '0' });
+  const tag = { ...item, metadata: { ...item.metadata, discord_owner_voice_tag_v1: true } };
+  process.env.AMORA_DISCORD_DM_AUDIO = '1';
+  assert.equal(await worker.sendVoiceOutbound(tag), sent.id);
+  assert.equal(voice.length, 1);
+  assert.ok(calls[0][1].multipart);
+  process.env.AMORA_DISCORD_DM_AUDIO = '0';
+  await worker.sendVoiceOutbound(tag);
+  assert.equal(voice.length, 1);
+  assert.match(calls[1][1].body.content, /Vai em texto/);
+});

@@ -285,6 +285,7 @@ class InboundMessage(BaseModel):
     incoming_image: InboundImageContent | None = None
     incoming_voice_note: InboundDiscordVoiceNote | None = Field(default=None, exclude=True, repr=False)
     _discord_voice_ingest: str | None = PrivateAttr(default=None)
+    _discord_voice_tag: bool = PrivateAttr(default=False)
     incoming_image_status: str | None = Field(default=None, max_length=96)
     incoming_images: list[InboundImageItem] = Field(default_factory=list, max_length=3)
     quoted_sticker: QuotedDiscordSticker | None = None

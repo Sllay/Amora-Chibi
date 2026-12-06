@@ -2256,8 +2256,9 @@ async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_re
 
 
 @pytest.mark.asyncio
-async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab, monkeypatch):
-    from amora.messaging.discord_voice import VOICE_REQUEST
+@pytest.mark.parametrize("native", [True, False], ids=["native-note", "typed-tag"])
+async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab, monkeypatch, native):
+    from amora.messaging.discord_voice import VOICE_REQUEST, VOICE_TAG
     from amora.messaging.discord_voice_ingress import NOTE_OK, VOICE_INGEST
     from amora.messaging.models import AttachmentRef
 
@@ -2267,9 +2268,11 @@ async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab,
     provider = CountingStructuredProvider(name="durable-voice-test")
     core.cognition.register_provider(provider)
     service = core.messaging
-    voice = _dm(core, "voice-before-text", text="Me conta uma curiosidade sobre o mar?")
-    voice.attachments = [AttachmentRef(attachment_id="native-voice", media_type="audio/ogg")]
-    voice._discord_voice_ingest = NOTE_OK
+    question = "Me conta uma curiosidade sobre o mar?"
+    voice = _dm(core, "voice-before-text", text=question if native else question + " [*audio*]")
+    if native:
+        voice.attachments = [AttachmentRef(attachment_id="native-voice", media_type="audio/ogg")]
+        voice._discord_voice_ingest = NOTE_OK
     try:
         accepted = await service.receive(voice)
         assert "DURABLE_REPLY_ACCEPTED" in accepted.decision.reason_codes and not accepted.outbound
@@ -2283,7 +2286,12 @@ async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab,
         )
         assert first.id == service._outbound_id(voice)
         assert first.metadata[VOICE_REQUEST] is True
-        assert first.metadata[VOICE_INGEST] == NOTE_OK and first.metadata.get("discord_voice_lease")
+        assert first.metadata.get("discord_voice_lease")
+        assert first.metadata.get(VOICE_INGEST) == (NOTE_OK if native else None)
+        assert first.metadata.get(VOICE_TAG) == (None if native else True)
+        source = core.messaging_store.get_audit(platform=voice.platform, account_scope=voice.account_scope,
+            conversation_id=voice.conversation_id, message_id=voice.message_id)
+        assert source.text == question
         assert not first.metadata.get("realtime_v1")
         assert core.messaging_store.ack_outbound(first.id, sent=True, external_message_id="synthetic-audio-ack")
         assert await runtime.run_once()
