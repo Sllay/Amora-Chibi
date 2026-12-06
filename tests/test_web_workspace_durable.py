@@ -309,3 +309,92 @@ async def test_run03_expired_failed_search_does_not_restore_or_reuse_prior_topic
     ])
     restarted=WebNavigator(fetch_page=open_page,search=lambda _: pytest.fail("expired search must not execute"),workspace=notebook)
     assert (await restarted.research("continue pesquisando","owner-dm"))["reason"]=="WEB_SEARCH_CONTEXT_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_explicit_url_uses_later_relevant_passage_and_recalls_after_restart(notebook, monkeypatch):
+    from amora.web_tools import navigator
+
+    calls = []
+    final = "https://catalogo.example.org/item"
+    header = "<p>Documentação pública para instalação de controle e painel.</p>" * 65
+    content = ("<title>Catálogo</title><main>" + header
+               + "<p>A garantia estendida é de 24 meses. O preço final é R$ 149,90.</p></main>")
+
+    def http_get(url):
+        calls.append(url)
+        return final, 200, {"content-type": "text/html; charset=utf-8"}, content.encode()
+
+    monkeypatch.setattr(navigator, "_http_get", http_get)
+    nav = WebNavigator(workspace=notebook)
+    turn = await nav.research(f"qual a garantia e o preço em {final}?", "owner-dm")
+    assert len(turn["sources"][0]["text"]) <= navigator.MAX_SOURCE_TEXT
+    assert "24 meses" in turn["sources"][0]["text"] and "149,90" in turn["sources"][0]["text"]
+    assert "_evidence_text" not in turn["sources"][0]
+    assert calls == [final]
+    # A generic open may only surface the introduction, but a follow-up
+    # can retrieve a later passage from the private bounded notebook.
+    generic = await nav.research(f"abre {final}", "owner-dm")
+    assert "149,90" not in generic["sources"][0]["text"]
+    restarted = WebNavigator(workspace=notebook)
+    note = await restarted.research("Qual o preço na página anterior?", "owner-dm")
+    assert note["stored_evidence"]["url"] == final
+    assert note["stored_evidence"]["state"] == "read"
+    assert "149,90" in note["stored_evidence"]["excerpt"]
+    assert not note["sources"] and calls == [final, final]
+    assert "evidence_corpus" not in str(note)
+    saved = await restarted.research("Guarda o preço dessa página.", "owner-dm")
+    assert saved["status"] == "saved"
+    assert "149,90" in notebook.bookmarks("owner-dm")[0]["excerpt"]
+    assert notebook.bookmarks("owner-dm")[0]["reason"] == "o preço"
+    missing = await restarted.research("Guarda o distribuidor dessa página.", "owner-dm")
+    assert missing["reason"] == "WEB_WORKSPACE_NO_READ_EVIDENCE"
+    assert calls == [final, final]
+    denied = await restarted.research("Qual o preço na página anterior?", "other-dm")
+    assert denied["reason"] == "WEB_REFERENCE_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_follow_without_links_preserves_numbered_results_after_restart(notebook):
+    urls = ["https://godotengine.org/first", "https://godotengine.org/second"]
+    fetch = lambda _: [{"url": url, "title": "Godot Engine examples", "snippet": "Godot"}
+                       for url in urls]
+    nav = WebNavigator(fetch_page=open_page, search=fetch, workspace=notebook)
+    await nav.research("pesquisa Godot Engine", "owner-dm")
+    await nav.research("abre o link 1", "owner-dm")
+    restarted = WebNavigator(fetch_page=open_page, workspace=notebook)
+    result = await restarted.research("abre o link 2", "owner-dm")
+    assert result["sources"][0]["url"] == urls[1]
+
+
+def test_targeted_history_delivery_does_not_append_unrelated_links():
+    from amora.messaging.web_delivery import compose_web_delivery
+
+    unrelated = [{"url": "https://example.org/no"}]
+    text, _ = compose_web_delivery(
+        "Não achei esse detalhe.", intent=WebIntent("describe_link", "current"),
+        owner_verified=True, sources=unrelated, session_references=unrelated)
+    assert "https://" not in text
+    actual = [{"url": "https://example.org/yes"}]
+    delivered, _ = compose_web_delivery(
+        "Preço conforme o histórico.", intent=WebIntent("describe_link", "current"),
+        owner_verified=True, references=actual, sources=unrelated, session_references=unrelated)
+    assert "não relida agora" in delivered and "https://example.org/yes" in delivered
+    assert "https://example.org/no" not in delivered
+
+
+def test_private_corpus_redacts_credential_urls_and_registered_literals(notebook, monkeypatch):
+    page = open_page("https://example.org/")
+    page["text"] += " https://example.org/login?access_token=not-logged"
+    notebook.record_visit("owner-dm", {"action": "open", "status": "opened",
+                          "sources": [page]},
+                         private_evidence={page["url"]: page["text"]})
+    entry = notebook.recent("owner-dm")[0]["entries"][0]
+    assert "[link omitido]" in entry["evidence_corpus"]
+    assert "not-logged" not in str(entry)
+    monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON", '["fictitious confidential marker"]')
+    page["text"] += " fictitious confidential marker"
+    notebook.record_visit("owner-dm", {"action": "open", "status": "opened",
+                          "sources": [page]},
+                         private_evidence={page["url"]: page["text"]})
+    assert "fictitious confidential marker" not in str(notebook.recent("owner-dm"))

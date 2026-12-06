@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlsplit
 MAX_URL_LENGTH = 2048
 MAX_BYTES = 420_000
 MAX_SOURCE_TEXT = 2400
+MAX_EVIDENCE_TEXT = 24000
 MAX_HOPS = 3
 ALLOWED_PORTS = frozenset({80, 443, 8080, 8443})
 USER_AGENT = "AmoraWeb/1.0 (read-only source retrieval; no automated login)"
@@ -93,6 +94,31 @@ _WEB_DESCRIBE_LINK_RE = re.compile(
     r".{0,60}?\b(?:link|resultado)\s*(?:n[ºo°.]?\s*)?(\d{1,2})\b",
     re.IGNORECASE | re.DOTALL,
 )
+_WEB_FACT_FOLLOWUP_RE = re.compile(
+    r"^\s*(?:amora[,\s]+)?(?:e\s+)?(?:qual|quais|quanto|quantos|quando|onde|como|"
+    r"o que|confere|confira|me diz|me diga|me fala|me fale|lembra|lembre|"
+    r"mostra|mostre|busca|busque|procura|procure)\b"
+    r".{0,140}?\b(?:(?:nesse|neste|desse|deste|no)\s+(?:site|link)|"
+    r"(?:nessa|nesta|dessa|desta|na)\s+p[aá]gina)"
+    r"(?:\s+(?:anterior|que voc[eê] (?:abriu|visitou)|que tu (?:abriu|visitou)))?"
+    r"(?:\s+(?:n[ºo°.]?\s*)?(?P<number>\d{1,2}))?(?=\s|[.!?,;:]|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_WEB_PIN_DETAIL_RE = re.compile(
+    r"^\s*(?:amora[,\s]+)?(?:salva|salve|guarda|guarde|anota|anote)\s+"
+    r"(?P<detail>[^.!?]{1,90}?)\s+(?:[dn]ess[ea]|[dn]est[ea]|[dn][ao])"
+    r"\s+(?:site|link|p[aá]gina)(?:\s+(?P<number>\d{1,2}|anterior))?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_EVIDENCE_STOP = frozenset("""
+ a ao aos as com da das de del dela dele do dos e ela ele em esse este
+ essa esta isso me meu minha na nas nesse neste nessa nesta no nos nao
+ o os ou para por pra qual quais quando quanto que quem se seu sua
+ tem ter um uma voce voces tu amora abre acessa acesse abrir site link
+ pagina anterior abriu visitou diga fala fale diz veja leia procura
+ procure busca busque lembra lembre mostra mostre confere confira
+ informe diz infos informacao favor manda pode sobre quero conseguir
+""".split())
 _WEB_CONTINUE_RE = re.compile(
     r"\b(?:continua|continue|continuar|prossegue|prossiga)\b"
     r".{0,24}?\b(?:pesquisa|pesquisando|busca|buscando|investiga[cç][aã]o)\b",
@@ -565,6 +591,11 @@ def parse_web_intent(text: str) -> WebIntent | None:
     describe = _WEB_DESCRIBE_LINK_RE.search(raw)
     if describe:
         return WebIntent("describe_link", describe.group(1))
+    pin_detail = _WEB_PIN_DETAIL_RE.search(raw)
+    if pin_detail:
+        number = pin_detail.group("number") or ""
+        return WebIntent("pin_detail", number if number.isdecimal() else "current",
+                         refinement=pin_detail.group("detail"))
     if _WEB_PIN_ALL_RE.search(raw):
         return WebIntent("pin_results", "")
     pin = _WEB_PIN_RE.search(raw)
@@ -595,6 +626,9 @@ def parse_web_intent(text: str) -> WebIntent | None:
     )
     if reopen:
         return WebIntent("reopen", "previous")
+    fact = _WEB_FACT_FOLLOWUP_RE.search(raw)
+    if fact:
+        return WebIntent("describe_link", fact.group("number") or "current", refinement=raw[:400])
     search = _SEARCH_RE.search(raw) or _CONTEXT_WEB_RE.search(raw)
     if search:
         # Do not send greetings, 'Okay', user instructions or Amora's name
@@ -623,6 +657,49 @@ def parse_web_intent(text: str) -> WebIntent | None:
     return None
 
 
+def _focus_excerpt(corpus: str, question: str, maximum: int = MAX_SOURCE_TEXT,
+                   *, require_match: bool = False) -> str:
+    """Local-only lexical evidence ranking; no query is sent to the website."""
+    if (len(corpus) <= maximum or not question) and not require_match:
+        return corpus[:maximum]
+    terms = {
+        token for token in re.findall(r"[a-z0-9]{3,}", _fold_search(_LINK_RE.sub(" ", question))[:600])
+        if token not in _EVIDENCE_STOP
+    }
+    if not terms:
+        return "" if require_match else corpus[:maximum]
+    closed = re.split(r"(?<=[.!?;])\s+", corpus)
+    # Sentence boundaries aid source quotes; huge unpunctuated documents are
+    # sliced with overlap so a term near a window edge retains its context.
+    passages = [part[start:start + 500] for part in closed
+                for start in range(0, max(1, len(part) - 100), 400)]
+    freq: dict[str, int] = {}
+    sets = [set(re.findall(r"[a-z0-9]{3,}", _fold_search(part))) & terms
+            for part in passages]
+    for match in sets:
+        for term in match:
+            freq[term] = freq.get(term, 0) + 1
+    scored = sorted((sum(1 / freq[t] for t in match), len(match), -i)
+                    for i, match in enumerate(sets) if match)
+    if not scored:
+        return "" if require_match else corpus[:maximum]
+    if len(corpus) <= maximum:
+        return corpus
+    ranked = list(dict.fromkeys(passages[-i] for _, _, i in reversed(scored)))
+    # Make the noncontiguous quotation explicit; never manufacture a fact.
+    return " … ".join(ranked[:4] + [corpus[:max(160, maximum // 8)]])[:maximum]
+
+
+def _project_page(page: dict[str, Any], question: str) -> dict[str, Any]:
+    src = {key: page.get(key, "") for key in ("url", "title", "text", "fetched_at", "status")}
+    corpus = page.get("_evidence_text")
+    if isinstance(corpus, str):
+        src["text"] = _focus_excerpt(corpus, question)
+    if page.get("retrieval"):
+        src["retrieval"] = page["retrieval"]
+    return src
+
+
 def fetch_public_page(url: str) -> dict[str, Any]:
     final_url, _, headers, body = _http_get(url)
     content_type = headers.get("content-type", "text/html")
@@ -631,7 +708,8 @@ def fetch_public_page(url: str) -> dict[str, Any]:
     if mime in {"text/html", "application/xhtml+xml", ""}:
         parser = _HTMLExtractor(final_url)
         parser.feed(_decode(body, content_type))
-        text = _clean(" ".join(parser.main_text or parser.all_text), MAX_SOURCE_TEXT)
+        corpus = _clean(" ".join(parser.main_text or parser.all_text), MAX_EVIDENCE_TEXT)
+        text = corpus[:MAX_SOURCE_TEXT]
         links = []
         for item in parser.links:
             if len(links) >= 12:
@@ -648,6 +726,7 @@ def fetch_public_page(url: str) -> dict[str, Any]:
             "url": final_url,
             "title": parser.title or urlsplit(final_url).hostname,
             "text": text,
+            "_evidence_text": corpus,
             "links": links,
             "fetched_at": fetched_at,
             "content_type": "text/html",
@@ -658,6 +737,7 @@ def fetch_public_page(url: str) -> dict[str, Any]:
             "status": "opened", "url": final_url,
             "title": urlsplit(final_url).hostname,
             "text": _clean(content, MAX_SOURCE_TEXT),
+            "_evidence_text": _clean(content, MAX_EVIDENCE_TEXT),
             "links": [], "fetched_at": fetched_at, "content_type": mime,
         }
     return {
@@ -831,7 +911,7 @@ class WebNavigator:
                 continue
             try:
                 page = await asyncio.wait_for(provider.render(url), timeout=10.0)
-                if isinstance(page, dict) and page.get("status") == "opened":
+                if isinstance(page, dict) and not self._needs_browser(page):
                     return page
             except (WebFetchError, TimeoutError):
                 continue
@@ -876,7 +956,8 @@ class WebNavigator:
         """Snapshot Core-held URLs for transport; never model invented links."""
         return [dict(item) for item in self._refs(session_id)[:5]]
 
-    def _record_delivery(self, session_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    def _record_delivery(self, session_id: str, result: dict[str, Any], *,
+                         private_evidence: dict[str, str] | None = None) -> dict[str, Any]:
         # Only source/ref URL metadata survives briefly for the Discord worker
         # after provider fallback. Never retain fetched HTML or user text here.
         if (result.get("status") in {"opened", "results_only"}
@@ -910,7 +991,7 @@ class WebNavigator:
             if self.workspace is not None:
                 try:
                     self.workspace.record_visit(
-                        session_id, {**result, "topic": topic},
+                        session_id, {**result, "topic": topic}, private_evidence=private_evidence,
                     )
                 except Exception:
                     _LOG.warning("WEB_WORKSPACE_PERSIST_FAILED")
@@ -1024,7 +1105,7 @@ class WebNavigator:
             return {"action": intent.action, "status": "unavailable", "reason": "WEB_SESSION_REQUIRED",
                     "sources": [], "references": []}
         if intent.action in {"saved_links", "web_history", "pin",
-                             "pin_url", "pin_results", "describe_link"}:
+                             "pin_url", "pin_results", "describe_link", "pin_detail"}:
             if self.workspace is None:
                 return {"action": intent.action, "status": "failed",
                         "reason": "WEB_WORKSPACE_UNAVAILABLE",
@@ -1046,7 +1127,9 @@ class WebNavigator:
                         if matched is not None:
                             target = matched
                             break
-                    self.workspace.pin(session_id, target)
+                    if not self.workspace.pin(session_id, target) and not any(
+                            entry.get("url") == url for entry in self.workspace.bookmarks(session_id)):
+                        raise WebFetchError("WEB_BOOKMARK_PERSIST_FAILED")
                     return {"action": "pin_url", "status": "saved",
                             "sources": [], "references": [target]}
                 if intent.action == "saved_links":
@@ -1096,29 +1179,54 @@ class WebNavigator:
                         "saved_count": count, "sources": [],
                         "references": refs[:5],
                     })
-                if intent.action == "describe_link":
-                    index = int(intent.argument) - 1
-                    if not 0 <= index < len(refs):
+                if intent.action in {"describe_link", "pin_detail"}:
+                    if intent.argument == "current":
+                        previous = self.current_delivery(session_id)
+                        sources = previous["sources"] or previous["references"]
+                        wanted = sources[0] if sources else None
+                    else:
+                        index = int(intent.argument) - 1
+                        wanted = refs[index] if 0 <= index < len(refs) else None
+                    if not wanted:
                         raise WebFetchError("WEB_REFERENCE_NOT_FOUND")
-                    wanted = refs[index]
-                    note = None
-                    for record in self.workspace.recent(session_id, 24):
-                        for entry in record.get("entries", []):
-                            if entry.get("url") == wanted.get("url"):
-                                note = entry
-                                break
-                        if note:
-                            break
+                    notes = [
+                        entry for record in self.workspace.recent(session_id, 24)
+                        for entry in record.get("entries", [])
+                        if isinstance(entry, dict) and entry.get("url") == wanted.get("url")
+                    ]
+                    # A recent link list must not hide an earlier actual read.
+                    note = next((e for e in notes if e.get("state") == "read"
+                                 and e.get("excerpt")), None)
+                    if note is None:
+                        saved = next((item for item in self.workspace.bookmarks(session_id)
+                                      if item.get("url") == wanted.get("url") and item.get("excerpt")), None)
+                        note = {**saved, "state": "read"} if saved else (notes[0] if notes else None)
+                    corpus = str((note or {}).get("evidence_corpus") or (note or {}).get("excerpt") or "")
+                    excerpt = _focus_excerpt(corpus, intent.refinement, 1500,
+                                             require_match=intent.action == "pin_detail") if corpus else ""
+                    if intent.action == "pin_detail":
+                        if not excerpt:
+                            raise WebFetchError("WEB_WORKSPACE_NO_READ_EVIDENCE")
+                        # A bookmark is evidence, not a model-generated fact.
+                        # Reuse the already-read material, never fetch silently.
+                        pin = {**wanted, "state": "read", "excerpt": excerpt}
+                        if not self.workspace.pin(session_id, pin, reason=intent.refinement) and not any(
+                            x.get("url") == wanted["url"] and x.get("reason") == intent.refinement
+                            and x.get("excerpt") == excerpt
+                            for x in self.workspace.bookmarks(session_id)
+                        ):
+                            raise WebFetchError("WEB_BOOKMARK_PERSIST_FAILED")
                     return {
-                        "action": "describe_link",
-                        "status": "results_only",
+                        "action": intent.action,
+                        "status": "saved" if intent.action == "pin_detail" else "results_only",
                         "sources": [],
                         "references": [wanted],
                         "stored_evidence": {
                             "url": wanted["url"],
                             "title": str((note or wanted).get("title") or ""),
                             "state": (note or {}).get("state", "found"),
-                            "excerpt": str((note or {}).get("excerpt") or "")[:950],
+                            "excerpt": excerpt,
+                            "fetched_at": str((note or {}).get("fetched_at") or "")[:48],
                             "snippet": str((note or {}).get("snippet") or "")[:160],
                             "disclaimer": "Historical evidence, not freshly opened.",
                         },
@@ -1220,14 +1328,14 @@ class WebNavigator:
                 if not target:
                     raise WebFetchError("WEB_REFERENCE_NOT_FOUND")
                 return await self._open(target, session_id, "follow",
-                                        force_browser="navegador" in text.casefold())
+                                        force_browser="navegador" in text.casefold(), question=text)
             if intent.action == "follow":
                 refs = self._refs(session_id)
                 index = int(intent.argument) - 1
                 if not 0 <= index < len(refs):
                     raise WebFetchError("WEB_REFERENCE_NOT_FOUND")
                 return await self._open(refs[index]["url"], session_id, "follow",
-                                        force_browser="navegador" in text.casefold())
+                                        force_browser="navegador" in text.casefold(), question=text)
             if intent.action == "open_many":
                 try:
                     urls = json.loads(intent.argument)
@@ -1246,10 +1354,7 @@ class WebNavigator:
                     if (isinstance(page, dict)
                             and page.get("status") == "opened"
                             and not self._needs_browser(page)):
-                        opened.append({
-                            key: page.get(key, "") for key in
-                            ("url", "title", "text", "fetched_at", "status")
-                        })
+                        opened.append(_project_page(page, text))
                 refs = [{"url": url, "title": urlsplit(url).hostname or ""}
                         for url in urls]
                 self._save_refs(session_id, refs)
@@ -1258,11 +1363,15 @@ class WebNavigator:
                     "status": "opened" if opened else "results_only",
                     "sources": opened,
                     "references": refs,
+                }, private_evidence={
+                    str(page["url"]): page["_evidence_text"] for page in pages
+                    if isinstance(page, dict) and page.get("status") == "opened"
+                    and page.get("url") and isinstance(page.get("_evidence_text"), str)
                 })
             if intent.action == "open":
                 return await self._open(intent.argument, session_id, "open",
                                         force_browser="navegador" in text.casefold()
-                                        or "chromium" in text.casefold())
+                                        or "chromium" in text.casefold(), question=text)
             # No old links may masquerade as evidence of a new search.
             self._save_refs(session_id, [])
             if not search_topic:
@@ -1426,7 +1535,7 @@ class WebNavigator:
             return failure
 
     async def _open(self, url: str, session_id: str, action: str,
-                    *, force_browser: bool = False) -> dict[str, Any]:
+                    *, force_browser: bool = False, question: str = "") -> dict[str, Any]:
         # Bounded, session-local attempted target for explicit retry, even if navigation fails.
         safe = _public_url(url)[0]
         self.last_navigation_attempt[session_id] = (asyncio.get_running_loop().time(), safe)
@@ -1440,14 +1549,15 @@ class WebNavigator:
         # reading result 2. A new explicit URL resets the list normally.
         if refs or action != "follow":
             self._save_refs(session_id, refs)
-        source = {key: page.get(key, "") for key in (
-            "url", "title", "text", "fetched_at", "status")}
-        if page.get("retrieval"):
-            source["retrieval"] = page["retrieval"]
+        elif action == "follow":
+            # Persist the same list that remained active in RAM, not [].
+            refs = self._refs(session_id)
+        source = _project_page(page, question)
         return self._record_delivery(session_id, {
             "action": action, "status": page.get("status", "failed"),
             "sources": [source] if page.get("status") == "opened" else [],
             "references": [{"number": index, "url": item["url"], "title": item["title"]}
                            for index, item in enumerate(refs[:12], 1)],
             **({"reason": "WEB_CONTENT_UNSUPPORTED"} if page.get("status") == "unsupported" else {}),
-        })
+        }, private_evidence={str(source["url"]): page["_evidence_text"]}
+           if source.get("url") and isinstance(page.get("_evidence_text"), str) else None)
