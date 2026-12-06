@@ -47,37 +47,37 @@ class GroqWhisperSTT:
         self.transport = transport
 
     async def transcribe(self, segment: AudioSegment) -> Transcript:
-        api_key = self.secrets.get("GROQ_API_KEY")
-        if not api_key:
-            raise SttCredentialsError("GROQ_API_KEY is not configured")
-
         path = Path(segment.path)
         if not path.is_file():
             raise FileNotFoundError(path)
+        with path.open("rb") as audio_file:
+            return await self._transcribe_file(path.name, audio_file, segment.mime_type, segment.language)
 
-        headers = {"Authorization": f"Bearer {api_key}"}
+    async def transcribe_discord_opus(self, audio: bytes) -> Transcript:
+        """Native Discord voice notes stay in RAM and are never logged or saved."""
+        return await self._transcribe_file("voice-message.ogg", audio, "audio/ogg", "pt")
+
+    async def _transcribe_file(self, filename: str, audio, mime: str, language: str | None) -> Transcript:
+        api_key = self.secrets.get("GROQ_API_KEY")
+        if not api_key:
+            raise SttCredentialsError("GROQ_API_KEY is not configured")
         data = {
             "model": self.model,
             "response_format": "verbose_json",
             "temperature": "0",
-            # This is spelling/context guidance only; it does not instruct the STT
-            # to fabricate speech or answer on Amora's behalf.
             "prompt": "Conversa casual em português brasileiro. O nome próprio Amora pode aparecer como vocativo.",
         }
-        if segment.language:
-            data["language"] = segment.language
+        if language:
+            data["language"] = language
 
-        async with httpx.AsyncClient(
-            timeout=self.timeout_seconds,
-            transport=self.transport,
-        ) as client:
-            with path.open("rb") as audio_file:
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
                 response = await client.post(
-                    self.endpoint,
-                    headers=headers,
-                    data=data,
-                    files={"file": (path.name, audio_file, segment.mime_type)},
+                    self.endpoint, headers={"Authorization": f"Bearer {api_key}"},
+                    data=data, files={"file": (filename, audio, mime)},
                 )
+        except httpx.RequestError as exc:
+            raise SttError("Groq STT transport failed") from exc
 
         if response.status_code == 429:
             raise SttRateLimitedError(
@@ -89,8 +89,14 @@ class GroqWhisperSTT:
         except httpx.HTTPStatusError as exc:
             raise SttError(f"Groq STT failed with HTTP {response.status_code}") from exc
 
-        payload = response.json()
-        raw_text = str(payload.get("text", "")).strip()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SttError("Groq STT returned invalid JSON") from exc
+        if (not isinstance(payload, dict) or not isinstance(payload.get("text"), str)
+                or not isinstance(payload.get("segments", []), list)):
+            raise SttError("Groq STT returned an invalid transcription")
+        raw_text = payload["text"].strip()
         metadata: dict[str, str] = {}
         for key in (
             "x-ratelimit-remaining-requests",
@@ -119,6 +125,8 @@ class GroqWhisperSTT:
                     logprob = float(item.get("avg_logprob", -1.0))
                     no_speech = float(item.get("no_speech_prob", 0.0))
                 except (TypeError, ValueError):
+                    continue
+                if not all(map(math.isfinite, (start, end, weight, logprob, no_speech))):
                     continue
                 weighted_logprob += logprob * weight
                 weighted_no_speech += no_speech * weight
@@ -166,7 +174,7 @@ class GroqWhisperSTT:
             text="" if rejected else raw_text,
             provider="groq",
             model=self.model,
-            language=segment.language,
+            language=language,
             confidence=confidence,
             request_id=request_id,
             provider_metadata=metadata,

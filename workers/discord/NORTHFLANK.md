@@ -73,3 +73,29 @@ continua dentro do request HTTP; a perda do processo, conexões interrompidas e
 corridas entre réplicas não estão resolvidas. A evolução correta é aceitar
 rapidamente o inbound e processar o turno por worker durável, com lease e
 idempotência verificados. Evitar retries ilimitados no Discord.
+
+### Piloto de mensagens de voz em DM (não é call)
+
+Desligado por padrão. O caminho piloto é apenas para **mensagem de voz nativa**
+em DM individual do proprietário com vínculo Discord verificado no Core.
+Não aceita anexos de áudio genéricos, áudio encaminhado/citado, servidor ou call.
+
+- No Core: `AMORA_DISCORD_DM_AUDIO=1`, com as credenciais Groq STT e
+  a voz Fish já configuradas. No worker: `AMORA_DISCORD_DM_AUDIO=1`,
+  `AMORA_DISCORD_DM_AUDIO_OWNER_ID` com o ID Discord do proprietário e
+  `AMORA_PLATFORM_REMOTE_PROCESSING=1`. Não alterar flags da call.
+- O áudio até 60 s / 1 MiB é baixado apenas do CDN Discord, mantido em
+  memória e transcrito em português pelo Groq Whisper. A transcrição entra no
+  histórico de diálogo, não abre comandos privilegiados nem é enfileirada para
+  consolidação de memória. Mantém o roteamento de diálogo já configurado e usa
+  a Fish apenas para sintetizar o texto final. Se não houver transcrição
+  segura, a Amora pede reenvio em texto. Se a síntese não funcionar, ou a
+  resposta inteira ultrapassar o teto do renderizador de voz, a Amora entrega
+  o texto completo, não um áudio cortado. Não envie fallback depois de um
+  upload de resultado incerto.
+- Antes de habilitar, confirmar processamento remoto do áudio pelo Groq na DM
+  de teste e implantar o mesmo commit no Core e no worker. Teste com uma nota
+  sintética seguida imediatamente por texto, conferindo o áudio na resposta
+  à nota original, a ordem e o recibo. Conteúdo de áudio, transcrição e URL
+  assinada não devem aparecer em logs. Para recuar, desative
+  `AMORA_DISCORD_DM_AUDIO` nos dois serviços.

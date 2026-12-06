@@ -18,6 +18,7 @@ import {
 import { DiscordSocialRuntime } from './social-runtime.mjs';
 import { inspectNativeCurrentSticker, inspectNativeQuotedSticker, nativeQuotedStickerImage } from './quoted-sticker.mjs';
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
+import { collectDiscordVoiceNote } from './incoming-voice.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
 import { messagingTurnId, startTypingProgress } from './typing-progress.mjs';
@@ -677,6 +678,15 @@ export class DiscordWorker {
       syntheticMessageId,
     });
     if (!normalized) return null;
+    if (revision === 1 && normalized.channel_type === 'dm' && this.remoteProcessingAllowed
+        && enabled('AMORA_DISCORD_DM_AUDIO') && (Number(message.flags) & (1 << 13)) !== 0) {
+      const voice = await collectDiscordVoiceNote(message, { ownerId: process.env.AMORA_DISCORD_DM_AUDIO_OWNER_ID });
+      if (!voice) return null;
+      const state = this.runtime.state?.(normalized.conversation_id, normalized.native_message_id);
+      if (state && (state.deleted || state.revision !== revision)) return null;
+      normalized.attachments[0].media_type = String(normalized.attachments[0].media_type).split(';', 1)[0].trim().toLowerCase();
+      normalized.incoming_voice_note = voice;
+    }
     if (inspection.reason !== 'NOT_REQUEST') {
       const reference = inspection.reference;
       const active = enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)
@@ -1142,10 +1152,12 @@ export class DiscordWorker {
     const fallback = () => this.sendOutbound({
       ...item, text: `Não consegui enviar o áudio. Vai em texto:\n\n${item.text}`,
     });
-    if (!enabled('AMORA_DISCORD_OWNER_VOICE') || item.platform !== 'discord' ||
+    const permitted = item.metadata?.discord_voice_ingest_v1 === 'transcribed'
+      ? enabled('AMORA_DISCORD_DM_AUDIO') : enabled('AMORA_DISCORD_OWNER_VOICE');
+    if (!current()) return stop('DISCORD_VOICE_SOURCE_STALE');
+    if (!permitted || item.platform !== 'discord' ||
         item.target_entity_id !== 'PERSON_BK' || typeof lease !== 'string' ||
         typeof this.core.discordVoiceAttachment !== 'function') return fallback();
-    if (!current()) return stop('DISCORD_VOICE_SOURCE_STALE');
     let bytes;
     try {
       bytes = await this.core.discordVoiceAttachment(item.id, lease);

@@ -545,6 +545,7 @@ class MessagingStore:
                 if (segmented_delivery and not candidate.metadata.get("realtime_v1")
                         and candidate.platform == MessagingPlatform.DISCORD
                         and candidate.metadata.get("durable_native_hash")
+                        and not candidate.metadata.get(VOICE_REQUEST)
                         and not candidate.metadata.get("transport_expressions")
                         and not candidate.metadata.get("web_capture_requested")
                         and not candidate.metadata.get("web_capture_source")):

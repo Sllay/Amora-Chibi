@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from amora.events import PrivacyScope
 
@@ -235,6 +235,26 @@ class InboundImageItem(BaseModel):
         return self
 
 
+VOICE_NOTE_MAX_BYTES = 1024 * 1024
+VOICE_NOTE_MAX_SECONDS = 60
+VOICE_NOTE_AUDIO_TYPES = frozenset({"audio/ogg", "audio/opus"})
+
+
+class InboundDiscordVoiceNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attachment_id: str = Field(pattern=r"^[1-9][0-9]{16,19}$")
+    duration_seconds: float | None = Field(default=None, gt=0, le=VOICE_NOTE_MAX_SECONDS)
+    content_base64: str | None = Field(default=None, min_length=1,
+                                       max_length=4 * ((VOICE_NOTE_MAX_BYTES + 2) // 3))
+
+    @model_validator(mode="after")
+    def audio_requires_duration(self):
+        if self.content_base64 is not None and self.duration_seconds is None:
+            raise ValueError("native audio requires duration")
+        return self
+
+
 class InboundMessage(BaseModel):
     """Provider/platform-independent inbound envelope.
 
@@ -263,6 +283,8 @@ class InboundMessage(BaseModel):
     reply_to_author_identifiers: list[ExternalActorRef] = Field(default_factory=list, max_length=6)
     attachments: list[AttachmentRef] = Field(default_factory=list, max_length=16)
     incoming_image: InboundImageContent | None = None
+    incoming_voice_note: InboundDiscordVoiceNote | None = Field(default=None, exclude=True, repr=False)
+    _discord_voice_ingest: str | None = PrivateAttr(default=None)
     incoming_image_status: str | None = Field(default=None, max_length=96)
     incoming_images: list[InboundImageItem] = Field(default_factory=list, max_length=3)
     quoted_sticker: QuotedDiscordSticker | None = None
@@ -277,6 +299,19 @@ class InboundMessage(BaseModel):
 
     @model_validator(mode="after")
     def require_content(self) -> "InboundMessage":
+        voice = self.incoming_voice_note
+        if voice is not None and (
+            self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.DM
+            or self.privacy_scope != PrivacyScope.PERSONAL or not self.remote_processing_allowed
+            or self.transport_revision != 1 or self.message_id != self.native_source_message_id
+            or self.text or self.guild_or_group_id or self.native_thread_id
+            or self.incoming_image or self.incoming_images or self.incoming_image_status
+            or self.expressions or self.available_expressions or self.current_sticker or self.quoted_sticker
+            or len(self.sender_identifiers) != 1 or self.sender_identifiers[0].identifier_type != "discord_user_id"
+            or len(self.attachments) != 1 or self.attachments[0].attachment_id != voice.attachment_id
+            or self.attachments[0].media_type not in VOICE_NOTE_AUDIO_TYPES
+        ):
+            raise ValueError("native audio must bind to one attachment in an authorized Discord DM")
         literal_sticker_address = (
             not self.mentions_amora
             and (self.quoted_sticker is not None or self.current_sticker is not None)

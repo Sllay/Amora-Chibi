@@ -38,7 +38,7 @@ from .generation_lifecycle import InboundGeneration, InboundGenerationBusy, Inbo
 from .presence import PlatformPresenceController
 from .presence_control import PlatformPresenceControlService, PresenceControlOutcome
 from .store import MessagingStore
-from . import discord_voice
+from . import discord_voice, discord_voice_ingress
 
 
 _LOG = logging.getLogger("amora.messaging")
@@ -293,6 +293,7 @@ class PlatformMessagingService:
                 return self._invalidated_result(message)
             outbound = self._persist_prepared_outbound(message, decision, outbound, reasons)
             return InboundResult(decision=decision, duplicate=True, outbound=[outbound])
+        voice_ingest = message._discord_voice_ingest
         existing_audit = await self._audit_call(message, "get_audit",
             platform=message.platform,
             account_scope=message.account_scope,
@@ -345,6 +346,7 @@ class PlatformMessagingService:
                     "mentions_amora": message.mentions_amora,
                     "reply_to_amora": message.reply_to_amora,
                     "attachment_count": len(message.attachments),
+                    **({discord_voice_ingress.VOICE_INGEST: voice_ingest} if voice_ingest else {}),
                     "floor_generation": decision.floor_generation,
                     "native_message_id_hash": self._hash(message.native_source_message_id),
                     "transport_revision": message.transport_revision,
@@ -386,18 +388,33 @@ class PlatformMessagingService:
             self._log_result(result)
             return result
 
+        if voice_ingest == discord_voice_ingress.NOTE_UNAVAILABLE:
+            if decision.action != RoutingAction.RESPOND or self._source_invalidated(message):
+                return self._invalidated_result(message)
+            outbound = await self._queue_generated_outbound(
+                message, decision, "Não consegui entender esse áudio. Manda de novo ou me conta por texto?",
+                metadata={"provider": "local_discord_voice_notice",
+                          "transport_revision": message.transport_revision,
+                          "delivery_message_id": message.message_id},
+                reason_codes=["DISCORD_VOICE_NOTE_UNAVAILABLE"],
+            )
+            result = InboundResult(decision=decision, duplicate=duplicate_recovery, outbound=[outbound])
+            self._log_result(result, provider="local_discord_voice_notice", fallback_used=False)
+            return result
+
+        # Treat imperfect transcripts as dialogue, not authority for local commands.
         explicit_memory = (parse_explicit_memory(message.text)
-                           if decision.action == RoutingAction.RESPOND else None)
+                           if not voice_ingest and decision.action == RoutingAction.RESPOND else None)
         disclosure_intent = (parse_disclosure_intent(message.text)
-                             if decision.action == RoutingAction.RESPOND and explicit_memory is None else None)
+                             if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None else None)
         recall_intent = (parse_recall_intent(message.text)
-                         if decision.action == RoutingAction.RESPOND and explicit_memory is None
+                         if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
                          and disclosure_intent is None else None)
         if recall_intent is not None and not is_verified_owner(
                 self.attention.profiles, message, decision.speaker_entity_id):
             recall_intent = None
         temporal_candidate = (parse_temporal_recall(message.text, self.clock.now())
-                              if decision.action == RoutingAction.RESPOND and explicit_memory is None
+                              if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
                               and disclosure_intent is None and message.platform.value == "discord"
                               else None)
         # Critical path: don't make an extra identity SQL round-trip for
@@ -407,7 +424,7 @@ class PlatformMessagingService:
             and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
             else None
         )
-        if (decision.action == RoutingAction.RESPOND and explicit_memory is None
+        if (not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
                 and recall_intent is None and disclosure_intent is None):
             control = self.presence_control.handle(
                 message.text,
@@ -479,7 +496,7 @@ class PlatformMessagingService:
         # cannot grant this capability to another actor or a public channel.
         from amora.web_tools import parse_web_intent
         web_owner_verified = bool(
-            decision.action == RoutingAction.RESPOND
+            not voice_ingest and decision.action == RoutingAction.RESPOND
             and message.platform.value == "discord"
             and message.channel_type == ChannelType.DM
             and message.remote_processing_allowed
@@ -488,7 +505,7 @@ class PlatformMessagingService:
             and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
         )
         voice_topic = None
-        if (discord_voice.enabled() and decision.action == RoutingAction.RESPOND
+        if (not voice_ingest and discord_voice.enabled() and decision.action == RoutingAction.RESPOND
                 and message.platform.value == "discord" and message.channel_type == ChannelType.DM
                 and message.remote_processing_allowed and message.privacy_scope.value == "PERSONAL"
                 and len(message.sender_identifiers) == 1
@@ -539,7 +556,8 @@ class PlatformMessagingService:
                 "social_attention_score": decision.score,
                 "social_attention_reasons": list(decision.reason_codes),
                 "floor_generation": decision.floor_generation,
-                "memory_consolidation": message.remote_processing_allowed,
+                "memory_consolidation": message.remote_processing_allowed and not voice_ingest,
+                **({"input_modality": "discord_voice_transcript"} if voice_ingest else {}),
                 "observed_only": decision.action == RoutingAction.CONTEXT_ONLY,
                 "relationship_learning": False,
                 "messaging_audit": True,
@@ -548,7 +566,7 @@ class PlatformMessagingService:
                 "provider_attempt_budget_seconds": self.provider_attempt_budget_seconds,
             },
         )
-        if (decision.action == RoutingAction.RESPOND
+        if (not voice_ingest and decision.action == RoutingAction.RESPOND
                 and message.channel_type == ChannelType.DM
                 and message.platform.value == "discord"
                 and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)):
@@ -636,7 +654,7 @@ class PlatformMessagingService:
                 request.metadata["emotion_persistence"] = False
                 request.metadata["fictional_output"] = True
 
-        enqueue_reflection = SCENE_KEY not in request.metadata and message.remote_processing_allowed and (
+        enqueue_reflection = not voice_ingest and SCENE_KEY not in request.metadata and message.remote_processing_allowed and (
             decision.action == RoutingAction.RESPOND or (
                 decision.action == RoutingAction.CONTEXT_ONLY
                 and decision.speaker_entity_id is not None
@@ -982,7 +1000,9 @@ class PlatformMessagingService:
                 "transport_revision": message.transport_revision,
                 "delivery_message_id": message.message_id,
                 **({discord_voice.VOICE_REQUEST: True}
-                   if voice_topic is not None and not web_capture_requested and not fallback_used else {}),
+                   if (voice_topic is not None or voice_ingest == discord_voice_ingress.NOTE_OK)
+                   and not web_capture_requested and not fallback_used else {}),
+                **({discord_voice_ingress.VOICE_INGEST: voice_ingest} if voice_ingest else {}),
                 **({"web_capture_requested": True, "web_capture_id": web_capture_id,
                     "web_capture_turn_id": str(request.turn_id)} if web_capture_requested else {}),
                 **({"web_capture_source": web_capture_source,

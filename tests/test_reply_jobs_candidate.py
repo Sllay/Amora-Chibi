@@ -2253,3 +2253,43 @@ async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_re
         assert not claim()
     finally:
         await _stop_runtime(core)
+
+
+@pytest.mark.asyncio
+async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab, monkeypatch):
+    from amora.messaging.discord_voice import VOICE_REQUEST
+    from amora.messaging.discord_voice_ingress import NOTE_OK, VOICE_INGEST
+    from amora.messaging.models import AttachmentRef
+
+    core, clock, _ = lab
+    monkeypatch.setenv("AMORA_DISCORD_DM_AUDIO", "true")
+    runtime = await _start_runtime(core)
+    provider = CountingStructuredProvider(name="durable-voice-test")
+    core.cognition.register_provider(provider)
+    service = core.messaging
+    voice = _dm(core, "voice-before-text", text="Me conta uma curiosidade sobre o mar?")
+    voice.attachments = [AttachmentRef(attachment_id="native-voice", media_type="audio/ogg")]
+    voice._discord_voice_ingest = NOTE_OK
+    try:
+        accepted = await service.receive(voice)
+        assert "DURABLE_REPLY_ACCEPTED" in accepted.decision.reason_codes and not accepted.outbound
+        clock.advance(timedelta(seconds=1))
+        text = _dm(core, "text-after-voice", text="Quanto é dois mais dois?")
+        assert "DURABLE_REPLY_ACCEPTED" in (await service.receive(text)).decision.reason_codes
+        assert await runtime.run_once()
+        assert not await runtime.run_once()  # A ready audio reply still owns the head.
+        first, = core.messaging_store.claim_outbound(
+            platform=MessagingPlatform.DISCORD, account_scope="primary", segmented_delivery=True,
+        )
+        assert first.id == service._outbound_id(voice)
+        assert first.metadata[VOICE_REQUEST] is True
+        assert first.metadata[VOICE_INGEST] == NOTE_OK and first.metadata.get("discord_voice_lease")
+        assert not first.metadata.get("realtime_v1")
+        assert core.messaging_store.ack_outbound(first.id, sent=True, external_message_id="synthetic-audio-ack")
+        assert await runtime.run_once()
+        second, = core.messaging_store.claim_outbound(
+            platform=MessagingPlatform.DISCORD, account_scope="primary", segmented_delivery=True,
+        )
+        assert second.id == service._outbound_id(text) and VOICE_REQUEST not in second.metadata
+    finally:
+        await _stop_runtime(core)
