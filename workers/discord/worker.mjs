@@ -1152,7 +1152,8 @@ export class DiscordWorker {
     const fallback = () => this.sendOutbound({
       ...item, text: `Não consegui enviar o áudio. Vai em texto:\n\n${item.text}`,
     });
-    const permitted = item.metadata?.discord_voice_ingest_v1 === 'transcribed'
+    const permitted = (item.metadata?.discord_voice_ingest_v1 === 'transcribed'
+      || item.metadata?.discord_owner_voice_tag_v1 === true)
       ? enabled('AMORA_DISCORD_DM_AUDIO') : enabled('AMORA_DISCORD_OWNER_VOICE');
     if (!current()) return stop('DISCORD_VOICE_SOURCE_STALE');
     if (!permitted || item.platform !== 'discord' ||

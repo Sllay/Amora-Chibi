@@ -100,9 +100,14 @@ Não aceita anexos de áudio genéricos, áudio encaminhado/citado, servidor ou 
   assinada não devem aparecer em logs. Para recuar, desative
   `AMORA_DISCORD_DM_AUDIO` nos dois serviços.
 
+**Resposta em áudio por texto:** na DM verificada e com o piloto de áudio
+ativo, termine uma mensagem de texto com `[*audio*]`, por exemplo: `Me conta
+uma curiosidade sobre o mar? [*audio*]`. O sufixo controla só a entrega da
+resposta e não é enviado ao modelo. O comando respeita a mesma fila das notas.
+
 **Comparação S3 Free (opcional):** no Core, `AMORA_DISCORD_DM_FISH_S3_PILOT=1`
-usa `s3-pro-free` só nas respostas de áudio às notas nativas da DM verificada
-já autorizadas pelo piloto. Mantém a referência de voz existente. Web, comandos
-de áudio por texto e sondas de call mantêm o modelo anterior. Uma falha do S3
-não aciona nenhum modelo pago; o worker mantém a política de fallback em texto.
-Remover a flag e reiniciar o Core restaura o comportamento anterior.
+usa `s3-pro-free` nas respostas às notas nativas e ao sufixo `[*audio*]` da
+DM verificada. Mantém a referência de voz existente. Web, comandos antigos
+de amostra e sondas de call mantêm o modelo anterior. Uma falha do S3 não
+aciona nenhum modelo pago; o worker mantém o fallback em texto. Remover a
+flag e reiniciar o Core restaura o modelo anterior.

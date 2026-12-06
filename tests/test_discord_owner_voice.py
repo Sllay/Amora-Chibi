@@ -197,7 +197,7 @@ def test_fish_streaming_pcm_wav_is_finalized_without_relaxing_corrupt_audio_chec
         finalize_fish_streaming_wav(unfinished[:40] + b"\xFF" * 4 + pcm)
 
 
-def test_s3_free_only_for_opted_in_native_dm_and_no_paid_fallback(core, monkeypatch):
+def test_s3_free_only_for_opted_in_dm_audio_and_no_paid_fallback(core, monkeypatch):
     from types import SimpleNamespace
     import json
     from amora.messaging import discord_voice
@@ -226,9 +226,69 @@ def test_s3_free_only_for_opted_in_native_dm_and_no_paid_fallback(core, monkeypa
     monkeypatch.setenv("AMORA_DISCORD_DM_FISH_S3_PILOT", "1")
     assert discord_voice.render_attachment(command, core.secrets) == _wav()
     assert discord_voice.render_attachment(note, core.secrets) == _wav()
+    tag = SimpleNamespace(text=note.text, created_at=note.created_at, metadata={discord_voice.VOICE_TAG: True})
+    assert discord_voice.render_attachment(tag, core.secrets) == _wav()
     fail = True
     with pytest.raises(LocalVoiceUnavailable, match="^FISH_TTS_UNAVAILABLE$"):
         discord_voice.render_attachment(note, core.secrets)
     assert calls == [(model, "same-clone-v2", "balanced") for model in
-                     ("s2.1-pro-free", "s2.1-pro-free", "s3-pro-free", "s3-pro-free")]
+                     ("s2.1-pro-free", "s2.1-pro-free", "s3-pro-free", "s3-pro-free", "s3-pro-free")]
     assert not gemini.calls
+
+
+@pytest.mark.parametrize("content, expected", [
+    ("Conta do mar [*audio*]  ", "Conta do mar"),
+    ("Conta do mar\n[*audio*]", "Conta do mar"),
+    ("Que tal?[*audio*]", "Que tal?"),
+    ("[*audio*]", None),
+    ("Explica [*audio*] pra mim", None),
+    ('Mostra "[*audio*]"', None),
+    (r"Mostra \[*audio*]", None),
+])
+def test_typed_audio_tag_parser(content, expected):
+    from amora.messaging.discord_voice import tagged_text
+
+    assert tagged_text(content) == expected
+
+
+@pytest.mark.parametrize("dm_audio_enabled", [True, False])
+def test_typed_audio_tag_goes_through_normal_reply_and_verified_claim(core, monkeypatch, dm_audio_enabled):
+    from amora.messaging import discord_voice
+    from amora.messaging.discord_voice_ingress import VOICE_INGEST
+
+    token = "fixture-messaging-token-discord-voice-minimum"
+    headers = {"Authorization": f"Bearer {token}"}
+    monkeypatch.setenv("AMORA_MESSAGING_SERVICE_TOKEN", token)
+    monkeypatch.setenv("AMORA_DISCORD_DM_AUDIO", "1" if dm_audio_enabled else "0")
+    monkeypatch.delenv("AMORA_DISCORD_OWNER_VOICE")
+    monkeypatch.setattr(discord_voice, "render_attachment", lambda *_: _wav())
+    prompt = "Conta uma curiosidade sobre o mar?"
+    seen = []
+
+    async def observe(req, **kw):
+        seen.append(req.text)
+        return CognitiveResponsePlan(turn_id=req.turn_id, display_text="A maré subiu.", speech_text="A maré subiu.", provider="fixture")
+
+    monkeypatch.setattr(core.cognition, "respond_observed", observe)
+    path = "/v1/messaging/worker/inbound"
+    with TestClient(create_api(core)) as client:
+        for i, scope in enumerate(({}, {"owner": False}, {"dm": False}, {"remote": False})):
+            msg = incoming(core, f"tag-{i}", prompt + " [*audio*]", **scope)
+            res = client.post(path, headers=headers, json=msg.model_dump(mode="json"))
+            assert res.status_code == 200, res.text
+            out = res.json()["outbound"]
+            selected = dm_audio_enabled and i == 0
+            assert any(o["metadata"].get(VOICE_REQUEST) for o in out) == selected
+            if selected:
+                item = out[0]
+                assert item["text"] == "A maré subiu."
+                assert item["metadata"][discord_voice.VOICE_TAG] is True
+                assert VOICE_INGEST not in item["metadata"]
+                again = client.post(path, headers=headers, json=msg.model_dump(mode="json")).json()
+                assert again["outbound"][0]["id"] == item["id"]
+                claimed, = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+                binary = client.post(f"/v1/messaging/worker/outbound/{claimed.id}/discord-voice", headers=headers,
+                    json={"account_scope": "primary", "lease": claimed.metadata["discord_voice_lease"]})
+                assert binary.status_code == 200 and binary.content == _wav()
+            if i == 0:
+                assert seen == [prompt if selected else prompt + " [*audio*]"]

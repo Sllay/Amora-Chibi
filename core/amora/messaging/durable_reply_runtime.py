@@ -129,7 +129,7 @@ class DurableReplyRuntime:
 
     def eligible(self, message, decision):
         voice = message._discord_voice_ingest == discord_voice_ingress.NOTE_OK
-        if voice and not discord_voice_ingress.enabled():
+        if (voice or message._discord_voice_tag) and not discord_voice_ingress.enabled():
             return False
         # Verified, consented owner DM; audio arrives here as transcript only.
         # Web operations and native media/expressions remain legacy until their
@@ -267,6 +267,10 @@ class DurableReplyRuntime:
             if audit_meta.get("attachment_count") != 1 or metadata.get("input_modality") != "discord_voice_transcript":
                 raise ValueError("DURABLE_VOICE_SOURCE_MISMATCH")
             message._discord_voice_ingest = discord_voice_ingress.NOTE_OK
+        if audit_meta.get(discord_voice.VOICE_TAG) is True:
+            if message._discord_voice_ingest or audit_meta.get("attachment_count") != 0:
+                raise ValueError("DURABLE_VOICE_SOURCE_MISMATCH")
+            message._discord_voice_tag = True
         if (str(self.service._turn_id(message)) != claim.turn_id
                 or self.service._session_ref(message) != claim.session_id
                 or row["input_session"] != claim.session_id
@@ -329,7 +333,8 @@ class DurableReplyRuntime:
         from amora.cognition.causal_conversation import (composition_window, causal_partition,
             GROUP_RELATED_TURN, grouping_enabled)
         voice = message._discord_voice_ingest == discord_voice_ingress.NOTE_OK
-        window = 0 if voice else composition_window(request.text)
+        audio_reply = voice or message._discord_voice_tag
+        window = 0 if audio_reply else composition_window(request.text)
         age = max(0.0, (self.service.clock.now() - message.timestamp).total_seconds())
         if claim.attempts == 1 and window > age:
             await asyncio.sleep(window - age)
@@ -358,10 +363,10 @@ class DurableReplyRuntime:
         token = DURABLE_REALIZATION.set(claim.turn_id)
         guard_token = DURABLE_AUTHORIZATION.set(live_guard)
         causal_token = DURABLE_CAUSAL_CHECK.set(causal_check)
-        group_token = GROUP_RELATED_TURN.set(claim.turn_id if not voice and grouping_enabled() and claim.attempts<=3 else None)
+        group_token = GROUP_RELATED_TURN.set(claim.turn_id if not audio_reply and grouping_enabled() and claim.attempts<=3 else None)
         self.service._active_dm_progress.add(claim.turn_id)
         from amora.cognition.realtime_candidates import CANDIDATE_SINK
-        bridge = None if voice else self.service.realtime_bridge
+        bridge = None if audio_reply else self.service.realtime_bridge
         draft=None
         sink_token=None
         completed=False
@@ -569,7 +574,7 @@ class DurableReplyRuntime:
                 try:
                     plan = await self._generate(claim, message, request)
                 except DetailQuotaWait as wait:
-                    if not voice and published is None and early_sections_enabled() and self.authorize(message, request) is not None:
+                    if not (voice or message._discord_voice_tag) and published is None and early_sections_enabled() and self.authorize(message, request) is not None:
                         await self._publish_detail_section(claim, message, decision, initial_snapshot, wait)
                     raise
                 finally:
@@ -593,6 +598,8 @@ class DurableReplyRuntime:
                               **({discord_voice.VOICE_REQUEST: True,
                                   discord_voice_ingress.VOICE_INGEST: discord_voice_ingress.NOTE_OK}
                                  if voice else {}),
+                              **({discord_voice.VOICE_REQUEST: True, discord_voice.VOICE_TAG: True}
+                                 if message._discord_voice_tag else {}),
                               "durable_native_hash": self.service._hash(message.native_source_message_id),
                               "causal_snapshot": plan.metadata.get("causal_snapshot",initial_snapshot),
                               **({"causal_group_members": plan.metadata["causal_group_members"]}

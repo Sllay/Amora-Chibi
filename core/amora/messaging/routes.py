@@ -169,6 +169,10 @@ def register_messaging_routes(app, core, require_auth) -> None:
                     or source.metadata.get(discord_voice_ingress.VOICE_INGEST) != discord_voice_ingress.NOTE_OK):
                 return None
             return item
+        if item.metadata.get(discord_voice.VOICE_TAG) is True:
+            return item if (discord_voice_ingress.enabled()
+                            and source.metadata.get(discord_voice.VOICE_TAG) is True
+                            and source.metadata.get("attachment_count") == 0) else None
         if not discord_voice.enabled():
             return None
         topic = discord_voice.request_topic(source.text)

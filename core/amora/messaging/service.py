@@ -294,6 +294,22 @@ class PlatformMessagingService:
             outbound = self._persist_prepared_outbound(message, decision, outbound, reasons)
             return InboundResult(decision=decision, duplicate=True, outbound=[outbound])
         voice_ingest = message._discord_voice_ingest
+        tag_text = discord_voice.tagged_text(message.text) if not voice_ingest else None
+        voice_tag = bool(
+            tag_text is not None and discord_voice_ingress.enabled()
+            and message.platform.value == "discord" and message.channel_type == ChannelType.DM
+            and message.privacy_scope == PrivacyScope.PERSONAL and message.remote_processing_allowed
+            and len(message.sender_identifiers) == 1
+            and message.sender_identifiers[0].identifier_type == "discord_user_id"
+            and not (message.attachments or message.incoming_image or message.incoming_images
+                     or message.incoming_image_status or message.expressions
+                     or message.current_sticker or message.quoted_sticker)
+            and is_verified_owner(self.attention.profiles, message, "PERSON_BK")
+        )
+        if voice_tag:
+            message = message.model_copy(update={"text": tag_text})
+            message._discord_voice_tag = True
+        local_intents_allowed = not (voice_ingest or voice_tag)
         existing_audit = await self._audit_call(message, "get_audit",
             platform=message.platform,
             account_scope=message.account_scope,
@@ -347,6 +363,7 @@ class PlatformMessagingService:
                     "reply_to_amora": message.reply_to_amora,
                     "attachment_count": len(message.attachments),
                     **({discord_voice_ingress.VOICE_INGEST: voice_ingest} if voice_ingest else {}),
+                    **({discord_voice.VOICE_TAG: True} if voice_tag else {}),
                     "floor_generation": decision.floor_generation,
                     "native_message_id_hash": self._hash(message.native_source_message_id),
                     "transport_revision": message.transport_revision,
@@ -404,17 +421,17 @@ class PlatformMessagingService:
 
         # Treat imperfect transcripts as dialogue, not authority for local commands.
         explicit_memory = (parse_explicit_memory(message.text)
-                           if not voice_ingest and decision.action == RoutingAction.RESPOND else None)
+                           if local_intents_allowed and decision.action == RoutingAction.RESPOND else None)
         disclosure_intent = (parse_disclosure_intent(message.text)
-                             if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None else None)
+                             if local_intents_allowed and decision.action == RoutingAction.RESPOND and explicit_memory is None else None)
         recall_intent = (parse_recall_intent(message.text)
-                         if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
+                         if local_intents_allowed and decision.action == RoutingAction.RESPOND and explicit_memory is None
                          and disclosure_intent is None else None)
         if recall_intent is not None and not is_verified_owner(
                 self.attention.profiles, message, decision.speaker_entity_id):
             recall_intent = None
         temporal_candidate = (parse_temporal_recall(message.text, self.clock.now())
-                              if not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
+                              if local_intents_allowed and decision.action == RoutingAction.RESPOND and explicit_memory is None
                               and disclosure_intent is None and message.platform.value == "discord"
                               else None)
         # Critical path: don't make an extra identity SQL round-trip for
@@ -424,7 +441,7 @@ class PlatformMessagingService:
             and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
             else None
         )
-        if (not voice_ingest and decision.action == RoutingAction.RESPOND and explicit_memory is None
+        if (local_intents_allowed and decision.action == RoutingAction.RESPOND and explicit_memory is None
                 and recall_intent is None and disclosure_intent is None):
             control = self.presence_control.handle(
                 message.text,
@@ -496,7 +513,7 @@ class PlatformMessagingService:
         # cannot grant this capability to another actor or a public channel.
         from amora.web_tools import parse_web_intent
         web_owner_verified = bool(
-            not voice_ingest and decision.action == RoutingAction.RESPOND
+            local_intents_allowed and decision.action == RoutingAction.RESPOND
             and message.platform.value == "discord"
             and message.channel_type == ChannelType.DM
             and message.remote_processing_allowed
@@ -505,7 +522,7 @@ class PlatformMessagingService:
             and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)
         )
         voice_topic = None
-        if (not voice_ingest and discord_voice.enabled() and decision.action == RoutingAction.RESPOND
+        if (local_intents_allowed and discord_voice.enabled() and decision.action == RoutingAction.RESPOND
                 and message.platform.value == "discord" and message.channel_type == ChannelType.DM
                 and message.remote_processing_allowed and message.privacy_scope.value == "PERSONAL"
                 and len(message.sender_identifiers) == 1
@@ -566,7 +583,7 @@ class PlatformMessagingService:
                 "provider_attempt_budget_seconds": self.provider_attempt_budget_seconds,
             },
         )
-        if (not voice_ingest and decision.action == RoutingAction.RESPOND
+        if (local_intents_allowed and decision.action == RoutingAction.RESPOND
                 and message.channel_type == ChannelType.DM
                 and message.platform.value == "discord"
                 and is_verified_owner(self.attention.profiles, message, decision.speaker_entity_id)):
@@ -1000,9 +1017,10 @@ class PlatformMessagingService:
                 "transport_revision": message.transport_revision,
                 "delivery_message_id": message.message_id,
                 **({discord_voice.VOICE_REQUEST: True}
-                   if (voice_topic is not None or voice_ingest == discord_voice_ingress.NOTE_OK)
+                   if (voice_tag or voice_topic is not None or voice_ingest == discord_voice_ingress.NOTE_OK)
                    and not web_capture_requested and not fallback_used else {}),
                 **({discord_voice_ingress.VOICE_INGEST: voice_ingest} if voice_ingest else {}),
+                **({discord_voice.VOICE_TAG: True} if voice_tag else {}),
                 **({"web_capture_requested": True, "web_capture_id": web_capture_id,
                     "web_capture_turn_id": str(request.turn_id)} if web_capture_requested else {}),
                 **({"web_capture_source": web_capture_source,
