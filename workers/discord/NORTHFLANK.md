@@ -99,3 +99,10 @@ Não aceita anexos de áudio genéricos, áudio encaminhado/citado, servidor ou 
   à nota original, a ordem e o recibo. Conteúdo de áudio, transcrição e URL
   assinada não devem aparecer em logs. Para recuar, desative
   `AMORA_DISCORD_DM_AUDIO` nos dois serviços.
+
+**Comparação S3 Free (opcional):** no Core, `AMORA_DISCORD_DM_FISH_S3_PILOT=1`
+usa `s3-pro-free` só nas respostas de áudio às notas nativas da DM verificada
+já autorizadas pelo piloto. Mantém a referência de voz existente. Web, comandos
+de áudio por texto e sondas de call mantêm o modelo anterior. Uma falha do S3
+não aciona nenhum modelo pago; o worker mantém a política de fallback em texto.
+Remover a flag e reiniciar o Core restaura o comportamento anterior.

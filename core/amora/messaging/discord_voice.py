@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import struct
@@ -12,6 +13,8 @@ from amora.events import PrivacyScope
 from amora.voice.cloud import FishGeminiVoiceBackend
 
 from .disclosure import audience_text_allowed, public_text_allowed
+
+_LOG = logging.getLogger("amora.discord_voice")
 
 VOICE_REQUEST = "discord_owner_voice_v1"
 VOICE_SAMPLE_TEXT = "Oi! Tô aqui. Tudo bem por aí?"
@@ -67,19 +70,32 @@ def render_attachment(item, secrets, *, max_bytes=VOICE_MAX_BYTES, max_seconds=4
     if (not text or len(text) > VOICE_MAX_CHARS or not public_text_allowed(text)
             or not audience_text_allowed(text)):
         raise ValueError("DISCORD_VOICE_TEXT_NOT_ELIGIBLE")
+    # Only the reauthorized outbound from a transcribed native owner DM can
+    # carry this marker. Typed audio requests, call probes and web stay on S2.
+    from .discord_voice_ingress import NOTE_OK, VOICE_INGEST, enabled as ingress_enabled
+    use_s3 = (ingress_enabled()
+              and os.getenv("AMORA_DISCORD_DM_FISH_S3_PILOT", "").strip().lower() in {"1", "true", "yes", "on"}
+              and getattr(item, "metadata", {}).get(VOICE_INGEST) == NOTE_OK)
     backend = FishGeminiVoiceBackend(secrets, timeout_seconds=14.0)
     try:
         utterance = SpeechUtterance(
             text=text, target_id="PERSON_BK", created_at=item.created_at,
             privacy_scope=PrivacyScope.PERSONAL, metadata={"remote_tts_allowed": True},
         )
-        wav = finalize_fish_streaming_wav(
-            backend.render_fish_only(utterance, max_bytes=max_bytes).wav_bytes)
+        result = backend.render_fish_only(utterance, max_bytes=max_bytes,
+                                          **({"use_s3_free": True} if use_s3 else {}))
+        wav = finalize_fish_streaming_wav(result.wav_bytes)
         with wave.open(io.BytesIO(wav), "rb") as audio:
             frames = audio.getnframes()
             if (frames > max_seconds * audio.getframerate()
                     or len(audio.readframes(frames)) != frames * audio.getnchannels() * audio.getsampwidth()):
                 raise ValueError("DISCORD_VOICE_WAV_INCOMPLETE")
+        if use_s3:
+            _LOG.info("discord_dm_fish_s3_rendered", extra={
+                "model": "s3-pro-free",
+                "audio_bytes": len(wav),
+                "synthesis_ms": max(0, round(result.synthesis_seconds * 1000)),
+            })
         return wav
     finally:
         backend.close()
