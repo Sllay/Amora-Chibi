@@ -31,12 +31,13 @@ export async function loadDiscordVoiceDriver() {
 }
 
 export class DiscordVoicePilot {
-  constructor({ config, authorize, checkChannel, playback = false, renderProbe, live = false, requestTurn, loadDriver = loadDiscordVoiceDriver, report = () => {},
+  constructor({ config, authorize, checkChannel, playback = false, renderProbe, live = false, follow = false, requestTurn, loadDriver = loadDiscordVoiceDriver, report = () => {},
     waitMs = WAIT_MS, sessionMs = SESSION_MS }) {
     this.config = config;
     this.live = !!(config && live && requestTurn);
+    this.follow = !!(config && follow);
     this.requestTurn = requestTurn;
-    this.roster = new LiveCallRoster(this.live ? config : null);
+    this.roster = new LiveCallRoster(this.live || this.follow ? config : null);
     this.intent = config ? VOICE_STATE : 0;
     this.authorize = authorize;
     this.checkChannel = checkChannel;
@@ -58,15 +59,20 @@ export class DiscordVoicePilot {
         || !gateway?.isCurrent() || !isDiscordSnowflake(gateway.botId)) return 'unavailable';
     if (command.actorId !== this.config.ownerId) return 'denied';
     if (command.actorId === gateway.botId) return 'denied';
-    if (!['call_join', 'call_leave', 'call_join_playback', 'call_play_sample', 'call_live'].includes(command.action)) return 'unavailable';
+    if (!['call_join', 'call_leave', 'call_join_playback', 'call_play_sample', 'call_live', 'call_follow'].includes(command.action)) return 'unavailable';
     if (['call_join_playback', 'call_play_sample'].includes(command.action) && !this.playback) return 'unavailable';
     const live = command.action === 'call_live';
+    const follow = command.action === 'call_follow';
+    const targetChannel = follow && this.follow ? this.roster.ownerChannel() : this.config.channelId;
+    if (follow && (!this.follow || !isDiscordSnowflake(targetChannel))) return 'unavailable';
+    const stillWithOwner = () => !follow || this.roster.ownerChannel() === targetChannel;
+    const sourceCurrent = () => command.sourceCurrent?.() !== false;
     if (live && (!this.live || command.channelId !== this.config.channelId || !this.roster.solo(gateway.botId))) return 'unavailable';
     const epoch = this.epoch;
     try {
       if (await this.authorize(command.actorId) !== true) return 'denied';
     } catch { return 'unavailable'; }
-    if (!gateway.isCurrent() || epoch !== this.epoch) return 'unavailable';
+    if (!gateway.isCurrent() || epoch !== this.epoch || !stillWithOwner() || !sourceCurrent()) return 'unavailable';
     if (command.action === 'call_leave') {
       this.stop();
       return 'left';
@@ -78,7 +84,7 @@ export class DiscordVoicePilot {
     this.pending = attempt;
     let session;
     try {
-      if (await this.checkChannel?.(this.config, { live, botId: gateway.botId }) !== true
+      if (await this.checkChannel?.({ ...this.config, channelId: targetChannel }, { live, botId: gateway.botId }) !== true
           || attempt.signal.aborted || !gateway.isCurrent()) return 'unavailable';
       let timeout;
       const driver = await Promise.race([
@@ -87,13 +93,13 @@ export class DiscordVoicePilot {
           timeout = setTimeout(() => reject(new Error('VOICE_DRIVER_TIMEOUT')), this.waitMs);
         }),
       ]).finally(() => clearTimeout(timeout));
-      if (attempt.signal.aborted || !gateway.isCurrent()) return 'unavailable';
+      if (attempt.signal.aborted || !gateway.isCurrent() || !stillWithOwner() || !sourceCurrent()) return 'unavailable';
       if (live && !this.roster.solo(gateway.botId)) return 'unavailable';
-      session = { gateway, attempt, driver, live, methods: null, connection: null, joined: false, timer: null,
+      session = { gateway, attempt, driver, live, follow, channelId: targetChannel, methods: null, connection: null, joined: false, timer: null,
         playCapable: command.action === 'call_join_playback', serverMuted: true, probeUsed: false, player: null };
       this.session = session;
       session.connection = driver.joinVoiceChannel({
-        channelId: this.config.channelId,
+        channelId: targetChannel,
         guildId: this.config.guildId,
         adapterCreator: (methods) => {
           session.methods = methods;
@@ -125,7 +131,7 @@ export class DiscordVoicePilot {
         driver.entersState(session.connection, driver.VoiceConnectionStatus.Ready, this.waitMs),
         cancelled,
       ]);
-      if (this.session !== session || !gateway.isCurrent()) return 'unavailable';
+      if (this.session !== session || !gateway.isCurrent() || !stillWithOwner() || !sourceCurrent()) return 'unavailable';
       if (live) {
         const callSession = randomUUID();
         const valid = () => this.session === session && gateway.isCurrent() &&
@@ -168,12 +174,13 @@ export class DiscordVoicePilot {
 
   receiveDispatch(type, data) {
     const session = this.session;
-    if (this.live && this.config && data?.id === this.config.channelId &&
+    if ((this.live || this.follow) && this.config && data?.id === (session?.channelId ?? this.config.channelId) &&
         (type === 'CHANNEL_UPDATE' || type === 'CHANNEL_DELETE')) {
-      if (session?.live || this.pending) this.stop();
+      if (session?.live || session?.follow || this.pending) this.stop();
       return;
     }
     const rosterChanged = this.roster.dispatch(type, data);
+    if (session?.follow && this.roster.ownerChannel() !== session.channelId) { this.stop(); return; }
     if (session?.live && rosterChanged && !this.roster.solo(session.gateway.botId)) { this.stop(); return; }
     if (!session?.methods || !session.gateway.isCurrent() || data?.guild_id !== this.config.guildId) return;
     if (type === 'VOICE_SERVER_UPDATE') {
@@ -182,7 +189,7 @@ export class DiscordVoicePilot {
     }
     if (type === 'VOICE_STATE_UPDATE' && data.user_id === session.gateway.botId) {
       // Never follow a moderator move to another channel or remain undeafened.
-      if (data.channel_id !== this.config.channelId || data.self_deaf !== !session.live || data.self_mute !== !(session.live || session.playCapable)) {
+      if (data.channel_id !== session.channelId || data.self_deaf !== !session.live || data.self_mute !== !(session.live || session.playCapable)) {
         this.stop();
         return;
       }

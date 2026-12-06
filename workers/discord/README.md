@@ -417,3 +417,18 @@ tem um identificador próprio no histórico privado; não é DM nem contexto de 
 o dono pode interromper falando novamente. Não é garantia de latência:
 meça primeiro áudio e valide DAVE/UDP, interrupção e saída em staging antes
 de habilitar para qualquer uso regular. Não habilite o piloto com terceiros.
+
+#### Entrar na call em que o dono está (desativado por padrão)
+
+No Worker, `AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER=1` permite comandos
+de texto do dono verificado na DM ou no servidor de staging, como
+`Amora entra na call em que eu tô` e `Amora sai da call`. Só mensagens
+novas são comandos; não são instruções vindas do modelo, citação ou edição.
+A Amora usa a presença de voz do Discord para escolher o canal atual do
+dono, nunca um nome ou ID fornecido no texto. Quando o dono muda de
+canal ou sai, ela desconecta; não segue ninguém automaticamente.
+
+Essa entrada é muda e ensurdecida, mesmo em canal aberto ou com outras
+pessoas. Não envia voz, áudio, histórico ou transcrição para nenhum
+provedor. A conversa com voz e Groq continua como opt-in separado, no
+canal privado, sem terceiros.

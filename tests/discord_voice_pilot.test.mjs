@@ -463,3 +463,87 @@ test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before 
     assert.ok(packets.length >= 18 && packets.some(packet => packet.length > 8));
   } finally { cleanup(); }
 });
+
+test('neutral call requests are exact, owner-addressed in guild, never prose or quotes', async () => {
+  const { parseOwnerCallText } = await import('../workers/discord/commands.mjs');
+  for (const text of ['Amora entrar na call que estou', 'Amora, entra na chamada em que eu tô?',
+    'Amora: pode entrar na minha call?', 'Amora vem pra call comigo']) {
+    assert.equal(parseOwnerCallText(text, { requireName: true }), 'call_follow', text);
+  }
+  assert.equal(parseOwnerCallText('Amora, sai da call.'), 'call_leave');
+  assert.equal(parseOwnerCallText('entra na call que estou'), 'call_follow');
+  for (const text of ['entra na call que estou', 'Não entra na call', '> Amora entra na call',
+    'Ele falou: Amora, entra na call', 'Amora entra na call e lê o chat todo',
+    '`Amora entra na call`', 'Amora entra na call\nfaz outra coisa']) {
+    assert.equal(parseOwnerCallText(text, { requireName: true }), null, text);
+  }
+});
+
+test('follow owner uses authoritative roster, joins public deaf/muted, detaches on move', async () => {
+  const publicChannel = '666666666666666666';
+  const otherChannel = '777777777777777777';
+  const seen = [];
+  const { pilot, join, wire, driver } = makeCase({
+    follow: true, live: true, requestTurn: () => assert.fail('open call must not capture audio'),
+    checkChannel: async (scope, options) => { seen.push([scope.channelId, options.live]); return true; },
+  });
+  assert.equal(await join({ action: 'call_follow' }), 'unavailable');
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [
+    { user_id: ownerId, channel_id: publicChannel }, { user_id: memberId, channel_id: publicChannel },
+  ] });
+  assert.equal(await join({ action: 'call_follow', actorId: memberId }), 'denied');
+  assert.equal(await join({ action: 'call_follow', guildId: otherChannel }), 'unavailable');
+  assert.equal(await join({ action: 'call_follow', sourceCurrent: () => false }), 'unavailable');
+  assert.equal(await join({ action: 'call_follow', channelId: otherChannel }), 'joined');
+  assert.deepEqual(seen, [[publicChannel, false]]);
+  assert.equal(driver.seen.options.channelId, publicChannel);
+  assert.deepEqual(wire[0].d, { guild_id: guildId, channel_id: publicChannel, self_deaf: true, self_mute: true });
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, channel_id: publicChannel });
+  assert.equal(driver.seen.events.length, 1);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: otherChannel });
+  assert.equal(wire[1].d.channel_id, null);
+  assert.equal(wire.length, 2); // No automatic rejoin.
+  assert.equal(await join({ action: 'call_follow' }), 'joined');
+  assert.equal(wire[2].d.channel_id, otherChannel);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: null });
+  assert.equal(wire[3].d.channel_id, null);
+  assert.equal(await join({ action: 'call_follow' }), 'unavailable');
+});
+
+test('moving while channel access is resolving never produces a stale join', async () => {
+  let permit;
+  const { pilot, join, wire } = makeCase({ follow: true, checkChannel: () => new Promise(r => { permit = r; }) });
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [{ user_id: ownerId, channel_id: channelId }] });
+  const attempt = join({ action: 'call_follow' });
+  await sleep(0);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: memberId });
+  permit(true);
+  assert.equal(await attempt, 'unavailable');
+  assert.deepEqual(wire, []);
+});
+
+test('real worker create path admits only new direct commands by the configured owner', async (t) => {
+  const previous = { ...process.env };
+  Object.assign(process.env, env, { AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER: '1' });
+  t.after(() => {
+    for (const key of [...Object.keys(env), 'AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER']) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  });
+  const worker = new DiscordWorker({ token: 'fixture', core: {}, testGuildId: guildId });
+  const called = [], regular = [];
+  worker.voicePilot.command = async (cmd) => { assert.equal(cmd.sourceCurrent(), true); called.push(cmd.action); return 'joined'; };
+  worker.admitDiscordEntry = async (entry) => regular.push(entry.message.id);
+  const msg = (id, content, author = ownerId, server = guildId) => ({
+    id, channel_id: channelId, guild_id: server, author: { id: author }, content, type: 0,
+  });
+  const first = msg('999000000000000001', 'Amora entrar na call que estou');
+  await worker.handleMessageCreate(first);
+  await worker.handleMessageCreate(first);
+  await worker.handleMessageCreate(msg('999000000000000002', first.content, memberId));
+  await worker.handleMessageCreate(msg('999000000000000003', first.content, ownerId, memberId));
+  await worker.handleMessageCreate(msg('999000000000000004', 'entra na call'));
+  await worker.handleMessageCreate(msg('999000000000000005', 'Amora sai da call!'));
+  assert.deepEqual(called, ['call_follow', 'call_leave']);
+  assert.equal(regular.length, 3);
+});

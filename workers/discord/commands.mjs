@@ -58,8 +58,21 @@ export function parseDiscordAmoraInteraction(interaction, { voicePilot = false, 
     interactionId: String(interaction.id),
     interactionToken: String(interaction.token),
     guildId: interaction.guild_id ? String(interaction.guild_id) : null,
-    channelId: interaction.channel_id ? String(interaction.channel_id) : null,
+    channelId: interaction.channel_id || interaction.channel?.id ? String(interaction.channel_id || interaction.channel.id) : null,
   };
+}
+
+// Match a small anchored grammar. No dialogue model or quoted text can execute a call action.
+export function parseOwnerCallText(content, { requireName = false } = {}) {
+  if (typeof content !== 'string' || content.length > 140) return null;
+  const text = content.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/[ \t]+/g, ' ');
+  if (requireName && !/^amora[,:]? /.test(text)) return null;
+  const head = /^(?:amora[,:]? )?(?:por favor[,:]? )?/;
+  const command = text.replace(head, '').replace(/[.!?]+$/, '');
+  if (/^(?:entra|entre|entrar|vem|venha|venha para a|pode entrar) (?:na |pra |para a )?(?:call|chamada)(?: (?:em )?que (?:eu )?(?:estou|to|tou)| (?:comigo|em que eu estiver))?$/.test(command)
+      || /^(?:entra|entre|entrar|pode entrar) (?:na minha call|na minha chamada)$/.test(command)) return 'call_follow';
+  if (/^(?:sai|saia|sair|pode sair) (?:da call|da chamada)$/.test(command)) return 'call_leave';
+  return null;
 }
 
 export function discordDeferredInteractionResponse({ ephemeral = true } = {}) {

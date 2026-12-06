@@ -28,6 +28,7 @@ export class LiveCallRoster {
     if (changed) this.revision++;
     return changed;
   }
+  ownerChannel() { return this.states?.get(this.config?.ownerId) ?? null; }
   solo(botId) {
     if (!this.states || this.states.get(this.config.ownerId) !== this.config.channelId) return false;
     return [...this.states].every(([user, channel]) => channel !== this.config.channelId

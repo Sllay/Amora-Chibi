@@ -5,6 +5,7 @@ import {
   discordDeferredInteractionResponse,
   discordInteractionEdit,
   parseDiscordAmoraInteraction,
+  parseOwnerCallText,
 } from './commands.mjs';
 import { DiscordRestClient } from './http.mjs';
 import {
@@ -121,6 +122,7 @@ export class DiscordWorker {
     this.registeredCommandGuild = null;
     this.voicePilot = new DiscordVoicePilot({
       config: discordVoicePilotConfig(process.env, this.testGuildId),
+      follow: this.accountScope === 'primary' && process.env.AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER === '1',
       live: this.accountScope === 'primary' && this.remoteProcessingAllowed && process.env.AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED === '1',
       requestTurn: async (payload) => this.core.discordCallTurn(payload),
       playback: process.env.AMORA_DISCORD_VOICE_PILOT_PLAYBACK_ENABLED === '1',
@@ -267,7 +269,7 @@ export class DiscordWorker {
     this.ready = false;
     const code = Number(event?.code || 0);
 
-    if (this.voicePilot.live || NON_RESUMABLE_GATEWAY_CLOSE_CODES.has(code)) this.clearResumeState();
+    if (this.voicePilot.live || this.voicePilot.follow || NON_RESUMABLE_GATEWAY_CLOSE_CODES.has(code)) this.clearResumeState();
     if (TERMINAL_GATEWAY_CLOSE_CODES.has(code)) {
       this.clearResumeState();
       this.terminalGatewayError = `GATEWAY_CLOSE_${code}`;
@@ -292,7 +294,7 @@ export class DiscordWorker {
     this.voicePilot.resetGateway();
     if (!this.socket) return;
     safeLog('DISCONNECT', reason);
-    if (this.voicePilot.live) this.clearResumeState();
+    if (this.voicePilot.live || this.voicePilot.follow) this.clearResumeState();
     const socket = this.socket;
     this.ready = false;
     this.clearHeartbeat();
@@ -461,7 +463,7 @@ export class DiscordWorker {
     if (this.reconnectRequested) return;
     this.reconnectRequested = true;
     safeLog('RECONNECT', reason);
-    if (this.voicePilot.live) this.clearResumeState();
+    if (this.voicePilot.live || this.voicePilot.follow) this.clearResumeState();
     this.voicePilot.resetGateway();
     const socket = this.socket;
     this.socket = null;
@@ -923,7 +925,33 @@ export class DiscordWorker {
     }
     const entry = this.runtime.recordCreate(message);
     if (!entry || entry.duplicate) return;
+    if (await this.runOwnerCallText(entry)) return;
     await this.admitDiscordEntry(entry, { revision: entry.revision });
+  }
+
+  async runOwnerCallText(entry) {
+    const { message } = entry;
+    const pilot = this.voicePilot;
+    if (!pilot.follow || message.author?.id !== pilot.config.ownerId || message.webhook_id
+        || (message.guild_id && message.guild_id !== pilot.config.guildId)
+        || (message.type !== undefined && message.type !== 0)
+        || message.message_reference || message.attachments?.length || message.sticker_items?.length) return false;
+    const action = parseOwnerCallText(message.content, { requireName: !!message.guild_id });
+    if (!action) return false;
+    const socket = this.socket;
+    const botId = this.botUserId;
+    const isCurrent = () => !!socket && this.socket === socket && this.ready && !this.stopped
+      && this.botUserId === botId && socket.readyState === WebSocket.OPEN;
+    const sourceCurrent = () => {
+      const state = this.runtime.state?.(message.channel_id, message.id);
+      return !!state && !state.deleted && state.revision === entry.revision;
+    };
+    const outcome = await pilot.command({ action, guildId: pilot.config.guildId,
+      channelId: message.channel_id, actorId: message.author.id, sourceCurrent }, {
+      botId, isCurrent, send: (payload) => this.sendVoiceGateway(payload),
+    });
+    safeLog('DISCORD_OWNER_CALL_COMMAND', `action=${action} outcome=${outcome}`);
+    return true;
   }
 
   async handleMessageUpdate(partial) {
