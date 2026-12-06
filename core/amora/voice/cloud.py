@@ -23,6 +23,7 @@ from .tts import GeminiStreamingTTS, VoiceEngine, VoiceRenderRequest, VoiceUnava
 
 FISH_API_URL = "https://api.fish.audio/v1/tts"
 FISH_FREE_MODEL = "s2.1-pro-free"
+FISH_S3_FREE_MODEL = "s3-pro-free"
 AMORA_CLOUD_VOICE_ID = "AMORA_GOLD_REFERENCE_V1"
 CLOUD_AUDIO_POSTPROCESSING = "none"
 MAX_CLOUD_AUDIO_BYTES = 16 * 1024 * 1024
@@ -196,12 +197,14 @@ class FishGeminiVoiceBackend:
 
     def render_fish_only(
         self, item: SpeechUtterance, *, max_bytes: int = MAX_CLOUD_AUDIO_BYTES,
+        use_s3_free: bool = False,
     ) -> LocalVoiceAudio:
         """Render the configured free clone without switching providers or voices."""
         self._validate_item(item)
         try:
             return self._render_fish(
                 item, max_bytes=min(max_bytes, MAX_CLOUD_AUDIO_BYTES), expose_error_body=False,
+                model=FISH_S3_FREE_MODEL if use_s3_free else FISH_FREE_MODEL,
             )
         except _ProviderFailure:
             raise LocalVoiceUnavailable("FISH_TTS_UNAVAILABLE") from None
@@ -387,7 +390,7 @@ class FishGeminiVoiceBackend:
 
     def _render_fish(
         self, item: SpeechUtterance, *, max_bytes: int = MAX_CLOUD_AUDIO_BYTES,
-        expose_error_body: bool = True,
+        expose_error_body: bool = True, model: str = FISH_FREE_MODEL,
     ) -> LocalVoiceAudio:
         key = self.secrets.get("FISH_API_KEY")
         if not key or not self.reference_id:
@@ -403,7 +406,7 @@ class FishGeminiVoiceBackend:
                 headers={
                     "Authorization": f"Bearer {key}",
                     "Content-Type": "application/json",
-                    "model": FISH_FREE_MODEL,
+                    "model": model,
                 },
                 json=self._fish_payload(item, audio_format="wav"),
             ) as response:

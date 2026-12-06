@@ -195,3 +195,40 @@ def test_fish_streaming_pcm_wav_is_finalized_without_relaxing_corrupt_audio_chec
         finalize_fish_streaming_wav(unfinished[:-1])
     with pytest.raises(ValueError, match="DISCORD_VOICE_WAV_INCOMPLETE"):
         finalize_fish_streaming_wav(unfinished[:40] + b"\xFF" * 4 + pcm)
+
+
+def test_s3_free_only_for_opted_in_native_dm_and_no_paid_fallback(core, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    from amora.messaging import discord_voice
+    from amora.messaging.discord_voice_ingress import NOTE_OK, VOICE_INGEST
+
+    core.secrets.set("FISH_API_KEY", "fish-test")
+    gemini = FakeGemini()
+    calls = []
+    fail = False
+
+    def fish(request):
+        payload = json.loads(request.content)
+        calls.append((request.headers["model"], payload["reference_id"], payload["latency"]))
+        return httpx.Response(429 if fail else 200, content=b"" if fail else _wav())
+
+    def backend(secrets, **kwargs):
+        return FishGeminiVoiceBackend(secrets, reference_id="same-clone-v2", gemini=gemini,
+                                     transport=httpx.MockTransport(fish), **kwargs)
+
+    monkeypatch.setattr(discord_voice, "FishGeminiVoiceBackend", backend)
+    note = SimpleNamespace(text="Oi, tudo bem?", created_at=core.clock.now(), metadata={VOICE_INGEST: NOTE_OK})
+    command = SimpleNamespace(text=note.text, created_at=note.created_at)
+    monkeypatch.setenv("AMORA_DISCORD_DM_AUDIO", "1")
+    monkeypatch.delenv("AMORA_DISCORD_DM_FISH_S3_PILOT", raising=False)
+    assert discord_voice.render_attachment(note, core.secrets) == _wav()
+    monkeypatch.setenv("AMORA_DISCORD_DM_FISH_S3_PILOT", "1")
+    assert discord_voice.render_attachment(command, core.secrets) == _wav()
+    assert discord_voice.render_attachment(note, core.secrets) == _wav()
+    fail = True
+    with pytest.raises(LocalVoiceUnavailable, match="^FISH_TTS_UNAVAILABLE$"):
+        discord_voice.render_attachment(note, core.secrets)
+    assert calls == [(model, "same-clone-v2", "balanced") for model in
+                     ("s2.1-pro-free", "s2.1-pro-free", "s3-pro-free", "s3-pro-free")]
+    assert not gemini.calls
