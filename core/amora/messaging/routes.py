@@ -26,7 +26,7 @@ from .visual_routes import register_visual_enrichment_routes
 
 
 from .delivery_segments import DeliverySegmentRequest
-from . import discord_voice
+from . import discord_voice, discord_voice_ingress
 
 
 class VoiceAttachmentClaim(BaseModel):
@@ -94,9 +94,13 @@ def register_messaging_routes(app, core, require_auth) -> None:
     register_realtime_routes(app,core,require_auth)
     install_remote_storage_probe()
 
+    voice_ingress = discord_voice_ingress.DiscordVoiceIngress(core)
+
     @app.post("/v1/messaging/worker/inbound", dependencies=[Depends(require_auth)])
-    async def messaging_inbound(message: InboundMessage):
+    async def messaging_inbound(message: InboundMessage, request: Request):
         try:
+            if message.incoming_voice_note is not None:
+                return await voice_ingress.receive(message, getattr(request.state, "security_role", None))
             return await core.messaging.receive(message)
         except InboundGenerationBusy:
             raise HTTPException(status_code=503, detail="INBOUND_GENERATION_BUSY") from None
@@ -160,6 +164,13 @@ def register_messaging_routes(app, core, require_auth) -> None:
                     entity_id="PERSON_BK", identifier_type="discord_user_id",
                     external_actor_id=source.sender_external_id, account_scope=item.account_scope)):
             return None
+        if item.metadata.get(discord_voice_ingress.VOICE_INGEST) == discord_voice_ingress.NOTE_OK:
+            if (not discord_voice_ingress.enabled()
+                    or source.metadata.get(discord_voice_ingress.VOICE_INGEST) != discord_voice_ingress.NOTE_OK):
+                return None
+            return item
+        if not discord_voice.enabled():
+            return None
         topic = discord_voice.request_topic(source.text)
         if topic is None or (topic == "" and item.text != discord_voice.VOICE_SAMPLE_TEXT):
             return None
@@ -170,7 +181,7 @@ def register_messaging_routes(app, core, require_auth) -> None:
         nonlocal voice_active
         if getattr(request.state, "security_role", None) != "messaging":
             raise HTTPException(status_code=403, detail="DISCORD_VOICE_WORKER_REQUIRED")
-        if not discord_voice.enabled():
+        if not (discord_voice.enabled() or discord_voice_ingress.enabled()):
             raise HTTPException(status_code=503, detail="DISCORD_VOICE_DISABLED")
         store = core.messaging_store
         item = await asyncio.to_thread(current_voice_item, message_id, payload)

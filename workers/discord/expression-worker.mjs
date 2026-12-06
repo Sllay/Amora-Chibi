@@ -93,6 +93,7 @@ export class DiscordExpressionWorker extends DiscordWorker {
   }
 
   async handleMessageCreate(message) {
+    if (!message?.guild_id) return super.handleMessageCreate(message);
     return super.handleMessageCreate(await this.enrichWithStickerCatalog(message));
   }
 

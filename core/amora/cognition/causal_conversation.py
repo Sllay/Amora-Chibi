@@ -148,7 +148,8 @@ def causal_partition(request, messages, *, allowed):
             return history, followups, "detail_superseded"
         if kind not in {"correction", "continuation"} or not literal or len(literal) > remaining:
             break
-        group_prefix = group_prefix and groupable_statement(literal)
+        group_prefix = (group_prefix and m.metadata.get("input_modality") != "discord_voice_transcript"
+                        and groupable_statement(literal))
         followups.append({"turn_id": ident, "observed_at": at.isoformat(),
                           "relation_hint": kind, "literal_text": literal,
                           "independent_reply_still_pending": not group_prefix})

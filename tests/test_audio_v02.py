@@ -122,3 +122,26 @@ async def test_groq_stt_requires_secret(tmp_path) -> None:
         await GroqWhisperSTT(SecretStore(tmp_path / "secrets")).transcribe(
             AudioSegment(path=audio)
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [[], {"text": None}, {"text": "literal", "segments": None}])
+async def test_groq_native_voice_rejects_invalid_provider_envelopes(tmp_path, payload):
+    from amora.audio.stt import SttError
+
+    secrets = SecretStore(tmp_path / "secrets")
+    secrets.set("GROQ_API_KEY", "fake-token")
+    calls = []
+
+    async def handler(request):
+        body = await request.aread()
+        assert b'filename="voice-message.ogg"' in body
+        assert b"Content-Type: audio/ogg" in body
+        assert b"SYNTHETIC-VOICE" in body
+        calls.append(request.url)
+        return httpx.Response(200, json=payload)
+
+    stt = GroqWhisperSTT(secrets, transport=httpx.MockTransport(handler))
+    with pytest.raises(SttError, match="invalid transcription"):
+        await stt.transcribe_discord_opus(b"SYNTHETIC-VOICE")
+    assert len(calls) == 1

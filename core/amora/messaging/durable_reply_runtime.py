@@ -25,7 +25,7 @@ from amora.cognition.speech import SpeechSegmenter
 from amora.events import PrivacyScope
 from amora.web_tools import parse_web_intent
 from .explicit_memory import is_verified_owner
-from . import discord_voice
+from . import discord_voice, discord_voice_ingress
 from .generation_lifecycle import InboundGenerationBusy, InboundGenerationLost
 from .models import AttentionDecision, ChannelType, InboundMessage, InboundResult, RoutingAction
 from .reply_jobs import ReplyJobRepository, ReplyReason
@@ -128,7 +128,10 @@ class DurableReplyRuntime:
             self.wake.set()
 
     def eligible(self, message, decision):
-        # Pilot scope: pure text, verified owner DM, explicit remote consent.
+        voice = message._discord_voice_ingest == discord_voice_ingress.NOTE_OK
+        if voice and not discord_voice_ingress.enabled():
+            return False
+        # Verified, consented owner DM; audio arrives here as transcript only.
         # Web operations and native media/expressions remain legacy until their
         # independently recoverable contracts are implemented. No raw bytes,
         # signed URLs or native expression catalog in the recovery descriptor.
@@ -137,13 +140,13 @@ class DurableReplyRuntime:
             and message.channel_type == ChannelType.DM
             and message.privacy_scope == PrivacyScope.PERSONAL
             and message.remote_processing_allowed and message.text.strip()
-            and not message.attachments and not message.incoming_image and not message.incoming_images
+            and (voice or not message.attachments) and not message.incoming_image and not message.incoming_images
             and not message.expressions and not message.incoming_image_status
             and len(message.sender_identifiers) == 1
             and message.sender_identifiers[0].identifier_type == "discord_user_id"
-            and parse_web_intent(message.text) is None
-            and not (discord_voice.enabled() and discord_voice.request_topic(message.text) is not None)
-            and visual_reference_intent(message) is None
+            and (voice or (parse_web_intent(message.text) is None
+                and not (discord_voice.enabled() and discord_voice.request_topic(message.text) is not None)
+                and visual_reference_intent(message) is None))
             and is_verified_owner(self.service.attention.profiles, message,
                                   decision.speaker_entity_id))
 
@@ -260,6 +263,10 @@ class DurableReplyRuntime:
             timestamp=row["timestamp"], privacy_scope=PrivacyScope.PERSONAL,
             remote_processing_allowed=True,
         )
+        if audit_meta.get(discord_voice_ingress.VOICE_INGEST) == discord_voice_ingress.NOTE_OK:
+            if audit_meta.get("attachment_count") != 1 or metadata.get("input_modality") != "discord_voice_transcript":
+                raise ValueError("DURABLE_VOICE_SOURCE_MISMATCH")
+            message._discord_voice_ingest = discord_voice_ingress.NOTE_OK
         if (str(self.service._turn_id(message)) != claim.turn_id
                 or self.service._session_ref(message) != claim.session_id
                 or row["input_session"] != claim.session_id
@@ -321,7 +328,8 @@ class DurableReplyRuntime:
                     and await self.call("renew", claim))
         from amora.cognition.causal_conversation import (composition_window, causal_partition,
             GROUP_RELATED_TURN, grouping_enabled)
-        window = composition_window(request.text)
+        voice = message._discord_voice_ingest == discord_voice_ingress.NOTE_OK
+        window = 0 if voice else composition_window(request.text)
         age = max(0.0, (self.service.clock.now() - message.timestamp).total_seconds())
         if claim.attempts == 1 and window > age:
             await asyncio.sleep(window - age)
@@ -350,10 +358,10 @@ class DurableReplyRuntime:
         token = DURABLE_REALIZATION.set(claim.turn_id)
         guard_token = DURABLE_AUTHORIZATION.set(live_guard)
         causal_token = DURABLE_CAUSAL_CHECK.set(causal_check)
-        group_token = GROUP_RELATED_TURN.set(claim.turn_id if grouping_enabled() and claim.attempts<=3 else None)
+        group_token = GROUP_RELATED_TURN.set(claim.turn_id if not voice and grouping_enabled() and claim.attempts<=3 else None)
         self.service._active_dm_progress.add(claim.turn_id)
         from amora.cognition.realtime_candidates import CANDIDATE_SINK
-        bridge=self.service.realtime_bridge
+        bridge = None if voice else self.service.realtime_bridge
         draft=None
         sink_token=None
         completed=False
@@ -395,7 +403,7 @@ class DurableReplyRuntime:
                         raise DeferredRealization(["DURABLE_AUTHORIZATION_LOST"])
                 from contextlib import nullcontext
                 from amora.cognition.providers_oneaiapikey import grant_verified_owner_dm, oneai_owner_dm_enabled
-                limited_dm = (oneai_owner_dm_enabled() and current.text == message.text
+                limited_dm = (not voice and oneai_owner_dm_enabled() and current.text == message.text
                               and not message.attachments)
                 try:
                     with grant_verified_owner_dm(current.turn_id, message.text, live_guard) if limited_dm else nullcontext():
@@ -521,6 +529,7 @@ class DurableReplyRuntime:
                 return
             from amora.cognition.fiction_scene import SCENE_KEY
             request._fiction_authorized = SCENE_KEY in request.metadata
+            voice = message._discord_voice_ingest == discord_voice_ingress.NOTE_OK
             published = None
             # A queued/confirmed first section is sticky even if an operator
             # turns off new early publications while this job is waiting.
@@ -560,7 +569,7 @@ class DurableReplyRuntime:
                 try:
                     plan = await self._generate(claim, message, request)
                 except DetailQuotaWait as wait:
-                    if published is None and early_sections_enabled() and self.authorize(message, request) is not None:
+                    if not voice and published is None and early_sections_enabled() and self.authorize(message, request) is not None:
                         await self._publish_detail_section(claim, message, decision, initial_snapshot, wait)
                     raise
                 finally:
@@ -581,6 +590,9 @@ class DurableReplyRuntime:
                               "cognitive_reason_codes": plan.reason_codes,
                               "remote_processing_allowed": True, "transport_revision": message.transport_revision,
                               "delivery_message_id": message.message_id,
+                              **({discord_voice.VOICE_REQUEST: True,
+                                  discord_voice_ingress.VOICE_INGEST: discord_voice_ingress.NOTE_OK}
+                                 if voice else {}),
                               "durable_native_hash": self.service._hash(message.native_source_message_id),
                               "causal_snapshot": plan.metadata.get("causal_snapshot",initial_snapshot),
                               **({"causal_group_members": plan.metadata["causal_group_members"]}
