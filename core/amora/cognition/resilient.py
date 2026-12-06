@@ -372,15 +372,16 @@ class CognitiveEngine(HardenedCognitiveEngine):
         descriptor: ProviderDescriptor,
         remaining_requests: int | None,
         remaining_tokens: int | None,
+        *, reset_after_seconds: float = 60,
     ) -> None:
         self._provider_failures.pop(descriptor.name, None)
         self._provider_cooldowns.pop(descriptor.name, None)
         if remaining_requests is not None and remaining_requests <= 0:
             self.router.set_quota(descriptor.name, 0.0)
-            self._provider_cooldowns[descriptor.name] = self.clock.now() + timedelta(seconds=60)
+            self._provider_cooldowns[descriptor.name] = self.clock.now() + timedelta(seconds=reset_after_seconds)
         elif remaining_tokens is not None and remaining_tokens <= 0:
             self.router.set_quota(descriptor.name, 0.0)
-            self._provider_cooldowns[descriptor.name] = self.clock.now() + timedelta(seconds=60)
+            self._provider_cooldowns[descriptor.name] = self.clock.now() + timedelta(seconds=reset_after_seconds)
         else:
             self.router.set_quota(descriptor.name, None)
 

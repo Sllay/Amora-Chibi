@@ -1095,6 +1095,7 @@ export class DiscordWorker {
       throw new Error('DISCORD_DELIVERY_CHECKPOINT_INVALID');
     }
     const path = `/channels/${encodeURIComponent(item.conversation_id)}/messages`;
+    let previousMessageId = receipts.at(-1) ?? null;
     for (let index = receipts.length; index < chunks.length; index++) {
       if (!this.validateCausalGroup(item)) {
         await this.core.cancelOutbound(item.id,'DISCORD_GROUP_SOURCE_STALE');
@@ -1104,8 +1105,11 @@ export class DiscordWorker {
       await this.core.ackOutbound(item.id,{sent:false,segment});
       let created;
       try {
+        const previousExists = previousMessageId
+          && this.runtime.state(item.conversation_id, previousMessageId)?.deleted !== true;
         created = await this.rest.request(path,{method:'POST',body:discordReplyPayload(chunks[index],{
-          firstChunk:index===0,replyToMessageId:item.reply_to_message_id,nonce:discordNonce(item.id,index),
+          replyToMessageId: index > 0 && previousExists ? previousMessageId : item.reply_to_message_id,
+          nonce: discordNonce(item.id, index),
         })});
       } catch (error) {
         if (!isDefinitiveDiscordSendFailure(error)) throw error;
@@ -1120,6 +1124,8 @@ export class DiscordWorker {
       this.runtime.rememberBotMessage(created);
       await this.core.ackOutbound(item.id,{sent:true,externalMessageId:String(created.id),
         segment:{...segment,phase:'confirm'}});
+      // Only chain to messages whose external receipt the Core accepted.
+      previousMessageId = String(created.id);
     }
     safeLog('OUTBOUND_SEGMENTS_SENT');
   }
@@ -1243,11 +1249,13 @@ export class DiscordWorker {
       else chunks.push(note.trim());
     }
     let firstMessageId = null;
+    let previousMessageId = null;
     for (let index = 0; index < chunks.length; index += 1) {
       if (!this.validateCausalGroup(item)) throw new Error('DISCORD_GROUP_SOURCE_STALE');
+      const previousExists = previousMessageId
+        && this.runtime.state(item.conversation_id, previousMessageId)?.deleted !== true;
       const payload = discordReplyPayload(chunks[index], {
-        replyToMessageId: item.reply_to_message_id,
-        firstChunk: index === 0,
+        replyToMessageId: index > 0 && previousExists ? previousMessageId : item.reply_to_message_id,
         nonce: discordNonce(item.id, index),
       });
       const messagePath = `/channels/${encodeURIComponent(item.conversation_id)}/messages`;
@@ -1296,6 +1304,8 @@ export class DiscordWorker {
       }
       if (created?.id && created?.channel_id) this.runtime.rememberBotMessage(created);
       if (!firstMessageId) firstMessageId = created?.id || null;
+      previousMessageId = /^[0-9]{17,20}$/.test(String(created?.id || ''))
+        && String(created?.channel_id) === String(item.conversation_id) ? String(created.id) : null;
       const attachmentConfirmed = created?.id && String(created?.channel_id) === String(item.conversation_id)
         && Array.isArray(created.attachments) && created.attachments.find(
           (entry) => entry?.id && entry?.filename === screenshot?.filename

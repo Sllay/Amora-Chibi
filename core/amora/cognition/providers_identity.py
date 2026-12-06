@@ -645,6 +645,7 @@ def _parse_responses_json(root: dict[str, object], *, error_message: str) -> dic
 
 
 def _responses_usage(root: dict[str, object], response: Any) -> dict[str, object]:
+    from .provider_quota import groq_reset_seconds
     usage = root.get("usage") if isinstance(root.get("usage"), dict) else {}
     return {
         "input_tokens": usage.get("input_tokens"),
@@ -652,6 +653,8 @@ def _responses_usage(root: dict[str, object], response: Any) -> dict[str, object
         "status_code": response.status_code,
         "remaining_requests": response.headers.get("x-ratelimit-remaining-requests"),
         "remaining_tokens": response.headers.get("x-ratelimit-remaining-tokens"),
+        "reset_requests_seconds": groq_reset_seconds(response.headers.get("x-ratelimit-reset-requests")),
+        "reset_tokens_seconds": groq_reset_seconds(response.headers.get("x-ratelimit-reset-tokens")),
         "transport": "responses",
         "instructions_separate": True,
     }

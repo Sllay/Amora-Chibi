@@ -658,3 +658,31 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   diálogo. Sem mudança de personalidade, autorização de ações, memória
   persistente ou configuração de providers. Testes do Core e do payload
   são offline; repetir o caso no Discord depois de publicar.
+
+### Cota de diálogo e continuidade Discord — incremento inicial
+
+- Produção base `2651cc2`: os dois casos curtos foram entregues pelo
+  Gemini. O Groq/Qwen foi selecionado e barrado localmente antes do envio;
+  o log anterior não discriminava limite em bytes, em tokens ou ambos.
+- Projeção compacta deduplica registros de rota literalmente idênticos,
+  sem retirar fala, ordem, papéis ou status distintos. O limite de 40.000
+  bytes e os orçamentos não foram ampliados. O journal e o log permitem
+  distinguir a estimativa de tokens, a reserva de saída e o corpo medido
+  sem registrar o conteúdo. A economia não certifica as duas cenas live.
+- Geração longa: rascunho de seção continua privado até a validação
+  completa. Espera usa reset válido informado pelo Groq (ou fallback
+  conservador), sem prender o worker durante o cooldown. O checkpoint
+  inclui entrada, histórico, correções e revisão; para pedido técnico
+  sem dependência de horário, não expira só por mudar o relógio atual.
+- Entrega: a primeira parte responde ao original; as próximas usam o
+  último recibo Discord confirmado no mesmo canal. O Core continua
+  registrando ordinais e leases, sem repetir prefixo confirmado. Se a
+  mensagem anterior estiver sabidamente deletada, usar a original. Se
+  o Discord perdeu a referência sem evento conhecido, permite envio
+  sem referência; não tenta um segundo POST não comprovado. Sem ping.
+- Limite explícito: recuperar rascunho e recuperar entrega são coisas
+  diferentes. Este incremento ainda **não** despacha a seção 1 enquanto
+  a seção 2 aguarda cota. A próxima etapa precisa de checkpoint de
+  publicação em paralelo ao job de geração, com fence transacional por
+  sessão, validação de correção posterior e retomada sem duplicação.
+  Nenhuma migration, flag nova ou mudança live nesta etapa.

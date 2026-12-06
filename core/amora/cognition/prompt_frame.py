@@ -365,15 +365,19 @@ def render_turn_frame(context: CognitiveContext, *, compact_acir: bool = False) 
         # Deduplicate identical projection records, never distinct provenance,
         # literal conversation turns, correction evidence or canonical storage.
         state = frame["canonical_state"]
-        for field in ("memories","world_claims","reason_codes"):
+        scene = frame["social_scene"]
+        for block, field in (
+            (state, "memories"), (state, "world_claims"), (state, "reason_codes"),
+            (scene, "recent_turn_routes"),
+        ):
             seen = set()
             unique = []
-            for item in state[field]:
-                key = json.dumps(item,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+            for item in block[field]:
+                key = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 if key not in seen:
                     unique.append(item)
                     seen.add(key)
-            state[field] = unique
+            block[field] = unique
     if compact_acir and acir is not None and plan.get("input_acir") == acir:
         reference = {"same_as": "current_turn.acir"}
         if len(json.dumps(acir, ensure_ascii=False)) > len(json.dumps(reference)):

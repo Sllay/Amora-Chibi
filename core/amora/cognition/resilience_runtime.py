@@ -109,8 +109,11 @@ class CognitiveEngine(IdentityAwareCognitiveEngine):
         descriptor,
         remaining_requests: int | None,
         remaining_tokens: int | None,
+        *, reset_after_seconds: float = 60,
     ) -> None:
-        super()._provider_succeeded(descriptor, remaining_requests, remaining_tokens)
+        super()._provider_succeeded(
+            descriptor, remaining_requests, remaining_tokens, reset_after_seconds=reset_after_seconds,
+        )
         # A successful HALF_OPEN probe closes the circuit. If the success response
         # simultaneously reports exhausted quota, preserve the quota cooldown as
         # OPEN rather than immediately routing more work to that provider.
