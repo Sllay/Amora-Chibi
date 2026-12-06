@@ -12,6 +12,7 @@ from amora.models import ProviderClass, ProviderDescriptor, TaskClass
 from amora.secrets import SecretStore
 
 from .models import CognitiveContext
+from .provider_prompt import ProviderPrompt
 from .reflection_contract import (
     is_memory_only, memory_input, memory_instructions, memory_schema, validate_memory_extraction,
 )
@@ -53,86 +54,10 @@ def _system_prompt(base: str) -> str:
     )
 
 
-def _canonical_state_payload(context: CognitiveContext) -> dict[str, object]:
-    payload = dict(BaseGroqCognitiveProvider._context_payload(context))
-    # Literal conversation history is rendered with provider-native roles below.
-    # Keeping it out of the state blob prevents the model from treating old Amora
-    # wording as generic state/examples to imitate.
-    payload.pop("recent_messages", None)
-    return payload
-
-
-def _canonical_state_text(context: CognitiveContext) -> str:
-    return (
-        "ESTADO CANÔNICO SELECIONADO:\n"
-        + json.dumps(_canonical_state_payload(context), ensure_ascii=False, separators=(",", ":"))
-    )
-
-
-def _dialogue_plan_text(context: CognitiveContext) -> str:
-    return (
-        "PLANO SEMÂNTICO LOCAL — AUTORITATIVO:\n"
-        + json.dumps(context.dialogue_plan, ensure_ascii=False, separators=(",", ":"))
-    )
-
-
-def _dialogue_turns(context: CognitiveContext) -> list[tuple[str, str]]:
-    """Project persisted history into real conversational roles.
-
-    Multiple speech segments emitted by Amora in the same cognitive turn are
-    recombined into one assistant turn. The current turn is excluded defensively
-    even if a caller supplies an older/pre-fix snapshot containing it.
-    """
-    grouped: list[tuple[str, str, str]] = []
-    current_turn = str(context.turn_id)
-    for item in context.recent_messages:
-        turn_id = str(item.get("turn_id") or "")
-        if turn_id == current_turn:
-            continue
-        text = str(item.get("text") or "").strip()
-        if not text:
-            continue
-        role = "assistant" if item.get("speaker_id") == "ENTITY_AMORA" else "user"
-        if grouped and grouped[-1][0] == role and grouped[-1][1] == turn_id:
-            previous_role, previous_turn, previous_text = grouped[-1]
-            grouped[-1] = (previous_role, previous_turn, f"{previous_text} {text}".strip())
-        else:
-            grouped.append((role, turn_id, text))
-    return [(role, text) for role, _, text in grouped]
-
-
-def _context_text(context: CognitiveContext, *, instruction: str) -> str:
-    return (
-        "ESTADO CANÔNICO SELECIONADO:\n"
-        + json.dumps(BaseGroqCognitiveProvider._context_payload(context), ensure_ascii=False, separators=(",", ":"))
-        + "\n\nENTRADA/OBJETIVO DO TURNO:\n"
-        + context.user_text
-        + "\n\n"
-        + instruction
-    )
-
-
 class GroqCognitiveProvider(BaseGroqCognitiveProvider):
     @staticmethod
     def _system_prompt() -> str:
         return _system_prompt(BaseGroqCognitiveProvider._system_prompt())
-
-    def _messages(self, context: CognitiveContext) -> list[dict[str, str]]:
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    self._system_prompt()
-                    + "\n\n"
-                    + _canonical_state_text(context)
-                    + "\n\n"
-                    + _dialogue_plan_text(context)
-                ),
-            }
-        ]
-        messages.extend({"role": role, "content": text} for role, text in _dialogue_turns(context))
-        messages.append({"role": "user", "content": context.user_text})
-        return messages
 
     async def propose(self, context: CognitiveContext) -> dict[str, object]:
         """Return bounded structured proposals; never canonical state mutations."""
@@ -141,10 +66,9 @@ class GroqCognitiveProvider(BaseGroqCognitiveProvider):
             raise ProviderError("GROQ_API_KEY is not configured")
         payload = {
             "model": self.model,
-            "messages": [
-                {"role": "system", "content": self._system_prompt() + " " + _REFLECTION_INSTRUCTION},
-                {"role": "user", "content": _context_text(context, instruction="Produza apenas propostas estruturadas sujeitas aos gates locais.")},
-            ],
+            "messages": ProviderPrompt.from_context(
+                context, task=self._system_prompt() + " " + _REFLECTION_INSTRUCTION,
+            ).chat_messages(),
             "temperature": 0.25,
             "top_p": 0.8,
             "max_completion_tokens": 900,
@@ -260,48 +184,11 @@ class GeminiCognitiveProvider:
                 return {"systemInstruction": {"parts": [{"text": memory_instructions()}]},
                         "contents": [{"role": "user", "parts": [{"text": memory_input(context)}]}],
                         "generationConfig": generation}
-            return {
-                "systemInstruction": {"parts": [{"text": self._system_prompt() + " " + _REFLECTION_INSTRUCTION}]},
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "text": _context_text(
-                                    context,
-                                    instruction="Produza apenas propostas estruturadas sujeitas aos gates locais.",
-                                )
-                            }
-                        ],
-                    }
-                ],
-                "generationConfig": generation,
-            }
-
-        contents: list[dict[str, object]] = []
-        for role, text in _dialogue_turns(context):
-            contents.append(
-                {
-                    "role": "model" if role == "assistant" else "user",
-                    "parts": [{"text": text}],
-                }
-            )
-        contents.append({"role": "user", "parts": [{"text": context.user_text}]})
+        task = self._system_prompt()
+        if json_output:
+            task += "\n\n" + _REFLECTION_INSTRUCTION
         return {
-            "systemInstruction": {
-                "parts": [
-                    {
-                        "text": (
-                            self._system_prompt()
-                            + "\n\n"
-                            + _canonical_state_text(context)
-                            + "\n\n"
-                            + _dialogue_plan_text(context)
-                        )
-                    }
-                ]
-            },
-            "contents": contents,
+            **ProviderPrompt.from_context(context, task=task, include_history=not json_output).gemini(),
             "generationConfig": generation,
         }
 

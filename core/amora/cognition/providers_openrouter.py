@@ -7,12 +7,10 @@ from typing import Any
 import httpx
 
 from .models import CognitiveContext
-from .prompt_frame import render_trusted_protocol
+from .provider_prompt import ProviderPrompt
 from .providers import ProviderError
 from .providers_identity import (
     OpenRouterCognitiveProvider as BaseOpenRouterCognitiveProvider,
-    _IDENTITY_CONTRACT,
-    _responses_input,
 )
 from .providers_v1 import _REFLECTION_INSTRUCTION
 from .reflection_contract import is_memory_only, memory_input, memory_instructions, validate_memory_extraction
@@ -31,15 +29,12 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
     """
 
     async def realize(self, context: CognitiveContext) -> dict[str, object]:
-        instructions = (
-            render_trusted_protocol(context)
-            + "\n\nAMORA REALIZATION CONTRACT\n"
-            + realization_instruction(context)
+        prompt = ProviderPrompt.from_context(
+            context, task="AMORA REALIZATION CONTRACT\n" + realization_instruction(context),
         )
         payload = {
             "model": self.model,
-            "instructions": instructions,
-            "input": _responses_input(context),
+            **prompt.responses(),
             "stream": False,
             "temperature": 0.58,
             "top_p": 0.90,
@@ -65,19 +60,15 @@ class OpenRouterCognitiveProvider(BaseOpenRouterCognitiveProvider):
 
     async def propose(self, context: CognitiveContext) -> dict[str, object]:
         memory_only = is_memory_only(context)
-        instructions = memory_instructions() if memory_only else (
-            self._system_prompt()
-            + _IDENTITY_CONTRACT
-            + "\n\n"
-            + render_trusted_protocol(context)
-            + "\n\n"
-            + _REFLECTION_INSTRUCTION
-            + " Produza apenas propostas estruturadas sujeitas aos gates locais."
+        inputs = (
+            {"instructions": memory_instructions(), "input": [{"role": "user", "content": memory_input(context)}]}
+            if memory_only else ProviderPrompt.from_context(
+                context, task=self._system_prompt() + "\n\n" + _REFLECTION_INSTRUCTION,
+            ).responses()
         )
         payload = {
             "model": self.model,
-            "instructions": instructions,
-            "input": [{"role": "user", "content": memory_input(context)}] if memory_only else _responses_input(context),
+            **inputs,
             "stream": False,
             "temperature": 0.25,
             "top_p": 0.8,

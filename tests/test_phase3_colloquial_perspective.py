@@ -173,7 +173,7 @@ def test_actual_core_and_groq_trusted_frame_preserve_incoming_roles(tmp_path, mo
         assert context.dialogue_plan["input_acir"] == context.acir
 
         provider = GroqCognitiveProvider(core.secrets)
-        instructions = provider._realization_instructions(context)
+        instructions = provider._realization_prompt(context).system_text
         assert '"response_first_person":"ENTITY_AMORA"' in instructions
         assert '"response_second_person":"PERSON_BK"' in instructions
         assert '"input_first_person":"PERSON_BK"' in instructions

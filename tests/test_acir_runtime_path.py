@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from amora.app import AmoraCore
 from amora.cognition import CognitiveRequest
-from amora.cognition.providers_v1 import _dialogue_plan_text
+from amora.cognition.provider_prompt import ProviderPrompt
 from amora.events import PrivacyScope
 from amora.language import PerspectiveFrame, PerspectiveStack
 from amora.time import SimulatedClock
@@ -59,7 +59,7 @@ def test_normal_cognitive_context_compiles_acir_before_provider(tmp_path, monkey
         assert "ACIR_COMPILED" in context.reason_codes
         assert "ACIR_BOUND_TO_DIALOGUE_PLAN" in context.reason_codes
 
-        provider_projection = _dialogue_plan_text(context)
+        provider_projection = ProviderPrompt.from_context(context).context
         assert '"input_acir"' in provider_projection
         assert '"speaker":"PERSON_BK"' in provider_projection
         assert '"addressee":"ENTITY_AMORA"' in provider_projection
