@@ -147,9 +147,18 @@ def register_live_call_route(app, core, require_auth):
             if active is lease:
                 active = None
         try:
+            started = asyncio.get_running_loop().time()
             async with asyncio.timeout(7):
-                transcript = await GroqWhisperSTT(core.secrets, timeout_seconds=5).transcribe_discord_opus(opus)
+                transcript = await GroqWhisperSTT(core.secrets, timeout_seconds=5).transcribe_live_discord_opus(
+                    opus, duration_seconds=duration,
+                )
             text = transcript.text.strip()
+            _LOG.info("discord_live_call_stt_result", extra={
+                "audio_ms": round(duration * 1000),
+                "transcription_ms": round((asyncio.get_running_loop().time() - started) * 1000),
+                "speech_accepted": bool(text),
+                "rejection_reason": transcript.provider_metadata.get("rejection_reason"),
+            })
             if not text or len(text) > 1000 or not public_text_allowed(text) or not audience_text_allowed(text):
                 release()
                 return Response(status_code=204, headers={"Cache-Control": "no-store"})

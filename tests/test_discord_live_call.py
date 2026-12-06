@@ -45,7 +45,7 @@ def payload(**changes):
 def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_transcribe(live, core, monkeypatch):
     async def fail(*args):
         pytest.fail("Audio not authorized for STT")
-    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", fail)
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", fail)
     client, headers = live
     assert client.post(URL, json=payload(), headers={
         "Authorization": "Bearer " + core.secrets.get("LOCAL_API_TOKEN"),
@@ -61,7 +61,8 @@ def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_tra
 
 
 def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch):
-    async def transcribe(self, received):
+    async def transcribe(self, received, *, duration_seconds):
+        assert duration_seconds == 1.0
         assert received == ogg()
         return Transcript(text="Oi Amora.", provider="fixture", model="fixture")
 
@@ -78,7 +79,7 @@ def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live
         yield b"11"
         yield b"22"
 
-    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", transcribe)
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
     monkeypatch.setattr(core.cognition, "respond", cognition)
     monkeypatch.setattr(live_call, "fish_pcm", fish)
     client, headers = live
@@ -113,7 +114,7 @@ async def test_fish_requests_only_free_model_and_current_voice_override(core, mo
 
 def test_whole_final_text_is_checked_before_any_fish_request(live, core, monkeypatch):
     monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON", '["chave privada"]')
-    async def transcribe(*args):
+    async def transcribe(*args, **kwargs):
         return Transcript(text="Oi.", provider="fixture", model="fixture")
 
     async def cognition(*args, **kwargs):
@@ -123,7 +124,7 @@ def test_whole_final_text_is_checked_before_any_fish_request(live, core, monkeyp
         pytest.fail("A protected literal must never be sent to Fish")
         yield b""
 
-    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", transcribe)
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
     monkeypatch.setattr(core.cognition, "respond", cognition)
     monkeypatch.setattr(live_call, "fish_pcm", blocked)
     client, headers = live
@@ -134,3 +135,48 @@ def test_whole_final_text_is_checked_before_any_fish_request(live, core, monkeyp
     large = base64.b64encode(bytes(live_call.CAP)).decode()
     refused = client.post(URL, json=payload(opus_base64=large), headers=headers)
     assert refused.status_code == 400 and refused.json()["detail"] == "DISCORD_LIVE_CALL_AUDIO_INVALID"
+
+
+def stt_segment(text="Oi.", **change):
+    return {"text": text, "start": 0.04, "end": 0.36, "avg_logprob": -0.20,
+            "no_speech_prob": 0.05, "compression_ratio": 0.5, **change}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,segments,accepted", [
+    ("Oi.", [stt_segment()], "Oi."),
+    ("Obrigado.", [stt_segment("Obrigado.")], "Obrigado."),
+    ("Obrigado.", [stt_segment("Obrigado.", no_speech_prob=0.38, avg_logprob=-0.4)], ""),
+    ("Obrigado.", [stt_segment("Obrigado.", avg_logprob=-0.92)], ""),
+    ("Obrigado.", [stt_segment("Obrigado.", end=3.1)], ""),
+    ("Obrigado.", [], ""),
+    ("Obrigado.", [stt_segment("Obrigado.", no_speech_prob="NaN")], ""),
+    ("Oi. Obrigado.", [stt_segment()], ""),
+    ("Oi. Obrigado.", [stt_segment(), stt_segment("Obrigado.", start=0.4, end=0.8,
+                                                 no_speech_prob=0.41)], ""),
+    ("Onde tá a chave?", [stt_segment("Onde tá a chave?", end=0.90)], "Onde tá a chave?"),
+])
+async def test_live_stt_requires_timed_evidence_without_banning_real_words(text, segments, accepted):
+    def groq(request):
+        assert b'name="prompt"' not in request.content
+        assert b'name="timestamp_granularities[]"' in request.content
+        assert b'name="language"\r\n\r\npt' in request.content
+        return httpx.Response(200, json={"text": text, "segments": segments})
+    secrets = {"GROQ_API_KEY": "test-stt-only"}
+    stt = live_call.GroqWhisperSTT(secrets, transport=httpx.MockTransport(groq))
+    result = await stt.transcribe_live_discord_opus(ogg(), duration_seconds=1.0)
+    assert result.text == accepted
+
+
+def test_unclear_transcript_never_reaches_conversation(live, core, monkeypatch):
+    async def transcribe(*args, **kwargs):
+        return Transcript(text="", provider="fixture", model="fixture",
+                          provider_metadata={"rejection_reason": "UNCLEAR_SPEECH"})
+
+    async def no_cognition(*args, **kwargs):
+        pytest.fail("Rejected STT cannot become a user turn")
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
+    monkeypatch.setattr(core.cognition, "respond", no_cognition)
+    client, headers = live
+    assert client.post(URL, json=payload(), headers=headers).status_code == 204

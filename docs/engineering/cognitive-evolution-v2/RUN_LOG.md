@@ -743,3 +743,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   Fish, testes do worker e DAVE/FFmpeg/demux reais sem rede de Discord.
   Falta CI no SHA submetido e entrada real num canal de staging com Northflank,
   UDP/DAVE, saída quando outro membro entra, interrupção e tempo até playback.
+
+### Piloto Discord ao vivo — guarda de entrada e reprodução (06/12/2026)
+
+- Incidente no canal privado: três de cinco turnos do recorte já chegavam ao Core
+  com agradecimento atribuído à entrada, antes de a Qwen gerar a resposta.
+  Áudio bruto não foi retido. Nenhuma mudança no prompt cognitivo nem na voz.
+- Antes de acionar STT, o worker exige variação de energia na banda vocal,
+  com descarte de sinal fraco ou constante. É uma guarda acústica local,
+  não autenticação de voz. No piloto, Groq recebe idioma explícito, sem dica
+  textual, e a fala registrada exige evidência de segmento, inclusive em
+  cumprimentos curtos. Uma cláusula duvidosa rejeita o turno inteiro.
+- Reproduzido outro mecanismo de corte: o player nativo encerra com o limite
+  anterior de cinco quadros vazios mesmo se ainda houver PCM a caminho.
+  O piloto passa a tolerar até 1,5 s de falta de quadros, sem mudar os
+  encerramentos de segurança ou falar por cima do dono.
+- Validado localmente com Ogg/Opus sintético, player nativo e respostas STT
+  simuladas. Reteste físico pendente: “oi” claro, ventilador, microfone aberto e
+  reprodução até o fim. Fala clara de outra pessoa captada pelo mesmo microfone
+  ainda não é distinguível como identidade. Notas de voz e DMs não mudam.
