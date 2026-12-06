@@ -622,3 +622,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Evidência em produção: as duas mensagens autorizadas continham pedido visual com “Amora” digitado, sem menção nativa. Uma era resposta à própria mensagem no mesmo canal com um PNG nativo e a outra continha um PNG nativo no pedido. O classificador anterior devolveu NOT_REQUEST nos dois casos; em diagnóstico sem envio, inserir somente o sinal de menção na cópia em memória vinculou a origem correta e a transferência real na CDN devolveu PNG_READY nos dois casos. Nenhum pixel foi persistido ou enviado ao modelo no diagnóstico.
 - Permitir vocativo inicial inequívoco só com solicitação visual e referência nativa exata à própria figurinha, preservando as regras de identidade verificada, consentimento, privacidade, resposta e isolamento. Não buscar histórico por proximidade nem inferir pelo nome da figurinha. Markdown ou texto imitando IDs não adquire autoridade nativa.
 - Fixtures sintéticas reproduzem as duas formas reais e os casos negativos. Validar CI antes de promover e separar confirmação de deploy de teste visual real. Sem mudança de memória, provedor, permissões Discord nem superfície de voz.
+
+### Contrato compartilhado de entrada dos modelos (06/12)
+
+- Base: main `fd63ac1`. Os caminhos legados serializavam estado e falas de
+  formas diferentes; os caminhos modernos já tinham fronteiras de autoridade,
+  mas repetiam a lógica de montagem. `ProviderPrompt` centraliza instruções,
+  contexto previamente autorizado pelo Core e diálogo. Mantém os papéis nativos
+  e os IDs reais de cada interlocutor, exclui a cópia do turno atual e preserva
+  a projeção compacta onde já havia orçamento específico.
+- Cobertura: Groq base/V1 e Responses, Gemini V1/produção, Cloudflare,
+  OpenRouter, Numes, NVIDIA/Mistral e fallback OneAIAPIKey com entrada reduzida.
+  Sem mudança de roteamento, modelo escolhido, permissões ou persistência.
+  Tarefas especializadas preservam seus contratos mínimos.
+- Evidências locais: 171 testes focados, incluindo requisições interceptadas
+  no transporte, 35 contratos Node de mensageria e smoke tests do Core.
+  Nenhum prompt real foi enviado a um provedor. O teste GPG do arquivo
+  Northflank falha também na base neste ambiente, que não permite criar o
+  socket do agente; não foi desabilitado. CI da branch e validação live são
+  gates separados, pendentes antes da entrega em produção.

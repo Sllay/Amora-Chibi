@@ -101,3 +101,26 @@ O cue pode autorizar regionalismo ou nível de palavrão (`none`, `light`, `emph
 ## Critério para revisitar
 
 Revisitar se um provider introduzir sessão/caching nativo suficientemente estável para evitar replay do prefixo, ou se surgir uma necessidade comprovada de versionar novas categorias de estado lento. Mesmo nesse caso, persistência remota continua otimização e não substitui o Core como fonte canônica.
+
+### Contrato de integração para novos adaptadores
+
+`cognition.provider_prompt.ProviderPrompt.from_context()` é a projeção padrão
+para diálogo. Ela recebe o `CognitiveContext` já selecionado pelo Core e
+mantém três partes lógicas: **instruções**, **contexto** e **diálogo**.
+Use `responses()`, `chat_messages()` ou `gemini()` para mapear essas
+partes à API nativa. Não serialize o contexto inteiro numa mensagem do
+interlocutor nem use `role=user` como identidade social. Nas APIs com dois
+canais de autoridade, instruções e contexto delimitado ficam no canal de
+sistema; histórico e turno atual ficam exclusivamente no canal de diálogo.
+Citações derivadas no contexto são evidência, não falas do momento nem regras.
+
+A projeção reapresenta o histórico compilado em ordem, omite cópias do turno
+atual e só une segmentos adjacentes da Amora com turno, destinatário e fonte
+coincidentes. Adapte esquema de saída, parâmetros e orçamento sem remontar a
+identidade ou as falas. Teste o corpo efetivamente enviado com transporte
+simulado, incluindo dois interlocutores humanos e um turno da Amora.
+
+Rotas restritas não herdam contexto só por usarem a mesma abstração: OneAIAPIKey
+usa `text_only()` após os gates existentes, sem memória, histórico nem IDs.
+Extração de memória, apoio técnico, visão e ferramentas mantêm seus próprios
+contratos mínimos; a padronização do diálogo não amplia acesso entre tarefas.

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+
+from amora.cognition.provider_prompt import dialogue_history
+
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -7,7 +11,6 @@ from amora.cognition.models import CognitiveContext
 from amora.cognition.providers_v1 import (
     GeminiCognitiveProvider,
     GroqCognitiveProvider,
-    _dialogue_turns,
 )
 from amora.secrets import SecretStore
 
@@ -107,10 +110,14 @@ def test_v10_dialogue_contract_keeps_model_as_language_capacity() -> None:
     assert "surface" not in prompt.lower() or "realização linguística" in prompt
 
 
+def _literal(content: str) -> str:
+    return json.loads(content.split("\n", 1)[1])["literal_text"]
+
+
 def test_v10_history_is_projected_as_real_turns_and_segments_are_recombined() -> None:
     context = _context()
 
-    assert _dialogue_turns(context) == [
+    assert [(turn.role, _literal(turn.content)) for turn in dialogue_history(context)] == [
         ("user", "Amora, tô meio cansado hoje."),
         ("assistant", "Tô bem, só meio cansada, mas curti o que a gente fez hoje."),
     ]
@@ -122,11 +129,11 @@ def test_v10_groq_receives_current_human_turn_once_with_native_roles(tmp_path) -
 
     messages = provider._messages(context)
     assert [item["role"] for item in messages] == ["system", "user", "assistant", "user"]
-    assert messages[-1]["content"] == context.user_text
+    assert _literal(messages[-1]["content"]) == context.user_text
     assert sum(context.user_text in item["content"] for item in messages) == 1
     assert "recent_messages" not in messages[0]["content"]
-    assert "ESTADO CANÔNICO SELECIONADO" in messages[0]["content"]
-    assert "PLANO SEMÂNTICO LOCAL — AUTORITATIVO" in messages[0]["content"]
+    assert "AMORA TURN FRAME" in messages[0]["content"]
+    assert '"dialogue_plan":' in messages[0]["content"]
     assert '"offer_help":false' in messages[0]["content"]
 
 
@@ -137,10 +144,10 @@ def test_v10_gemini_uses_same_dialogue_projection(tmp_path) -> None:
     payload = provider._payload(context)
     contents = payload["contents"]
     assert [item["role"] for item in contents] == ["user", "model", "user"]
-    assert contents[-1]["parts"][0]["text"] == context.user_text
+    assert _literal(contents[-1]["parts"][0]["text"]) == context.user_text
     serialized = str(payload)
     assert serialized.count(context.user_text) == 1
     instruction = payload["systemInstruction"]["parts"][0]["text"]
     assert "recent_messages" not in instruction
-    assert "PLANO SEMÂNTICO LOCAL — AUTORITATIVO" in instruction
+    assert '"dialogue_plan":' in instruction
     assert '"ask_followup":false' in instruction

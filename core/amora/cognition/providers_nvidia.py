@@ -15,9 +15,9 @@ from amora.secrets import SecretStore
 
 from .models import CognitiveContext
 from .progress import report_social_progress
-from .prompt_frame import (living_profile, render_constitution, render_current_turn, render_living_profile, render_trusted_protocol, render_turn_frame, turn_frame)
+from .prompt_frame import (living_profile, render_constitution, render_current_turn, render_living_profile, render_turn_frame, turn_frame)
 from .providers import ProviderError
-from .providers_identity import _identity_history
+from .provider_prompt import ProviderPrompt, dialogue_history, dialogue_input
 from .providers_structured import _dialogue_token_budget
 from .realization import realization_instruction
 
@@ -70,10 +70,10 @@ def audit_nvidia_social_prompt(context: CognitiveContext) -> dict[str, object]:
     Measure actual rendered strings, but do not serialize the private values into
     the output or logs. The same context is used for both prompt projections.
     """
-    canonical_system = render_trusted_protocol(context) + "\n\n" + realization_instruction(context)
+    canonical_system = ProviderPrompt.from_context(context, task=realization_instruction(context)).system_text
     compact_system = _compact_social_prompt(context)
-    history = _identity_history(context)
-    history_chars = sum(len(text) for _, text in history)
+    history = dialogue_history(context)
+    history_chars = sum(len(turn.content) for turn in history)
     current = render_current_turn(context)
     constitution_chars = len(render_constitution())
     living_chars = len(render_living_profile(context))
@@ -249,19 +249,14 @@ class NvidiaMistralLarge4Provider:
         # authority, spoken style and JSON. The generic legacy system prompt
         # repeats those instructions and ambiguously says output must be speech,
         # which conflicts with the required JSON envelope.
-        trusted = (
-            _compact_social_prompt(context) if self.prompt_profile == "compact"
-            else render_trusted_protocol(context) + "\n\n" + realization_instruction(context)
+        prompt = (
+            ProviderPrompt(_compact_social_prompt(context), "", dialogue_input(context))
+            if self.prompt_profile == "compact"
+            else ProviderPrompt.from_context(context, task=realization_instruction(context))
         )
-        messages: list[dict[str, str]] = [{"role": "system", "content": trusted}]
-        messages.extend(
-            {"role": role, "content": content}
-            for role, content in _identity_history(context)
-        )
-        messages.append({"role": "user", "content": render_current_turn(context)})
         return {
             "model": self.model,
-            "messages": messages,
+            "messages": prompt.chat_messages(),
             "stream": True,
             "temperature": 0.5,
             "top_p": 1.0,

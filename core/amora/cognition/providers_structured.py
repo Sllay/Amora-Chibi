@@ -14,7 +14,7 @@ from .providers import ProviderError
 from .providers_v1 import GeminiCognitiveProvider as BaseGeminiCognitiveProvider
 from .providers_v1 import GroqCognitiveProvider as BaseGroqCognitiveProvider
 from .realization import realization_instruction
-from .prompt_frame import render_trusted_protocol
+from .provider_prompt import ProviderPrompt
 
 
 _DIALOGUE_MODEL = "qwen/qwen3.8-27b"
@@ -156,11 +156,9 @@ class GroqCognitiveProvider(BaseGroqCognitiveProvider):
         from .context_budget import fit_adaptive_dialogue, estimate_payload
 
         def build_payload(projected):
-            messages = self._messages(projected)
-            messages[0] = {
-                **messages[0],
-                "content": messages[0]["content"] + "\n\n" + realization_instruction(projected),
-            }
+            messages = ProviderPrompt.from_context(
+                projected, task=realization_instruction(projected, compact_support=True), compact_acir=True,
+            ).chat_messages()
             return {
                 "model": self.model,
                 "messages": messages,
@@ -324,25 +322,17 @@ class GeminiCognitiveProvider(BaseGeminiCognitiveProvider):
             raise ProviderError("GEMINI_API_KEY is not configured")
 
         def build(context):
-            payload = self._payload(context)
-            generation = dict(payload.get("generationConfig") or {})
-            generation.update(
-                {
+            return {
+                **ProviderPrompt.from_context(
+                    context, task=realization_instruction(context, compact_support=True), compact_acir=True,
+                ).gemini(),
+                "generationConfig": {
                     "temperature": 0.64,
                     "topP": 0.88,
                     "maxOutputTokens": _dialogue_token_budget(context),
                     "responseMimeType": "application/json",
-                }
-            )
-            payload["generationConfig"] = generation
-            system_instruction = payload.get("systemInstruction") or {"parts": [{"text": ""}]}
-            parts = system_instruction.get("parts") or [{"text": ""}]
-            current = render_trusted_protocol(context, compact_acir=True)
-            parts[0] = {"text": current + "\n\n" + realization_instruction(context, compact_support=True)}
-            system_instruction["parts"] = parts
-            payload["systemInstruction"] = system_instruction
-    
-            return payload
+                },
+            }
 
         from .context_budget import fit_adaptive_dialogue
         _, payload = fit_adaptive_dialogue(context, build, descriptor=self.descriptor, provider="gemini")

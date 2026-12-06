@@ -79,12 +79,9 @@ def ensure_payload(context, payload, *, descriptor=None):
 
 
 def estimate_context(context):
-    from .prompt_frame import render_trusted_protocol, render_current_turn
+    from .provider_prompt import ProviderPrompt
     from .realization import realization_instruction
-    from .providers_identity import _identity_history
-    messages = [{'role': 'system', 'content': render_trusted_protocol(context) + '\n\n' + realization_instruction(context)}]
-    messages.extend({'role': role, 'content': content} for role, content in _identity_history(context))
-    messages.append({'role': 'user', 'content': render_current_turn(context)})
+    messages = ProviderPrompt.from_context(context, task=realization_instruction(context)).chat_messages()
     return estimate_payload({'messages': messages}) + 128  # reserve transport fields
 
 

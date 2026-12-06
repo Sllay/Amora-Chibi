@@ -13,13 +13,10 @@ from amora.models import ProviderClass, ProviderDescriptor, TaskClass
 from amora.secrets import SecretStore
 
 from .models import CognitiveContext
+from .provider_prompt import ProviderPrompt
 from .providers import ProviderDelta, ProviderError
 from .providers_v1 import (
     _REFLECTION_INSTRUCTION,
-    _canonical_state_text,
-    _context_text,
-    _dialogue_plan_text,
-    _dialogue_turns,
     _system_prompt,
 )
 from .providers import GroqCognitiveProvider as BaseGroqProvider
@@ -93,21 +90,7 @@ class OpenAICompatibleMeshProvider:
         return _system_prompt(BaseGroqProvider._system_prompt())
 
     def _messages(self, context: CognitiveContext) -> list[dict[str, str]]:
-        messages: list[dict[str, str]] = [
-            {
-                "role": "system",
-                "content": (
-                    self._system_prompt()
-                    + "\n\n"
-                    + _canonical_state_text(context)
-                    + "\n\n"
-                    + _dialogue_plan_text(context)
-                ),
-            }
-        ]
-        messages.extend({"role": role, "content": text} for role, text in _dialogue_turns(context))
-        messages.append({"role": "user", "content": context.user_text})
-        return messages
+        return ProviderPrompt.from_context(context, task=self._system_prompt()).chat_messages()
 
     def _headers(self) -> dict[str, str]:
         key = self.secrets.get(self.api_key_name)
@@ -139,11 +122,9 @@ class OpenAICompatibleMeshProvider:
         return root, response, (perf_counter() - started) * 1000.0
 
     async def realize(self, context: CognitiveContext) -> dict[str, object]:
-        messages = self._messages(context)
-        messages[0] = {
-            **messages[0],
-            "content": messages[0]["content"] + "\n\n" + realization_instruction(context),
-        }
+        messages = ProviderPrompt.from_context(
+            context, task=realization_instruction(context, compact_support=True),
+        ).chat_messages()
         root, response, latency_ms = await self._post(
             {
                 "model": self.model,
@@ -189,16 +170,9 @@ class OpenAICompatibleMeshProvider:
         root, response, latency_ms = await self._post(
             {
                 "model": self.model,
-                "messages": [
-                    {"role": "system", "content": self._system_prompt() + " " + _REFLECTION_INSTRUCTION},
-                    {
-                        "role": "user",
-                        "content": _context_text(
-                            context,
-                            instruction="Produza apenas propostas estruturadas sujeitas aos gates locais.",
-                        ),
-                    },
-                ],
+                "messages": ProviderPrompt.from_context(
+                    context, task=self._system_prompt() + " " + _REFLECTION_INSTRUCTION,
+                ).chat_messages(),
                 "stream": False,
                 "temperature": 0.25,
                 "top_p": 0.8,

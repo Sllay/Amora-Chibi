@@ -18,6 +18,7 @@ from amora.events import PrivacyScope
 from amora.models import ProviderClass, ProviderDescriptor, TaskClass
 
 from .models import CognitiveContext
+from .provider_prompt import ProviderPrompt
 from .providers import ProviderError
 from .realization import RealizationError, RealizationValidator
 
@@ -187,7 +188,7 @@ class OneAIAPIKeyCognitiveProvider:
             raise ProviderError("OneAIAPIKey secret missing")
         payload = {
             "model": self.MODEL,
-            "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": text}],
+            "messages": ProviderPrompt.text_only(instruction, text).chat_messages(),
             "stream": False,
             "max_tokens": 600,
             "response_format": {"type": "json_object"},

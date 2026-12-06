@@ -12,6 +12,7 @@ from amora.events import PrivacyScope
 from amora.secrets import SecretStore
 
 from .models import CognitiveContext
+from .provider_prompt import ProviderPrompt
 
 
 @dataclass(slots=True)
@@ -119,23 +120,7 @@ class GroqCognitiveProvider:
         }
 
     def _messages(self, context: CognitiveContext) -> list[dict[str, str]]:
-        """Render one provider request from the frozen cognitive context.
-
-        V1 adapters may override this projection without duplicating transport,
-        streaming, quota, or error-handling logic.
-        """
-        return [
-            {"role": "system", "content": self._system_prompt()},
-            {
-                "role": "user",
-                "content": (
-                    "ESTADO CANÔNICO SELECIONADO:\n"
-                    + json.dumps(self._context_payload(context), ensure_ascii=False, separators=(",", ":"))
-                    + "\n\nFALA ATUAL DE " + context.speaker_id + ":\n" + context.user_text
-                    + "\n\nGere apenas a resposta falável da Amora."
-                ),
-            },
-        ]
+        return ProviderPrompt.from_context(context, task=self._system_prompt()).chat_messages()
 
     async def stream(self, context: CognitiveContext) -> AsyncIterator[ProviderDelta]:
         api_key = self.secrets.get("GROQ_API_KEY")
