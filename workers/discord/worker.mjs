@@ -708,15 +708,33 @@ export class DiscordWorker {
     }
     if (inspection.reason !== 'NOT_REQUEST') {
       const reference = inspection.reference;
-      const active = enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)
-        && (!isCurrent || enabled('AMORA_DISCORD_CURRENT_STICKER_VISION', false));
+      const dmSticker = normalized.channel_type === 'dm';
+      const active = dmSticker
+        ? this.accountScope === 'primary' && this.remoteProcessingAllowed
+          && enabled('AMORA_DISCORD_IMAGE_VISION', true) && enabled('AMORA_DISCORD_DM_STICKER_VISION', true)
+        : enabled('AMORA_DISCORD_QUOTED_STICKER_VISION', false)
+          && (!isCurrent || enabled('AMORA_DISCORD_CURRENT_STICKER_VISION', false));
       const logType = isCurrent ? 'CURRENT_STICKER' : 'QUOTED_STICKER';
       safeLog(logType, `stage=binding reason=${active ? inspection.reason : 'FLAG_OFF'}`);
-      if (reference && active) {
+      let ownerAllowed = !dmSticker;
+      if (dmSticker && reference && active) {
+        try {
+          const verified = await this.core.presenceControl({
+            action: 'status', verifyDiscordOwner: true, senderIdentifiers: normalized.sender_identifiers, timeoutMs: 3000,
+          });
+          ownerAllowed = verified?.verified_discord_owner === true;
+        } catch { /* Fail closed without downloading the sticker. */ }
+      }
+      if (reference && active && ownerAllowed) {
         const evidence = this.remoteProcessingAllowed ? await nativeQuotedStickerImage(reference)
           : { stage: 'REMOTE_DISABLED' };
         safeLog(logType, `stage=media reason=${evidence.stage} format=${reference.format_type}`);
         const { stage: _stage, ...payload } = evidence;
+        // Native messages may change while CDN/media decoding is in flight.
+        const liveState = this.runtime.state?.(normalized.conversation_id, normalized.native_message_id);
+        const citeState = isCurrent ? null : this.runtime.state?.(normalized.conversation_id, reference.source_message_id);
+        if (liveState && (liveState.deleted || liveState.revision !== revision)) return null;
+        if (citeState && (citeState.deleted || citeState.revision !== 1)) return null;
         normalized[isCurrent ? 'current_sticker' : 'quoted_sticker'] = { ...reference, ...payload };
       }
     }

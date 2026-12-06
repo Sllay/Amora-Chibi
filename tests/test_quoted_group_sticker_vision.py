@@ -357,3 +357,59 @@ def test_literal_address_does_not_bypass_native_binding(core, builder, override)
     payload.update(override)
     with pytest.raises(ValidationError):
         InboundMessage.model_validate(payload)
+
+
+def dm_packet(core, *, current=True, actor=OWNER, image=True):
+    data = packet(core, actor=actor, image=image)
+    data.update(channel_type=ChannelType.DM, guild_or_group_id=None, mentions_amora=False,
+                text="" if current else "O que tu vê aqui?")
+    data["quoted_sticker"]["guild_id"] = None
+    if current:
+        data["current_sticker"] = data.pop("quoted_sticker")
+        data["current_sticker"]["source_message_id"] = QUESTION
+        data["reply_to_message_id"] = None
+        data["reply_to_author_identifiers"] = []
+        data["attachments"] = [{"attachment_id": f"sticker:{STICKER}", "media_type": "application/vnd.discord.sticker"}]
+        data["expressions"] = [{"native_id": STICKER, "kind": "sticker", "format_type": 1}]
+    return data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current", [True, False])
+async def test_owner_dm_uses_real_sticker_pixels_without_enabling_group(core, monkeypatch, current):
+    from amora.messaging.quoted_sticker import DM_PROMPT
+    monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", "0")
+    monkeypatch.setenv("AMORA_DISCORD_CURRENT_STICKER_VISION", "0")
+    monkeypatch.setenv("AMORA_DISCORD_IMAGE_VISION", "1")
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", "1")
+    primary = Primary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+
+    async def no_dialogue(*args, **kwargs):
+        pytest.fail("sticker pixels/one-shot visual result must not go to dialogue")
+
+    monkeypatch.setattr(core.cognition, "respond_observed", no_dialogue)
+    result = await core.messaging.receive(InboundMessage.model_validate(dm_packet(core, current=current)))
+    assert "olhos arregalados" in result.outbound[0].text
+    assert primary.calls[0][0].content_base64 == PNG
+    assert primary.calls[0][1] == DM_PROMPT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor,flag,image", [(OTHER, "1", True), (OWNER, "0", True), (OWNER, "1", False)])
+async def test_dm_sticker_unauthorized_disabled_or_no_media_never_sends_pixels(core, monkeypatch, actor, flag, image):
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", flag)
+    primary = Primary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+    result = await core.messaging.receive(InboundMessage.model_validate(dm_packet(core, actor=actor, image=image)))
+    assert not primary.calls
+    assert not result.outbound or all("olhos arregalados" not in item.text for item in result.outbound)
+
+
+@pytest.mark.parametrize("patch", [
+    {"guild_or_group_id": GUILD}, {"account_scope": "secondary"}, {"remote_processing_allowed": False},
+    {"conversation_id": GUILD}, {"message_id": SOURCE},
+])
+def test_dm_sticker_rejects_unbound_and_nonconsenting_payloads(core, patch):
+    with pytest.raises(ValidationError):
+        InboundMessage.model_validate(dm_packet(core) | patch)

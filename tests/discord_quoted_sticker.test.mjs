@@ -253,3 +253,57 @@ test('Gateway accepts literal Amora with exactly current or cited PNG without fa
     globalThis.fetch = fetchBefore;
   }
 });
+
+test('owner DM sticker-only and same-author native reply reach vision with exact pixels', async () => {
+  const priorFetch = globalThis.fetch;
+  const before = process.env.AMORA_DISCORD_DM_STICKER_VISION;
+  delete process.env.AMORA_DISCORD_DM_STICKER_VISION;
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC3sAAAAASUVORK5CYII=', 'base64');
+  const received = [];
+  let verified = true, downloads = 0;
+  const worker = new DiscordWorker({
+    token: 'test', core: {
+      presenceControl: async input => {
+        assert.equal(input.verifyDiscordOwner, true);
+        assert.equal(input.senderIdentifiers[0].external_actor_id, ids.actor);
+        return { verified_discord_owner: verified };
+      },
+      inbound: async m => { received.push(m); return {}; },
+    },
+    rest: { request: async () => ({}) }, remoteProcessingAllowed: true,
+  });
+  worker.botUserId = ids.bot;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, 'https://cdn.discordapp.com/stickers/' + ids.asset + '.png');
+    assert.equal(options.redirect, 'error');
+    downloads++;
+    return new Response(bytes, { status: 200, headers: { 'content-type': 'image/png' } });
+  };
+  const group = packet();
+  const direct = { ...group.referenced_message, content: '', mentions: [] };
+  const cited = { ...group, guild_id: undefined, mentions: [], content: 'O que tu vê aqui?' };
+  try {
+    await worker.deliverNormalized(direct);
+    assert.equal(received[0].current_sticker.guild_id, null);
+    assert.equal(received[0].current_sticker.source_message_id, direct.id);
+    assert.equal(received[0].current_sticker.image.content_base64, bytes.toString('base64'));
+    await worker.deliverNormalized(cited);
+    assert.equal(received[1].quoted_sticker.source_message_id, direct.id);
+    assert.equal(received[1].quoted_sticker.image.content_base64, bytes.toString('base64'));
+    await worker.deliverNormalized({ ...cited, referenced_message: { ...direct, channel_id: ids.guild } });
+    await worker.deliverNormalized({ ...cited, referenced_message: { ...direct, author: { id: ids.bot, bot: true } } });
+    await worker.deliverNormalized({ ...cited, attachments: [{ id: ids.guild, content_type: 'text/plain' }] });
+    verified = false;
+    await worker.deliverNormalized(direct);
+    assert.equal(received.at(-1).current_sticker, undefined);
+    assert.equal(downloads, 2);
+    verified = true;
+    process.env.AMORA_DISCORD_DM_STICKER_VISION = '0';
+    await worker.deliverNormalized(direct);
+    assert.equal(downloads, 2);
+  } finally {
+    if (before === undefined) delete process.env.AMORA_DISCORD_DM_STICKER_VISION;
+    else process.env.AMORA_DISCORD_DM_STICKER_VISION = before;
+    globalThis.fetch = priorFetch;
+  }
+});

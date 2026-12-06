@@ -762,3 +762,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   simuladas. Reteste físico pendente: “oi” claro, ventilador, microfone aberto e
   reprodução até o fim. Fala clara de outra pessoa captada pelo mesmo microfone
   ainda não é distinguível como identidade. Notas de voz e DMs não mudam.
+
+### Confiabilidade Discord (06/12) — figurinha nativa na DM
+
+- A admissão visual de fotos na DM não identificava assets `sticker_items`, e
+  a ingestão de figurinhas atuais/citadas exigia um grupo. Assim uma figurinha
+  inédita enviada diretamente na DM chegava sem pixels.
+- A DM principal e consentida do proprietário verificado pode receber uma
+  figurinha nativa sozinha, com pergunta visual ou citada em resposta nativa
+  à sua própria mensagem intacta. O worker confirma o vínculo do dono antes
+  de baixar. O Core confirma autorização, vínculo e validade da fonte antes
+  e depois do sensor visual. Grupo continua com os mesmos opt-ins e regras.
+- PNG diretamente; APNG/GIF usam a grade temporal já validada. Lottie continua
+  sem interpretação nova de pixels; não fingir que o nome constitui evidência.
+  Reusa a configuração visual existente; sem provedor, credencial ou serviço
+  novo. `AMORA_DISCORD_DM_STICKER_VISION=0` desativa apenas este caminho.
+- Fixtures verificam a DM sem texto, pergunta natural em resposta, fonte de
+  terceiro ou outra sala, flag, consentimento, imagem indisponível e escopo.
+  Regressões de grupo e de animação foram rodadas; validação Discord ao vivo
+  segue distinta do CI.
