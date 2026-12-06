@@ -424,7 +424,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
         workload = ("visual" if context.visual_observation else "web" if context.web_research
                     else "detail" if detailed_output_requested(context) else "dialogue")
         empirical = request.metadata.get("surface") == "platform_messaging" and not adaptive_only
-        if empirical:
+        if empirical and not getattr(self.router, "social_dialogue_order", ()):
             candidates = self._surface_performance.rank(candidates,workload,quota=self._provider_quota)
         total_budget = _positive_float(request.metadata.get("provider_total_budget_seconds"))
         attempt_budget = _positive_float(request.metadata.get("provider_attempt_budget_seconds"))

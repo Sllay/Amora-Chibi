@@ -714,3 +714,15 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   com recibo confirmado pode terminar sem repetir a primeira. O registro
   de entrega vive no outbox; o histórico canônico completo ainda é
   materializado ao concluir a resposta. Sem teste live Discord/Qwen aqui.
+
+### Inferway como rota primária social configurada — 2026-12-06
+
+- Pedido do operador: Inferway/Qwen → Groq → Gemini, sem amputar contexto
+  para caber no Groq. Implementado com a chave do Core, com rollback por
+  remoção da chave, sem alterar reflexão, piloto ou schema persistente.
+- Shell no Northflank no deploy de base: pedido sintético de 47.918 bytes e
+  schema de realização nativo recebeu HTTP 200 do Qwen 3.8 27B Uncensored
+  fixado (14.496 tokens de entrada, 91 de saída, finish stop); o modelo
+  identificou Joana corretamente. Nenhuma DM ou histórico real no teste.
+- Não é certificação do bot em produção. Validar novo SHA em execução e
+  conferir o provedor no log de um turno real após CI e deploy.
