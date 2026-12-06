@@ -563,7 +563,7 @@ Nenhum free tier é garantido para sempre. Portanto providers são abstraídos e
 
 Direção atual:
 
-- Groq continua provider principal enquanto aprovado;
+- Com a chave específica de Inferway, o diálogo tenta Inferway/Qwen, Groq e Gemini nessa ordem; sem a chave, conserva a seleção anterior. Identidade e aprendizado permanecem no Core;
 - Cloudflare Workers AI será avaliado como parte da malha gratuita/failover;
 - OpenRouter fica reservado como broker especialista/último recurso, não conversa casual por padrão;
 - APIs pagas não são dependência normal do produto;

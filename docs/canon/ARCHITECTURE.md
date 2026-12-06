@@ -482,7 +482,8 @@ Cada provider deve possuir telemetria de qualidade, latência, quota, disponibil
 
 ### 13.1 Malha atual
 
-- **Groq:** provider cognitivo principal enquanto saudável;
+- **Inferway:** com a chave dedicada no Core, a ordem exclusiva para realização social é Inferway/Qwen → Groq → Gemini, após privacidade, consentimento, capacidade, envelope e disponibilidade. A configuração legada continua quando a chave não está presente.
+- **Groq:** mantém as especialidades, inclusive a rota de memória separada, e serve de segundo realizador quando Inferway está configurado;
 - **Cloudflare Workers AI:** segundo eixo direto quando configurado e explicitamente confirmado zero-cost;
 - **Gemini:** fallback/tarefas específicas quando configurado; não é identidade nem voz Web normal;
 - **OpenRouter:** rota explicitamente gratuita como broker/especialista/último recurso;

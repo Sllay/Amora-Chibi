@@ -1,0 +1,107 @@
+"""Structured dialogue only, through the pinned Inferway Qwen endpoint."""
+from __future__ import annotations
+
+import json
+from time import perf_counter
+
+import httpx
+
+from amora.events import PrivacyScope
+from amora.latency_trace import set_ms
+from amora.models import ProviderClass, ProviderDescriptor, TaskClass
+
+from .context_budget import ensure_payload
+from .payload_metrics import log_payload_metrics
+from .provider_prompt import ProviderPrompt
+from .provider_resilience import terminal_realization_error
+from .providers import ProviderError
+from .providers_identity import _realization_schema
+from .providers_structured import _dialogue_token_budget
+from .realization import realization_instruction
+
+
+class InferwayCognitiveProvider:
+    API_URL = "https://api.inferway.ai/v1/chat/completions"
+    MODEL = "inferway/qwen3.8-27b-uncensored"
+
+    def __init__(self, secrets, *, timeout_seconds: float = 25.0):
+        self.secrets = secrets
+        self.timeout_seconds = timeout_seconds
+        self.descriptor = ProviderDescriptor(
+            name="inferway", model=self.MODEL,
+            capabilities=frozenset({TaskClass.SOCIAL_DIALOGUE}),
+            available=bool(secrets.get("INFERWAY_API_KEY")),
+            provider_class=ProviderClass.REMOTE_GENERAL,
+            allowed_privacy_scopes=frozenset({PrivacyScope.PUBLIC, PrivacyScope.PERSONAL}),
+            supports_structured_output=True, context_window_tokens=262144,
+        )
+
+    async def realize(self, context):
+        if (not context.remote_processing_allowed
+                or context.privacy_scope not in self.descriptor.allowed_privacy_scopes):
+            raise ProviderError("Inferway dialogue is not authorized")
+        api_key = self.secrets.get("INFERWAY_API_KEY")
+        if not api_key:
+            raise ProviderError("Inferway key is not configured")
+        prompt = ProviderPrompt.from_context(context, task=(
+            "AMORA REALIZATION CONTRACT\n" + realization_instruction(context, compact_support=True)
+        ), compact_acir=True)
+        payload = {
+            "model": self.MODEL, "messages": prompt.chat_messages(),
+            "stream": False, "temperature": 0.70, "top_p": 0.80,
+            "max_tokens": _dialogue_token_budget(context),
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": "amora_realization", "schema": _realization_schema(context),
+            }},
+        }
+        ensure_payload(context, payload, descriptor=self.descriptor)
+        log_payload_metrics("inferway", self.API_URL, payload, phase="realization")
+        started = perf_counter()
+        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds, connect=8.0),
+                                     follow_redirects=False) as client:
+            response = await client.post(self.API_URL,
+                headers={"Authorization": f"Bearer {api_key}"}, json=payload)
+        elapsed_ms = (perf_counter() - started) * 1000
+        set_ms("provider_nonstream_http_ms", elapsed_ms)
+        try:
+            root = response.json()
+        except ValueError:
+            root = None
+        error = root.get("error") if isinstance(root, dict) else None
+        if response.status_code >= 400 or error:
+            code = error.get("code") if isinstance(error, dict) else None
+            if code == "content_policy_violation":
+                raise terminal_realization_error("content_filter")
+            mapped_status = {
+                "context_length_exceeded": 400, "free_quota_exhausted": 429,
+                "rate_limited": 429, "upstream_timeout": 504,
+            }.get(code) if isinstance(code, str) else None
+            raise ProviderError("Inferway dialogue request rejected",
+                status_code=mapped_status or (response.status_code if response.status_code >= 400 else 502),
+                retry_after=response.headers.get("retry-after"),
+                diagnostics={"provider_error_category": "context_length_exceeded"}
+                            if code == "context_length_exceeded" else None)
+        try:
+            choice = root["choices"][0]
+            if root.get("model") != self.MODEL:
+                raise ProviderError("Inferway response model did not match the pinned model")
+            finish = choice.get("finish_reason")
+            if finish == "content_filter":
+                raise terminal_realization_error("content_filter")
+            if finish == "length":
+                raise terminal_realization_error("output_token_limit")
+            if finish != "stop":
+                raise terminal_realization_error("incomplete_output")
+            result = json.loads(choice["message"]["content"])
+            if not isinstance(result, dict):
+                raise TypeError
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            raise ProviderError("Inferway returned invalid structured dialogue") from None
+        usage = root.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        result["_usage"] = {
+            "input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens"),
+            "status_code": response.status_code, "latency_ms": elapsed_ms,
+            "transport": "chat_completions", "instructions_separate": True,
+        }
+        return result

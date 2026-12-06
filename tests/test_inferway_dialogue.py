@@ -1,0 +1,137 @@
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+
+from amora.cognition.models import CognitiveContext
+from amora.cognition.providers import ProviderError
+from amora.cognition.providers_inferway import InferwayCognitiveProvider
+from amora.events import PrivacyScope
+from amora.models import TaskClass
+
+
+class Secret:
+    def get(self, name):
+        assert name == "INFERWAY_API_KEY"
+        return "fake-test-value"
+
+
+def context(**overrides):
+    return CognitiveContext(**{
+        "turn_id": uuid4(), "created_at": datetime.now(timezone.utc),
+        "speaker_id": "PERSON_BK", "target_id": "ENTITY_AMORA",
+        "user_text": "A Joana me disse: «Você viu meu mapa?»",
+        "remote_processing_allowed": True,
+        "expression_profile": "amora-v3",
+        **overrides,
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,model,finish", [
+    (200, InferwayCognitiveProvider.MODEL, "stop"),
+    (200, "not-the-requested-model", "stop"),
+    (200, InferwayCognitiveProvider.MODEL, "length"),
+    (429, InferwayCognitiveProvider.MODEL, "stop"),
+])
+async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model, finish):
+    import json
+    import httpx
+    from amora.cognition.expressive_profile import profile_text
+
+    async def send(client, url, *, headers, json):
+        assert url == InferwayCognitiveProvider.API_URL
+        assert headers == {"Authorization": "Bearer fake-test-value"}
+        assert not client.follow_redirects
+        sent = json["messages"]
+        assert sent[0]["role"] == "system" and profile_text("amora-v3") in sent[0]["content"]
+        assert "meu mapa" not in sent[0]["content"]
+        assert "meu mapa" in sent[-1]["content"] and "fala anterior" in sent[1]["content"]
+        assert json["response_format"]["type"] == "json_schema"
+        return httpx.Response(status, headers={"retry-after": "42"}, json={
+            "model": model, "choices": [{"finish_reason": finish, "message": {
+                "content": '{"moves":[{"kind":"answer_question","text":"Era da Joana."}],"closing":"statement"}'
+            }}], "usage": {"prompt_tokens": 11000, "completion_tokens": 24},
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    p = InferwayCognitiveProvider(Secret())
+    ctx = context(recent_messages=[{"speaker_id": "PERSON_BK", "text": "fala anterior"}])
+    if status == 200 and model == p.MODEL and finish == "stop":
+        result = await p.realize(ctx)
+        assert result["moves"][0]["text"] == "Era da Joana."
+        assert result["_usage"]["input_tokens"] == 11000
+    else:
+        with pytest.raises(ProviderError) as error:
+            await p.realize(ctx)
+        if status == 429:
+            assert (error.value.status_code, error.value.retry_after) == (429, "42")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope,remote", [(PrivacyScope.AUTH, True), (PrivacyScope.SECRET, True),
+                                         (PrivacyScope.PRIVATE, True), (PrivacyScope.PERSONAL, False)])
+async def test_inferway_refuses_unauthorized_context_before_http(scope, remote):
+    with pytest.raises(ProviderError, match="not authorized"):
+        await InferwayCognitiveProvider(Secret()).realize(
+            context(privacy_scope=scope, remote_processing_allowed=remote))
+
+
+def test_core_inferway_route_is_social_only(tmp_path, monkeypatch):
+    from amora.app import AmoraCore
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    monkeypatch.setenv("AMORA_SOCIAL_PRIMARY", "numes")
+    for name in ("INFERWAY_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "NUMES_API_KEY"):
+        monkeypatch.setenv("AMORA_SECRET_" + name, "synthetic")
+    core = AmoraCore.bootstrap()
+    try:
+        route = core.cognition.router
+        ranked = lambda **kw: [d.name for d in route.ranked_candidates(TaskClass.SOCIAL_DIALOGUE, **kw)]
+        assert ranked(require_structured_output=True) == ["inferway", "groq", "gemini"]
+        assert ranked(excluded_names={"inferway"}) == ["groq", "gemini"]
+        assert ranked(excluded_names={"inferway", "groq"}) == ["gemini"]
+        assert ranked(remote_processing_allowed=False) == []
+        assert "inferway" not in [d.name for d in route.ranked_candidates(TaskClass.REASONING)]
+    finally:
+        core.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail,expected", [
+    (set(), ["inferway"]),
+    ({"inferway"}, ["inferway", "groq"]),
+    ({"inferway", "groq"}, ["inferway", "groq", "gemini"]),
+])
+async def test_core_tries_the_exact_chain_and_persists_only_final_reply(tmp_path, monkeypatch, fail, expected):
+    from amora.app import AmoraCore
+    from amora.cognition import CognitiveRequest
+    from amora.cognition.providers_identity import GeminiCognitiveProvider, GroqCognitiveProvider
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    for key in ("INFERWAY_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"):
+        monkeypatch.setenv("AMORA_SECRET_" + key, "fake-test-value")
+    calls = []
+
+    async def realize(self, ctx):
+        name = self.descriptor.name
+        calls.append(name)
+        assert ctx.user_text == "De quem era o mapa?"
+        if name in fail:
+            raise ProviderError("synthetic quota", status_code=429, retry_after="600")
+        return {"moves": [{"kind": ctx.dialogue_plan["response_moves"][0], "text": "Era da Joana."}],
+                "closing": "statement"}
+
+    for provider in (InferwayCognitiveProvider, GeminiCognitiveProvider, GroqCognitiveProvider):
+        monkeypatch.setattr(provider, "realize", realize)
+    core = AmoraCore.bootstrap()
+    try:
+        req = CognitiveRequest(text="De quem era o mapa?", speaker_id="PERSON_BK",
+            target_id="ENTITY_AMORA", privacy_scope=PrivacyScope.PERSONAL,
+            remote_processing_allowed=True, metadata={"test_mode": True, "surface": "platform_messaging"})
+        plan = await core.cognition.respond(req)
+        assert calls == expected
+        assert plan.provider == expected[-1]
+        assert plan.speech_segments == ["Era da Joana."]
+    finally:
+        core.close()

@@ -53,7 +53,8 @@ class ModelRouter:
     Existing V0.x callers can still call ``select(task)`` without extra arguments.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, social_dialogue_order: tuple[str, ...] = ()) -> None:
+        self.social_dialogue_order = social_dialogue_order
         self._providers: dict[str, ProviderDescriptor] = {}
 
     def register(self, provider: ProviderDescriptor) -> None:
@@ -117,6 +118,9 @@ class ModelRouter:
         # availability, quota, circuit exclusions and context gates run first;
         # all other eligible providers remain ordered fallbacks.
         if task == TaskClass.SOCIAL_DIALOGUE:
+            if self.social_dialogue_order:
+                eligible = {item.name: item for item in candidates}
+                return tuple(eligible[name] for name in self.social_dialogue_order if name in eligible)
             return tuple(sorted(
                 candidates,
                 key=lambda item: (

@@ -20,6 +20,10 @@ class ScopedModelRouter:
         self.base = base
         self._pinned_provider: ContextVar[str | None] = ContextVar("amora_pinned_provider", default=None)
 
+    @property
+    def social_dialogue_order(self) -> tuple[str, ...]:
+        return self.base.social_dialogue_order
+
     @contextmanager
     def pin(self, provider_name: str) -> Iterator[None]:
         token = self._pinned_provider.set(provider_name)

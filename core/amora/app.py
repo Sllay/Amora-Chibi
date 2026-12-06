@@ -220,7 +220,11 @@ class AmoraCore:
             world,
             events,
         )
-        models = ModelRouter()
+        from amora.cognition.providers_inferway import InferwayCognitiveProvider
+        inferway = InferwayCognitiveProvider(secrets)
+        models = ModelRouter(social_dialogue_order=(
+            ("inferway", "groq", "gemini") if inferway.descriptor.available else ()
+        ))
         if storage.capabilities.name == "postgres-candidate":
             from amora.cognition.postgres_store import PostgresCognitiveStore
             cognitive_store_class = PostgresCognitiveStore
@@ -252,7 +256,10 @@ class AmoraCore:
         from amora.web_tools.workspace_store import WebWorkspaceStore
         cognition._owner_web_workspace_store = WebWorkspaceStore(database)
 
-        # Operational preference: Groq/Qwen for lower latency and shorter turns.
+        if inferway.descriptor.available:
+            cognition.register_provider(inferway)
+
+        # Legacy preference when no Inferway credential is configured: Groq/Qwen for lower latency and shorter turns.
         # NVIDIA/Mistral remains opt-in via AMORA_SOCIAL_PRIMARY=mistral.
         # The Core/Amora V3 identity is independent of the selected provider.
         social_primary = os.getenv("AMORA_SOCIAL_PRIMARY", "groq").strip().casefold()
@@ -476,6 +483,7 @@ class AmoraCore:
             "primary_person": bk.id if bk else None,
             "model_providers_registered": self.models.provider_count,
             "social_primary_provider": social_candidates[0].name if social_candidates else "none",
+            "social_dialogue_order": [item.name for item in social_candidates],
             "model_provider_names": [item.name for item in self.models.descriptors()],
             "social_participant_count": len(self.social.scene.participants),
             "social_active_addressee": self.social.scene.active_addressee,
