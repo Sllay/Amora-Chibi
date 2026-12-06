@@ -206,7 +206,12 @@ def register_messaging_routes(app, core, require_auth) -> None:
             raise HTTPException(status_code=409,detail="REALTIME_RECEIPTS_REQUIRED")
         with bind_latency_trace() as trace:
             started = perf_counter()
-            if payload.segment is not None:
+            from .detail_delivery import SECTION
+            if item is not None and SECTION in item.metadata:
+                accepted = payload.segment is None and core.messaging_store.ack_detail_section(
+                    message_id, sent=payload.sent, external_message_id=payload.external_message_id,
+                    error_code=payload.error_code)
+            elif payload.segment is not None:
                 accepted = core.messaging_store.ack_delivery_segment(message_id,payload.segment,
                     sent=payload.sent,external_message_id=payload.external_message_id,error_code=payload.error_code)
             else:

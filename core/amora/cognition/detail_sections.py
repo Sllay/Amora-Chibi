@@ -15,7 +15,9 @@ from time import perf_counter
 from .models import JournalStage
 from .realization import RealizationFrame, RealizationValidator, RealizationError, ValidatedRealization
 from .surface_performance import detailed_output_requested, SYNC_REALIZATION_RETRY
-from .durable_realization import DURABLE_REALIZATION, DURABLE_AUTHORIZATION, DeferredRealization
+from .durable_realization import (
+    DURABLE_REALIZATION, DURABLE_AUTHORIZATION, DURABLE_DETAIL_PUBLICATION, DeferredRealization,
+)
 
 TTL = 900
 VERSION = 3
@@ -93,6 +95,7 @@ class DetailSession:
         self.usage=[]
         self.usage_persistence=[]
         self.loaded=False
+        self.published = DURABLE_DETAIL_PUBLICATION.get() if durable else None
         snapshot=self.context.model_dump(mode="json",exclude={"created_at"})
         self.key=hashlib.sha256(json.dumps([VERSION,request.session_id,
             request.metadata["native_message_id_hash"],request.metadata["transport_revision"],
@@ -122,6 +125,14 @@ class DetailSession:
         if self.loaded:
             return
         await self.authorize()
+        if self.published is not None:
+            if self.published.get("scopes") != list(self.scopes):
+                raise DeferredRealization(["DETAIL_PUBLICATION_SOURCE_CHANGED"])
+            first = self.validate(self.published["frame"])
+            self.frames.append(first)
+            self.providers.append((self.published.get("provider"), self.published.get("model")))
+            self.loaded = True
+            return
         store=self.engine.store
         lane=store.async_lane
         rows=await lane.call("journal_for_turn",self.request.turn_id) if lane else store.journal_for_turn(self.request.turn_id)
@@ -172,6 +183,8 @@ class DetailSession:
             ctx._detail_section={"index":index+1,"count":len(self.scopes),
                 "scope":self.scopes[index],
                 "previous_scopes":list(self.scopes[:index])}
+            if self.published is not None and index:
+                ctx._detail_section["previous_confirmed_excerpt"] = self.published["text"][-480:]
             started=perf_counter()
             result=dict(await realize(ctx))
             usage=result.pop("_usage",{})
@@ -240,6 +253,20 @@ class DetailSession:
             if vals and all(type(v) is int and v>=0 for v in vals):
                 totals[field]=sum(vals)
         return {**combined.model_dump(mode="json"),"_usage":totals}
+
+    def quota_wait(self, delay):
+        from amora.messaging.detail_delivery import DetailQuotaWait, early_sections_enabled
+        if (self.durable and self.published is None and len(self.frames) == 1
+                and 0 < delay <= TTL and early_sections_enabled()):
+            first = self.frames[0]
+            text = " ".join(move.text.strip() for move in first.moves)
+            if text and len(text.encode("utf-16-le")) // 2 <= 2000:
+                provider, model = self.providers[0]
+                return DetailQuotaWait(retry_after_seconds=delay, draft={
+                    "scopes": list(self.scopes), "frame": first.model_dump(mode="json"),
+                    "provider": provider, "model": model, "text": text,
+                })
+        return DeferredRealization(["DETAIL_CONTINUATION_QUOTA_WAIT"], retry_after_seconds=delay)
 
     def combined(self,partial=False):
         moves=[m for frame in self.frames for m in frame.moves]

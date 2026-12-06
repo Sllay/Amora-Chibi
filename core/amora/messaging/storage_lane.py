@@ -73,12 +73,15 @@ class MessagingStorageWorker:
         if operation == "finalize":
             claim, *rest = args
             return self.reply_jobs.finalize(claim, self.store, *rest)
+        if operation == "publish_detail_section":
+            claim, *rest = args
+            return self.reply_jobs.publish_detail_section(claim, self.store, *rest)
         if operation == "stage":
             return self.generations.stage(*args)
         if operation == "prepared":
             return self.generations.prepared(*args)
         if operation not in {"state", "counts", "verify_schema", "admit", "enqueue_turn", "load", "claim",
-                             "renew", "defer", "block", "cancel_invalidated",
+                             "renew", "defer", "block", "cancel_invalidated", "cancel_detail",
                              "reconcile_missing", "reconcile_outbound", "causal_snapshot"}:
             raise ValueError("REPLY_JOB_OPERATION_NOT_ALLOWED")
         return getattr(self.reply_jobs, operation)(*args, **kwargs)

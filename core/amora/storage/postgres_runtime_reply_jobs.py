@@ -263,11 +263,32 @@ def reply_job_statements() -> dict[str, ReviewedStatement]:
                     AND b.identifier_type IN ('user_id','discord_user_id')
                     AND b.enabled=1 AND b.entity_id<>'PERSON_BK')
               AND """ + _VALID_SOURCE + " LIMIT 5",3,5),
+        "PG_REPLY_JOB_CANCEL_DETAIL": ReviewedStatement("UPDATE amora_pg_v18_lab.messaging_reply_jobs SET status='cancelled',last_reason='DETAIL_CONTINUATION_SUPERSEDED',lease_token=NULL,lease_until=NULL WHERE turn_id=%s AND status='running' AND lease_token=%s AND lease_until>%s", 3),
         "PG_REPLY_JOB_COUNTS": ReviewedStatement("SELECT status,COUNT(*) AS count FROM amora_pg_v18_lab.messaging_reply_jobs GROUP BY status", 0, 7),
         "PG_REPLY_JOB_DELIVERY_ALLOWED": ReviewedStatement("""SELECT 1 FROM amora_pg_v18_lab.messaging_reply_jobs
             JOIN amora_pg_v18_lab.conversation_messages m ON m.id=messaging_reply_jobs.input_id
             JOIN amora_pg_v18_lab.messaging_audit a ON a.id=m.metadata_json::jsonb ->> 'reply_audit_id'
             WHERE messaging_reply_jobs.outbound_id=%s AND messaging_reply_jobs.status='ready'
+              AND a.platform='discord' AND a.channel_type='dm' AND a.direction='inbound'
+              AND a.account_scope=%s AND a.conversation_id=%s
+              AND a.speaker_entity_id='PERSON_BK' AND m.speaker_id='PERSON_BK'
+              AND COALESCE(a.metadata_json::jsonb -> 'durable_reply_transport' ->> 'native_message_id',a.message_id)=%s
+              AND EXISTS (SELECT 1 FROM amora_pg_v18_lab.platform_identity_bindings b
+                  WHERE b.platform='discord' AND b.account_scope=a.account_scope
+                    AND b.external_actor_id=a.sender_external_id
+                    AND b.identifier_type IN ('user_id','discord_user_id')
+                    AND b.enabled=1 AND b.entity_id='PERSON_BK'
+                    AND b.trust IN ('operator_verified','platform_authenticated'))
+              AND NOT EXISTS (SELECT 1 FROM amora_pg_v18_lab.platform_identity_bindings b
+                  WHERE b.platform='discord' AND b.account_scope=a.account_scope
+                    AND b.external_actor_id=a.sender_external_id
+                    AND b.identifier_type IN ('user_id','discord_user_id')
+                    AND b.enabled=1 AND b.entity_id<>'PERSON_BK')
+              AND """ + _VALID_SOURCE + " LIMIT 1", 4, 1),
+    "PG_REPLY_JOB_SECTION_ALLOWED": ReviewedStatement("""SELECT 1 FROM amora_pg_v18_lab.messaging_reply_jobs
+            JOIN amora_pg_v18_lab.conversation_messages m ON m.id=messaging_reply_jobs.input_id
+            JOIN amora_pg_v18_lab.messaging_audit a ON a.id=m.metadata_json::jsonb ->> 'reply_audit_id'
+            WHERE messaging_reply_jobs.turn_id=%s AND messaging_reply_jobs.status IN ('running','retry_wait')
               AND a.platform='discord' AND a.channel_type='dm' AND a.direction='inbound'
               AND a.account_scope=%s AND a.conversation_id=%s
               AND a.speaker_entity_id='PERSON_BK' AND m.speaker_id='PERSON_BK'

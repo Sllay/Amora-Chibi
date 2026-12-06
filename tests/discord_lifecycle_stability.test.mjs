@@ -292,3 +292,15 @@ test('continuation quotes the original if the last acknowledged reply is known d
   assert.equal(sends[0].message_reference.message_id,source);
   assert.equal(sends[0].allowed_mentions.replied_user,false);
 });
+
+test('early technical section refuses to acknowledge a receipt from another bot', async () => {
+  const worker = new DiscordWorker({token:'test-token',
+    core:{},
+    rest:{request:async()=>({id:'123456789012345679',channel_id:'c1',author:{id:'unexpected'}})},
+    runtime:new DiscordSocialRuntime()});
+  worker.botUserId = 'expected';
+  await assert.rejects(()=>worker.sendOutbound({id:'01234567-89ab-cdef-0123-456789abcdef',
+    platform:'discord',conversation_id:'c1',text:'Primeira seção validada.',
+    reply_to_message_id:'123456789012345677',metadata:{durable_detail_section_v1:{}}}),
+  /DISCORD_DETAIL_RECEIPT_INVALID/);
+});

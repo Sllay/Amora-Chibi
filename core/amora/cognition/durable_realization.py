@@ -16,6 +16,11 @@ DURABLE_CAUSAL_CHECK: ContextVar[Callable[..., Awaitable[bool]] | None] = Contex
     "amora_durable_causal_check", default=None)
 
 
+# Only the dispatcher may bind a previously confirmed Discord section.
+DURABLE_DETAIL_PUBLICATION: ContextVar[dict | None] = ContextVar(
+    "amora_durable_detail_publication", default=None)
+
+
 def durable_realization(request):
     return DURABLE_REALIZATION.get() == str(request.turn_id)
 

@@ -1302,6 +1302,12 @@ export class DiscordWorker {
           method: 'POST', body: fallbackPayload,
         });
       }
+      if (item.metadata?.durable_detail_section_v1 && (
+          !/^[0-9]{17,20}$/.test(String(created?.id || ''))
+          || String(created?.channel_id) !== String(item.conversation_id)
+          || !this.botUserId || String(created?.author?.id) !== this.botUserId)) {
+        throw new Error('DISCORD_DETAIL_RECEIPT_INVALID');
+      }
       if (created?.id && created?.channel_id) this.runtime.rememberBotMessage(created);
       if (!firstMessageId) firstMessageId = created?.id || null;
       previousMessageId = /^[0-9]{17,20}$/.test(String(created?.id || ''))

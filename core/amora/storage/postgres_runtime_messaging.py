@@ -151,6 +151,18 @@ def messaging_statements()->dict[str,ReviewedStatement]:
             (status='claimed' AND claim_expires_at<%s))""",4)
     add("UPDATE messaging_outbound_queue SET metadata_json=? WHERE id=? AND status='claimed' AND claimed_at=?",
         "UPDATE amora_pg_v18_lab.messaging_outbound_queue SET metadata_json=%s WHERE id=%s AND status='claimed' AND claimed_at=%s",3)
+    add(
+        "UPDATE messaging_outbound_queue SET status='failed',error_code='DISCORD_DETAIL_DELIVERY_UNCERTAIN',"
+        "claim_expires_at=NULL WHERE id=? AND status='claimed'",
+        "UPDATE amora_pg_v18_lab.messaging_outbound_queue SET status='failed',error_code='DISCORD_DETAIL_DELIVERY_UNCERTAIN',"
+        "claim_expires_at=NULL WHERE id=%s AND status='claimed'", 1,
+    )
+    add(
+        "UPDATE messaging_outbound_queue SET status='cancelled',error_code='DISCORD_DETAIL_STALE',metadata_json=? "
+        "WHERE id=? AND status='queued' AND metadata_json=?",
+        "UPDATE amora_pg_v18_lab.messaging_outbound_queue SET status='cancelled',error_code='DISCORD_DETAIL_STALE',metadata_json=%s "
+        "WHERE id=%s AND status='queued' AND metadata_json=%s", 3,
+    )
     add("UPDATE messaging_outbound_queue SET metadata_json=?,status=?,external_message_id=?,error_code=?,claim_expires_at=? "
         "WHERE id=? AND status='claimed' AND claimed_at=? AND claim_expires_at>=? AND metadata_json=?",
         "UPDATE amora_pg_v18_lab.messaging_outbound_queue SET metadata_json=%s,status=%s,external_message_id=%s,error_code=%s,claim_expires_at=%s "

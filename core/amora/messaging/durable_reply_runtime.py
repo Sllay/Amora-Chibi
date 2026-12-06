@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from amora.cognition import CognitiveRequest
 from amora.cognition.durable_realization import (DURABLE_REALIZATION, DeferredRealization,
-    DURABLE_AUTHORIZATION, DURABLE_CAUSAL_CHECK, CausalReplanRequired)
+    DURABLE_AUTHORIZATION, DURABLE_CAUSAL_CHECK, DURABLE_DETAIL_PUBLICATION, CausalReplanRequired)
 from amora.cognition.models import JournalStage
 from amora.cognition.speech import SpeechSegmenter
 from amora.events import PrivacyScope
@@ -30,6 +30,9 @@ from .generation_lifecycle import InboundGenerationBusy, InboundGenerationLost
 from .models import AttentionDecision, ChannelType, InboundMessage, InboundResult, RoutingAction
 from .reply_jobs import ReplyJobRepository, ReplyReason
 from .reply_diagnostics import ReplyDiagnostics
+from .detail_delivery import (
+    SECTION, DetailQuotaWait, discord_message_id, early_section_id, early_sections_enabled,
+)
 from .visual_reference import visual_reference_intent
 
 _LOG = logging.getLogger("amora.messaging.durable_reply")
@@ -58,6 +61,9 @@ class DurableReplyRuntime:
         if operation == "finalize":
             claim, *rest = args
             return self.repo.finalize(claim, self.service.store, *rest)
+        if operation == "publish_detail_section":
+            claim, *rest = args
+            return self.repo.publish_detail_section(claim, self.service.store, *rest)
         if operation in {"stage", "prepared"}:
             return getattr(self.repo.generations, operation)(*args)
         return getattr(self.repo, operation)(*args, **kwargs)
@@ -337,6 +343,8 @@ class DurableReplyRuntime:
                     item, remote=True, recipient_id=request.speaker_id))
             original_state = ("anchor_missing" if "CAUSAL_HISTORY_ANCHOR_MISSING" in context.reason_codes
                               else "partitioned")
+            if state == "detail_superseded":
+                raise DeferredRealization(["DETAIL_CONTINUATION_SUPERSEDED"])
             return state == original_state and followups == context.causal_followups
 
         token = DURABLE_REALIZATION.set(claim.turn_id)
@@ -472,6 +480,30 @@ class DurableReplyRuntime:
             journals.append(engine.store._journal_values(entry))
         return records, journals
 
+    async def _read_detail_section(self, turn_id):
+        section_id = early_section_id(turn_id)
+        lane = self.service.storage_lane
+        if lane is not None:
+            return await lane.call("get_outbound", section_id)
+        return self.service.store.get_outbound(section_id)
+
+    async def _publish_detail_section(self, claim, message, decision, snapshot, wait):
+        if self.service.realtime_bridge is not None:
+            # Do not send a second preview/speech stream for a realtime turn.
+            return
+        draft = wait.draft
+        outbound = self.service._build_outbound(message, decision, draft["text"], metadata={
+            "remote_processing_allowed": True,
+            "transport_revision": message.transport_revision,
+            SECTION: {
+                "turn_id": claim.turn_id, "session_id": claim.session_id,
+                "causal_snapshot": snapshot, "transport_revision": message.transport_revision,
+                "frame": draft["frame"], "scopes": draft["scopes"],
+                "provider": draft["provider"], "model": draft["model"],
+            },
+        }).model_copy(update={"id": early_section_id(claim.turn_id)})
+        await self.call("publish_detail_section", claim, outbound, snapshot)
+
     async def execute(self, claim):
         try:
             row = await self.call("load", claim)
@@ -489,6 +521,30 @@ class DurableReplyRuntime:
                 return
             from amora.cognition.fiction_scene import SCENE_KEY
             request._fiction_authorized = SCENE_KEY in request.metadata
+            published = None
+            # A queued/confirmed first section is sticky even if an operator
+            # turns off new early publications while this job is waiting.
+            first = await self._read_detail_section(claim.turn_id) if (
+                claim.attempts > 1 or early_sections_enabled()) else None
+            if first is not None:
+                meta = first.metadata.get(SECTION) or {}
+                if (meta.get("turn_id") != claim.turn_id or meta.get("session_id") != claim.session_id
+                        or meta.get("transport_revision") != message.transport_revision
+                        or first.conversation_id != message.conversation_id
+                        or first.account_scope != message.account_scope
+                        or first.source_message_id != message.native_source_message_id):
+                    await self.call("block", claim, ReplyReason.CONFIGURATION_BLOCKED)
+                    return
+                if first.status.value in {"queued", "claimed"}:
+                    await self.defer(claim, ReplyReason.STORAGE_TEMPORARY)
+                    return
+                if first.status.value == "sent" and discord_message_id(meta.get("message_id")):
+                    published = {**meta, "text": first.text}
+                elif first.status.value != "cancelled" or not meta.get("cancelled_before_claim"):
+                    # Failed or possibly dispatched: never send the entire
+                    # answer again merely because confirmation was lost.
+                    await self.call("block", claim, ReplyReason.CONFIGURATION_BLOCKED)
+                    return
             prepared = await self.call("prepared", claim.turn_id, claim.token)
             if prepared is None:
                 await self.service.cognition.record_turn_decision_async(request,
@@ -500,7 +556,15 @@ class DurableReplyRuntime:
                             addressee_id="ENTITY_AMORA", source_event_id=request.turn_id,
                             privacy_scope=request.privacy_scope, metadata=request.metadata)
                 initial_snapshot = await self.call("causal_snapshot", claim.session_id)
-                plan = await self._generate(claim, message, request)
+                publication_token = DURABLE_DETAIL_PUBLICATION.set(published)
+                try:
+                    plan = await self._generate(claim, message, request)
+                except DetailQuotaWait as wait:
+                    if published is None and early_sections_enabled() and self.authorize(message, request) is not None:
+                        await self._publish_detail_section(claim, message, decision, initial_snapshot, wait)
+                    raise
+                finally:
+                    DURABLE_DETAIL_PUBLICATION.reset(publication_token)
                 if (plan.fallback_used or not plan.metadata.get("realization_validated")
                         or not plan.display_text.strip()):
                     raise DeferredRealization(plan.reason_codes or ["EMPTY_PROVIDER_OUTPUT"])
@@ -522,6 +586,19 @@ class DurableReplyRuntime:
                               **({"causal_group_members": plan.metadata["causal_group_members"]}
                                  if plan.metadata.get("causal_group_members") else {}),
                               **({"realtime_v1":True} if plan.metadata.get("realtime_v1") else {})})
+                if published is not None:
+                    prefix = first.text + " "
+                    if ("DETAIL_SECTIONS_ASSEMBLED" not in plan.reason_codes
+                            or not outbound.text.startswith(prefix)
+                            or not outbound.text[len(prefix):].strip()):
+                        await self.call("block", claim, ReplyReason.CONFIGURATION_BLOCKED)
+                        return
+                    outbound = outbound.model_copy(update={
+                        "text": outbound.text[len(prefix):].strip(),
+                        "reply_to_message_id": published["message_id"],
+                        "metadata": {**outbound.metadata,
+                                     "detail_previous_delivery": published["message_id"]},
+                    })
                 if not await self.call("stage", claim.turn_id, claim.token, outbound, decision, reasons):
                     raise InboundGenerationLost("DURABLE_REPLY_LEASE_LOST")
             else:
@@ -534,7 +611,10 @@ class DurableReplyRuntime:
             if decision is None:
                 await self.call("block", claim, ReplyReason.AUTHORIZATION_REVOKED)
                 return
-            records, journals = self._history_records(request, outbound)
+            history_outbound = outbound
+            if published is not None:
+                history_outbound = outbound.model_copy(update={"text": first.text + " " + outbound.text})
+            records, journals = self._history_records(request, history_outbound)
             finalized = await self.call("finalize", claim, message, decision, outbound, reasons, records, journals)
             if finalized is None:
                 _LOG.info("durable_causal_checkpoint_changed turn_id=%s",claim.turn_id)
@@ -544,7 +624,9 @@ class DurableReplyRuntime:
                 raise InboundGenerationLost("DURABLE_REPLY_FINALIZE_LOST")
             _LOG.info("durable_reply_ready turn_id=%s attempts=%d", claim.turn_id, claim.attempts)
         except DeferredRealization as exc:
-            if any(reason in {"CONTEXT_ENVELOPE_OVERFLOW", "PROVIDER_OUTPUT_TOKEN_LIMIT",
+            if "DETAIL_CONTINUATION_SUPERSEDED" in exc.reasons:
+                await self.call("cancel_detail", claim)
+            elif any(reason in {"CONTEXT_ENVELOPE_OVERFLOW", "PROVIDER_OUTPUT_TOKEN_LIMIT",
                               "PROVIDER_OUTPUT_INCOMPLETE"} for reason in exc.reasons):
                 await self.call("block", claim, ReplyReason.CONTEXT_BLOCKED)
             elif "DURABLE_AUTHORIZATION_LOST" in exc.reasons:
@@ -552,7 +634,7 @@ class DurableReplyRuntime:
                 await self.call("block", claim, ReplyReason.AUTHORIZATION_REVOKED)
             elif any(reason in {"DURABLE_CALLBACK_UNSUPPORTED",
                                 "CONFIDENTIAL_OUTPUT_SUPPRESSED", "PROVIDER_CONFIGURATION_BLOCKED",
-                                "PROVIDER_CONTENT_FILTERED"} for reason in exc.reasons):
+                                "PROVIDER_CONTENT_FILTERED", "DETAIL_PUBLICATION_SOURCE_CHANGED"} for reason in exc.reasons):
                 await self.call("block", claim, ReplyReason.CONFIGURATION_BLOCKED)
             else:
                 await self.defer(claim, ReplyReason.PROVIDER_BACKOFF if exc.retry_after_seconds is not None

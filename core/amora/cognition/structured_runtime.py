@@ -439,6 +439,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     if is_durable and DURABLE_AUTHORIZATION.get() is not None else None)
         from .detail_sections import create_detail_session
         detail = create_detail_session(self,request,context,on_segment)
+        if is_durable and "DETAIL_CONTINUATION_SUPERSEDED" in context.reason_codes:
+            raise DeferredRealization(["DETAIL_CONTINUATION_SUPERSEDED"])
         failures = []
 
         async def timed_realize(realize):
@@ -615,8 +617,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 if is_durable and detail is not None and detail.frames and not adaptive:
                     # Keep the validated draft checkpoint; a cooldown is not a
                     # reason to regenerate it with a different voice/provider.
-                    raise DeferredRealization(["DETAIL_CONTINUATION_QUOTA_WAIT"],
-                        retry_after_seconds=float(exc.retry_after)) from exc
+                    raise detail.quota_wait(float(exc.retry_after)) from exc
                 last_failure = "PROVIDER_ACCOUNT_BACKOFF"
                 failures.append(("temporary", float(exc.retry_after)))
                 continue
@@ -744,8 +745,7 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     self._backoff(descriptor, status_code=status, retry_after=getattr(exc, "retry_after", None))
                 if (status == 429 and is_durable and detail is not None and detail.frames
                         and not adaptive and failure.retry_after_seconds is not None):
-                    raise DeferredRealization(["DETAIL_CONTINUATION_QUOTA_WAIT"],
-                        retry_after_seconds=failure.retry_after_seconds) from exc
+                    raise detail.quota_wait(failure.retry_after_seconds) from exc
                 continue
             finally:
                 if end_attempt is not None:
