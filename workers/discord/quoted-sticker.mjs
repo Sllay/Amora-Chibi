@@ -9,6 +9,9 @@ const VISUAL = /\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o qu
 // Keep this explicit wording aligned with the Core matcher.
 const DIRECT_VISUAL = /^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece) +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$/iu;
 const visualRequest = (content = '') => SUBJECT.test(content) && (VISUAL.test(content) || DIRECT_VISUAL.test(content.trim()));
+const DM_VISUAL = /^(?:amora[ ,:]+)?(?:o que (?:voc[eê]|tu) v[êe]|o que aparece|o que tem|(?:consegue|tu consegue|você consegue) ver)(?: +(?:aqui|isso|nessa figurinha|nesta figurinha|essa figurinha))?[ ?!.]*$/iu;
+const dmVisual = content => visualRequest(content) || DM_VISUAL.test(content.trim());
+const sameGuild = (value, guild) => value == null || value === guild;
 
 // Literal address is not a ping: require it at the start, and do not
 // countermand an actual mention of another account.
@@ -23,8 +26,10 @@ let mediaInFlight = false;
 
 export function inspectNativeCurrentSticker(message, botUserId, runtime) {
   const stickers = message?.sticker_items;
-  if (!message?.guild_id || !botUserId || !Array.isArray(stickers) || !stickers.length
-      || !visualRequest(message.content ?? '')) {
+  const dm = !message?.guild_id;
+  const content = message?.content ?? '';
+  if (!botUserId || !Array.isArray(stickers) || !stickers.length
+      || !(dm ? !content.trim() || dmVisual(content) : visualRequest(content))) {
     return { reason: 'NOT_REQUEST' };
   }
   const validId = value => typeof value === 'string' && SNOWFLAKE.test(value);
@@ -38,31 +43,32 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
     repliedToBot = Boolean((ref.type == null || ref.type === 0)
       && validId(ref.message_id) && message.id !== ref.message_id
       && (ref.channel_id == null || ref.channel_id === message.channel_id)
-      && (ref.guild_id == null || ref.guild_id === message.guild_id)
+      && sameGuild(ref.guild_id, message.guild_id)
       && !entry?.deleted && message.referenced_message !== null && target
       && target.id === ref.message_id && target.channel_id === message.channel_id
-      && (target.guild_id == null || target.guild_id === message.guild_id)
+      && sameGuild(target.guild_id, message.guild_id)
       && target.author?.id === botUserId && target.author.bot === true && !target.webhook_id);
   }
-  if (!mention && !repliedToBot && !literal) return { reason: 'NOT_REQUEST' };
+  if (!dm && !mention && !repliedToBot && !literal) return { reason: 'NOT_REQUEST' };
   // If a non-bot reference and a current sticker coexist there are two possible
   // readings. Do not substitute the current image for the cited content.
   if (ref != null && !repliedToBot) return { reason: 'AMBIGUOUS_CURRENT_AND_CITED' };
   if (stickers.length !== 1 || (message.attachments?.length ?? 0) !== 0
-      || ![message.id, message.author?.id, message.channel_id, message.guild_id, stickers[0]?.id].every(validId)
+      || ![message.id, message.author?.id, message.channel_id, stickers[0]?.id].every(validId)
+      || (!dm && !validId(message.guild_id))
       || ![1, 2, 3, 4].includes(stickers[0].format_type)
       || message.webhook_id || message.author.bot
       || (Number.isInteger(message.type) && message.type !== 0 && message.type !== 19)) {
     return { reason: 'CURRENT_NOT_SINGLE_NATIVE_STICKER' };
   }
   return {
-    reason: repliedToBot ? 'CURRENT_BOUND_BOT_REPLY' : mention ? 'CURRENT_BOUND_MENTION' : 'CURRENT_BOUND_VOCATIVE',
+    reason: dm ? 'CURRENT_BOUND_OWNER_DM' : repliedToBot ? 'CURRENT_BOUND_BOT_REPLY' : mention ? 'CURRENT_BOUND_MENTION' : 'CURRENT_BOUND_VOCATIVE',
     repliedToBot,
     reference: {
       source_message_id: message.id,
       source_actor_id: message.author.id,
       channel_id: message.channel_id,
-      guild_id: message.guild_id,
+      guild_id: message.guild_id ?? null,
       sticker_id: stickers[0].id,
       format_type: stickers[0].format_type,
     },
@@ -70,19 +76,22 @@ export function inspectNativeCurrentSticker(message, botUserId, runtime) {
 }
 
 export function inspectNativeQuotedSticker(message, botUserId, runtime) {
-  if (!message?.guild_id || !botUserId
-      || (!nativeMention(message, botUserId) && !(message.message_reference && literalAddress(message)))
-      || !visualRequest(message.content ?? '')) {
+  const dm = !message?.guild_id;
+  if (!message || !botUserId
+      || (dm ? !message.message_reference || !dmVisual(message.content ?? '')
+        || (message.attachments?.length ?? 0) > 0 || (message.sticker_items?.length ?? 0) > 0
+        : (!nativeMention(message, botUserId) && !(message.message_reference && literalAddress(message)))
+          || !visualRequest(message.content ?? ''))) {
     return { reason: 'NOT_REQUEST' };
   }
   const { message_reference: ref } = message;
   const validId = value => typeof value === 'string' && SNOWFLAKE.test(value);
-  if (!ref || ![message.id, message.author?.id, message.channel_id, message.guild_id,
-    ref.message_id].every(validId) || (ref.type != null && ref.type !== 0)
+  if (!ref || ![message.id, message.author?.id, message.channel_id,
+    ref.message_id].every(validId) || (!dm && !validId(message.guild_id)) || (ref.type != null && ref.type !== 0)
       || message.id === ref.message_id
       || (ref.channel_id != null && ref.channel_id !== message.channel_id)
-      || (ref.guild_id != null && ref.guild_id !== message.guild_id)
-      || message.webhook_id) return { reason: 'REFERENCE_NOT_NATIVE_SAME_CHANNEL' };
+      || !sameGuild(ref.guild_id, message.guild_id)
+      || message.webhook_id || message.author?.bot) return { reason: 'REFERENCE_NOT_NATIVE_SAME_CHANNEL' };
   const local = runtime?.state?.(message.channel_id, ref.message_id);
   if (local?.deleted || (local && local.revision !== 1) || message.referenced_message === null) {
     return { reason: 'SOURCE_DELETED_OR_CHANGED' };
@@ -92,7 +101,7 @@ export function inspectNativeQuotedSticker(message, botUserId, runtime) {
   const target = message.referenced_message ?? local?.message;
   if (!target) return { reason: 'SOURCE_NOT_INCLUDED_OR_OBSERVED' };
   if (target.id !== ref.message_id || target.channel_id !== message.channel_id
-      || (target.guild_id != null && target.guild_id !== message.guild_id)
+      || !sameGuild(target.guild_id, message.guild_id)
       || (Number.isInteger(target.type) && target.type !== 0 && target.type !== 19)
       || target.author?.bot || target.webhook_id || target.edited_timestamp
       || target.author?.id !== message.author.id) return { reason: 'SOURCE_NOT_SAME_OWNER_MESSAGE' };
@@ -105,7 +114,7 @@ export function inspectNativeQuotedSticker(message, botUserId, runtime) {
       source_message_id: target.id,
       source_actor_id: target.author.id,
       channel_id: target.channel_id,
-      guild_id: message.guild_id,
+      guild_id: message.guild_id ?? null,
       sticker_id: items[0].id,
       format_type: items[0].format_type,
     },

@@ -116,7 +116,7 @@ class QuotedDiscordSticker(BaseModel):
     source_message_id: str = Field(pattern=r"^[0-9]{17,20}$")
     source_actor_id: str = Field(pattern=r"^[0-9]{17,20}$")
     channel_id: str = Field(pattern=r"^[0-9]{17,20}$")
-    guild_id: str = Field(pattern=r"^[0-9]{17,20}$")
+    guild_id: str | None = Field(default=None, pattern=r"^[0-9]{17,20}$")
     sticker_id: str = Field(pattern=r"^[0-9]{17,20}$")
     format_type: int = Field(ge=1, le=4)
     image: InboundImageContent | None = None
@@ -318,10 +318,21 @@ class InboundMessage(BaseModel):
             and (self.quoted_sticker is not None or self.current_sticker is not None)
             and has_leading_sticker_vocative(self.text, self.mentioned_actor_ids)
         )
+        dm_sticker = self.channel_type == ChannelType.DM
+        group_sticker = self.channel_type == ChannelType.GROUP
+        if (self.quoted_sticker or self.current_sticker) and (
+            not (dm_sticker or group_sticker) or
+            (dm_sticker and (self.account_scope != "primary" or self.guild_or_group_id is not None
+                            or self.privacy_scope != PrivacyScope.PERSONAL or not self.remote_processing_allowed
+                            or self.incoming_image is not None or self.incoming_images))
+            or (group_sticker and self.guild_or_group_id is None)
+        ):
+            raise ValueError("sticker attestation requires its original Discord group or authorized owner DM")
         quoted = self.quoted_sticker
         if quoted is not None and (
-            self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
-            or not (self.mentions_amora or literal_sticker_address) or self.reply_to_amora or not self.text.strip()
+            self.platform != MessagingPlatform.DISCORD
+            or (group_sticker and not (self.mentions_amora or literal_sticker_address))
+            or self.reply_to_amora or not self.text.strip()
             or self.conversation_id != quoted.channel_id or self.guild_or_group_id != quoted.guild_id
             or self.reply_to_message_id != quoted.source_message_id
             or self.native_source_message_id == quoted.source_message_id
@@ -336,9 +347,9 @@ class InboundMessage(BaseModel):
         current = self.current_sticker
         if current is not None and (
             quoted is not None
-            or self.platform != MessagingPlatform.DISCORD or self.channel_type != ChannelType.GROUP
-            or not self.text.strip()
-            or not (self.mentions_amora or self.reply_to_amora or literal_sticker_address)
+            or self.platform != MessagingPlatform.DISCORD
+            or (group_sticker and (not self.text.strip()
+                or not (self.mentions_amora or self.reply_to_amora or literal_sticker_address)))
             or (self.reply_to_message_id is not None and not self.reply_to_amora)
             or (self.reply_to_amora and (not self.reply_to_message_id
                 or self.reply_to_message_id == self.native_source_message_id
