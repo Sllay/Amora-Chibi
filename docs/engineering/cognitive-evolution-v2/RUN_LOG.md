@@ -726,3 +726,20 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   identificou Joana corretamente. Nenhuma DM ou histórico real no teste.
 - Não é certificação do bot em produção. Validar novo SHA em execução e
   conferir o provedor no log de um turno real após CI e deploy.
+
+### Discord Voice: piloto de conversa do dono — 2026-12-06
+
+- Base `80f50b8`; extensão isolada do piloto DAVE anteriormente ensurdecido.
+  A chamada permanece desligada sem flag e IDs de staging concordantes.
+  O comando explicita Groq; a checagem de roster e canal privado exclui
+  terceiros do piloto e cancela a sessão quando o canal deixa de ser exclusivo.
+- Não usa mídia assíncrona da DM nem muda a ordem dos providers do Core.
+  Turnos de Opus em RAM → Groq Whisper após silêncio → diálogo canônico
+  PERSONAL com sessão própria → validação integral → Fish S3 Pro Free
+  e PCM incremental → FFmpeg/Opus na call. Sem fallback de voz pago.
+  Não é STT duplex; a latência real ainda não foi medida.
+- Validação de unidade e contrato: suites direcionadas Python, happy path e
+  negações do endpoint, verificação de modelo/voz/formato nas requisições
+  Fish, testes do worker e DAVE/FFmpeg/demux reais sem rede de Discord.
+  Falta CI no SHA submetido e entrada real num canal de staging com Northflank,
+  UDP/DAVE, saída quando outro membro entra, interrupção e tempo até playback.

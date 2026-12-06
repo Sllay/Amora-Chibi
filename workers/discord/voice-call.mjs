@@ -1,4 +1,7 @@
 import { Readable } from 'node:stream';
+import { randomUUID } from 'node:crypto';
+import { LiveCallRoster } from './live-call-roster.mjs';
+import { attachLiveCall } from './live-call-session.mjs';
 
 const ENV = 'AMORA_DISCORD_VOICE_PILOT';
 const VOICE_STATE = 1 << 7;
@@ -28,9 +31,12 @@ export async function loadDiscordVoiceDriver() {
 }
 
 export class DiscordVoicePilot {
-  constructor({ config, authorize, checkChannel, playback = false, renderProbe, loadDriver = loadDiscordVoiceDriver, report = () => {},
+  constructor({ config, authorize, checkChannel, playback = false, renderProbe, live = false, requestTurn, loadDriver = loadDiscordVoiceDriver, report = () => {},
     waitMs = WAIT_MS, sessionMs = SESSION_MS }) {
     this.config = config;
+    this.live = !!(config && live && requestTurn);
+    this.requestTurn = requestTurn;
+    this.roster = new LiveCallRoster(this.live ? config : null);
     this.intent = config ? VOICE_STATE : 0;
     this.authorize = authorize;
     this.checkChannel = checkChannel;
@@ -52,8 +58,10 @@ export class DiscordVoicePilot {
         || !gateway?.isCurrent() || !isDiscordSnowflake(gateway.botId)) return 'unavailable';
     if (command.actorId !== this.config.ownerId) return 'denied';
     if (command.actorId === gateway.botId) return 'denied';
-    if (!['call_join', 'call_leave', 'call_join_playback', 'call_play_sample'].includes(command.action)) return 'unavailable';
+    if (!['call_join', 'call_leave', 'call_join_playback', 'call_play_sample', 'call_live'].includes(command.action)) return 'unavailable';
     if (['call_join_playback', 'call_play_sample'].includes(command.action) && !this.playback) return 'unavailable';
+    const live = command.action === 'call_live';
+    if (live && (!this.live || command.channelId !== this.config.channelId || !this.roster.solo(gateway.botId))) return 'unavailable';
     const epoch = this.epoch;
     try {
       if (await this.authorize(command.actorId) !== true) return 'denied';
@@ -70,7 +78,7 @@ export class DiscordVoicePilot {
     this.pending = attempt;
     let session;
     try {
-      if (await this.checkChannel?.(this.config) !== true
+      if (await this.checkChannel?.(this.config, { live, botId: gateway.botId }) !== true
           || attempt.signal.aborted || !gateway.isCurrent()) return 'unavailable';
       let timeout;
       const driver = await Promise.race([
@@ -80,7 +88,8 @@ export class DiscordVoicePilot {
         }),
       ]).finally(() => clearTimeout(timeout));
       if (attempt.signal.aborted || !gateway.isCurrent()) return 'unavailable';
-      session = { gateway, attempt, driver, methods: null, connection: null, joined: false, timer: null,
+      if (live && !this.roster.solo(gateway.botId)) return 'unavailable';
+      session = { gateway, attempt, driver, live, methods: null, connection: null, joined: false, timer: null,
         playCapable: command.action === 'call_join_playback', serverMuted: true, probeUsed: false, player: null };
       this.session = session;
       session.connection = driver.joinVoiceChannel({
@@ -97,8 +106,8 @@ export class DiscordVoicePilot {
             destroy: () => { session.methods = null; },
           };
         },
-        selfDeaf: true,
-        selfMute: !session.playCapable,
+        selfDeaf: !live,
+        selfMute: !(live || session.playCapable),
         daveEncryption: true,
       });
       session.connection.on('error', () => {
@@ -117,12 +126,26 @@ export class DiscordVoicePilot {
         cancelled,
       ]);
       if (this.session !== session || !gateway.isCurrent()) return 'unavailable';
+      if (live) {
+        const callSession = randomUUID();
+        const valid = () => this.session === session && gateway.isCurrent() &&
+          !session.serverMuted && this.roster.solo(gateway.botId) &&
+          session.connection.state?.status === driver.VoiceConnectionStatus.Ready;
+        if (!valid()) return 'unavailable';
+        session.dispose = attachLiveCall({
+          session, actorId: command.actorId, valid, report: this.report, stop: () => this.stop(),
+          requestTurn: (audio, signal) => {
+            if (!valid()) return null;
+            return this.requestTurn({ actorId: command.actorId, ...this.config, callSession, audio, signal });
+          },
+        });
+      }
       session.joined = true;
       session.timer = setTimeout(() => {
         if (this.session === session) this.stop();
       }, this.sessionMs);
       session.timer.unref?.();
-      return session.playCapable ? 'joined_playback' : 'joined';
+      return live ? 'joined_live' : session.playCapable ? 'joined_playback' : 'joined';
     } catch {
       this.report('VOICE_PILOT_JOIN_FAILED');
       return 'unavailable';
@@ -131,6 +154,8 @@ export class DiscordVoicePilot {
       if (this.pending === attempt) this.pending = null;
     }
   }
+
+  resetGateway() { this.roster.reset(); this.stop(); }
 
   reconcileGateway(send) {
     if (!this.leavePending || !this.config) return;
@@ -143,6 +168,13 @@ export class DiscordVoicePilot {
 
   receiveDispatch(type, data) {
     const session = this.session;
+    if (this.live && data?.id === this.config.channelId &&
+        (type === 'CHANNEL_UPDATE' || type === 'CHANNEL_DELETE')) {
+      if (session?.live || this.pending) this.stop();
+      return;
+    }
+    const rosterChanged = this.roster.dispatch(type, data);
+    if (session?.live && rosterChanged && !this.roster.solo(session.gateway.botId)) { this.stop(); return; }
     if (!session?.methods || !session.gateway.isCurrent() || data?.guild_id !== this.config.guildId) return;
     if (type === 'VOICE_SERVER_UPDATE') {
       if (!data.endpoint) { this.stop(); return; }
@@ -150,11 +182,12 @@ export class DiscordVoicePilot {
     }
     if (type === 'VOICE_STATE_UPDATE' && data.user_id === session.gateway.botId) {
       // Never follow a moderator move to another channel or remain undeafened.
-      if (data.channel_id !== this.config.channelId || data.self_deaf !== true || data.self_mute !== !session.playCapable) {
+      if (data.channel_id !== this.config.channelId || data.self_deaf !== !session.live || data.self_mute !== !(session.live || session.playCapable)) {
         this.stop();
         return;
       }
       session.serverMuted = data.mute !== false;
+      if (session.live && (session.serverMuted || data.deaf !== false || data.suppress === true)) { this.stop(); return; }
       if (session.serverMuted) session.player?.stop(true);
       session.methods.onVoiceStateUpdate(data);
     }
@@ -225,6 +258,7 @@ export class DiscordVoicePilot {
     if (!session) return;
     session.attempt.abort();
     clearTimeout(session.timer);
+    try { session.dispose?.(); } catch {}
     try { session.connection?.destroy(); } catch {}
   }
 }

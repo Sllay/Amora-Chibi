@@ -312,3 +312,141 @@ test('native voice resource converts synthetic in-memory WAV to Opus without a c
       wav.fill(0);
     }
   });
+
+test('live command is an explicit guild-only opt-in, distinct from DM notes and dry calls', () => {
+  const packet = { type: 2, guild_id: guildId, channel_id: channelId, id: 'id', token: 'token', application_id: 'app',
+    member: { user: { id: ownerId } }, data: { name: 'amora', options: [{ name: 'acao', value: 'call_live' }] } };
+  assert.equal(parseDiscordAmoraInteraction(packet, { voicePilot: true }), null);
+  assert.equal(parseDiscordAmoraInteraction(packet, { voicePilot: true, live: true }).action, 'call_live');
+  assert.equal(parseDiscordAmoraInteraction({ ...packet, member: null, user: { id: ownerId } }, { voicePilot: true, live: true }), null);
+  assert.match(discordAmoraCommandDefinition({ voicePilot: true, live: true }).options[0].choices.at(-1).name, /Groq/);
+});
+
+test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', async () => {
+  const { PassThrough } = await import('node:stream');
+  let drained;
+  const gotAudio = new Promise(resolve => { drained = resolve; });
+  const c = makeCase({ live: true, requestTurn: ({ actorId, audio, signal }) => {
+    assert.equal(actorId, ownerId);
+    assert.equal(audio.subarray(0, 4).toString(), 'OggS');
+    assert.equal(signal.aborted, false);
+    drained(signal);
+    return (async function* () { await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); })();
+  } });
+  const { pilot, driver, join, wire } = c;
+  const attempt = () => join({ action: 'call_live', channelId });
+  assert.equal(await attempt(), 'unavailable');
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [{ user_id: ownerId, channel_id: channelId }, { user_id: memberId, channel_id: channelId }] });
+  assert.equal(await attempt(), 'unavailable');
+  assert.deepEqual(wire, []);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: memberId, channel_id: null });
+  const original = driver.joinVoiceChannel;
+  let speaking = new EventEmitter(), input;
+  driver.joinVoiceChannel = opts => {
+    const con = original(opts);
+    con.receiver = { speaking, subscribe: actor => { assert.equal(actor, ownerId); return input = new PassThrough(); } };
+    con.subscribe = () => ({ unsubscribe() {} });
+    con.state = { status: 'ready' };
+    return con;
+  };
+  driver.entersState = async () => pilot.receiveDispatch('VOICE_STATE_UPDATE', {
+    ...joined, self_deaf: false, self_mute: false, mute: false, deaf: false,
+  });
+  driver.createAudioPlayer = () => Object.assign(new EventEmitter(), { stop() {} });
+  driver.NoSubscriberBehavior = { Stop: 'stop' };
+  driver.EndBehaviorType = { AfterSilence: 1 };
+  assert.equal(await attempt(), 'joined_live');
+  assert.equal(wire[0].d.self_deaf, false);
+  assert.equal(driver.seen.options.daveEncryption, true);
+  speaking.emit('start', ownerId);
+  for (let i = 0; i < 16; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+  input.end();
+  const inFlight = await gotAudio;
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: memberId, channel_id: channelId });
+  assert.equal(inFlight.aborted, true);
+  assert.equal(driver.seen.destroys, 1);
+  assert.equal(speaking.listenerCount('start'), 0);
+  assert.equal(wire[1].d.channel_id, null);
+  pilot.resetGateway();
+  assert.equal(await attempt(), 'unavailable');
+});
+
+test('RAM-only Ogg framing decodes with ffmpeg and rejects subturns or oversize', async t => {
+  const { muxDiscordCallTurn } = await import('../workers/discord/live-call-audio.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const packet = Buffer.from([0xf8, 0xff, 0xfe]);
+  assert.equal(muxDiscordCallTurn([packet]), null);
+  assert.equal(muxDiscordCallTurn(Array(300).fill(packet)), null);
+  const ogg = muxDiscordCallTurn(Array(20).fill(packet));
+  const run = spawnSync('ffmpeg', ['-v','error','-f','ogg','-i','pipe:0','-f','s16le','pipe:1'], { input: ogg });
+  if (run.error?.code === 'ENOENT') return t.skip('FFmpeg is required in the Discord container');
+  assert.equal(run.status, 0, run.stderr.toString());
+  assert.equal(run.stdout.length, 48_000 * 0.4 * 4);
+});
+
+test('live private-channel ACL rejects public base and any third-party shortcut', async () => {
+  const { isPrivateLiveChannel } = await import('../workers/discord/live-call-roster.mjs');
+  const bits = String((1n << 10n) | (1n << 20n));
+  const acl = { id: channelId, guild_id: guildId, type: 2, permission_overwrites: [
+    { id: guildId, type: 0, allow: '0', deny: bits },
+    { id: ownerId, type: 1, allow: bits, deny: '0' },
+    { id: botId, type: 1, allow: bits, deny: '0' },
+  ] };
+  const bound = { ...config, botId };
+  assert.equal(isPrivateLiveChannel(acl, bound), true);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [] }, bound), false);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [
+    ...acl.permission_overwrites, { id: memberId, type: 1, allow: '1048576', deny: '0' },
+  ] }, bound), false);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [
+    ...acl.permission_overwrites, { id: memberId, type: 0, allow: '1024', deny: '0' },
+  ] }, bound), false);
+});
+
+test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before joining any network', {
+  skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1',
+}, async () => {
+  const { PassThrough } = await import('node:stream');
+  const { attachLiveCall } = await import('../workers/discord/live-call-session.mjs');
+  const native = await loadDiscordVoiceDriver();
+  const speaking = new EventEmitter();
+  const input = new PassThrough();
+  const receiver = { speaking, subscribe: () => input };
+  let rendered;
+  const gotPackets = new Promise(resolve => { rendered = resolve; });
+  const fake = new EventEmitter();
+  fake.state = { status: native.AudioPlayerStatus.Idle };
+  fake.play = resource => {
+    fake.state.status = native.AudioPlayerStatus.Playing;
+    fake.emit(native.AudioPlayerStatus.Playing);
+    void (async () => {
+      const pkts = [];
+      for await (const packet of resource.playStream) pkts.push(packet);
+      fake.stop();
+      rendered(pkts);
+    })();
+  };
+  fake.stop = () => { fake.state.status = native.AudioPlayerStatus.Idle; fake.emit(native.AudioPlayerStatus.Idle); };
+  const connection = { receiver, subscribe: () => ({ unsubscribe() {} }) };
+  const cleanup = attachLiveCall({
+    session: { driver: { ...native, createAudioPlayer: () => fake }, connection },
+    actorId: ownerId, valid: () => true, stop: () => assert.fail('Live playback stopped unexpectedly'),
+    report: () => {},
+    requestTurn: async function* () {
+      const pcm = Buffer.alloc(44100 * 2 * 0.4);
+      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
+      yield pcm.subarray(0, 8000);
+      yield pcm.subarray(8000);
+    },
+  });
+  try {
+    speaking.emit('start', ownerId);
+    for (let i = 0; i < 20; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+    input.end();
+    let timer;
+    const packets = await Promise.race([gotPackets, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('native live rendering timed out')), 2500);
+    })]).finally(() => clearTimeout(timer));
+    assert.ok(packets.length >= 18 && packets.some(packet => packet.length > 8));
+  } finally { cleanup(); }
+});

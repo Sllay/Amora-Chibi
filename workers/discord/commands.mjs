@@ -18,11 +18,12 @@ const PLAY_CHOICES = [
   { name: 'Piloto de chamada: tocar amostra fixa', value: 'call_play_sample' },
 ];
 
-function voiceChoices(voicePilot, playback) {
-  return voicePilot ? [...CALL_CHOICES, ...(playback ? PLAY_CHOICES : [])] : [];
+function voiceChoices(voicePilot, playback, live) {
+  return voicePilot ? [...CALL_CHOICES, ...(playback ? PLAY_CHOICES : []),
+    ...(live ? [{ name: 'Call ao vivo (envia sua voz à Groq)', value: 'call_live' }] : [])] : [];
 }
 
-export function discordAmoraCommandDefinition({ voicePilot = false, playback = false } = {}) {
+export function discordAmoraCommandDefinition({ voicePilot = false, playback = false, live = false } = {}) {
   return {
     name: AMORA_COMMAND_NAME,
     type: 1,
@@ -33,13 +34,13 @@ export function discordAmoraCommandDefinition({ voicePilot = false, playback = f
         name: 'acao',
         description: voicePilot ? 'Ação de presença ou chamada' : 'Ação de presença',
         required: true,
-        choices: [...ACTION_CHOICES, ...voiceChoices(voicePilot, playback)].map((item) => ({ ...item })),
+        choices: [...ACTION_CHOICES, ...voiceChoices(voicePilot, playback, live)].map((item) => ({ ...item })),
       },
     ],
   };
 }
 
-export function parseDiscordAmoraInteraction(interaction, { voicePilot = false, playback = false } = {}) {
+export function parseDiscordAmoraInteraction(interaction, { voicePilot = false, playback = false, live = false } = {}) {
   if (!interaction || interaction.type !== 2 || interaction.data?.name !== AMORA_COMMAND_NAME) return null;
   const actorId = interaction.member?.user?.id || interaction.user?.id || null;
   if (!actorId) return null;
@@ -48,7 +49,7 @@ export function parseDiscordAmoraInteraction(interaction, { voicePilot = false, 
     : null;
   const action = String(option?.value || '');
   if (!ACTION_VALUES.has(action) && !(voicePilot && interaction.member?.user?.id
-      && voiceChoices(voicePilot, playback).some((choice) => choice.value === action))) return null;
+      && voiceChoices(voicePilot, playback, live).some((choice) => choice.value === action))) return null;
   if (!interaction.id || !interaction.token || !interaction.application_id) return null;
   return {
     action,

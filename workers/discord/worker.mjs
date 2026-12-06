@@ -23,6 +23,7 @@ import { transcodeOversizedImage } from './incoming-image-transform.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
 import { messagingTurnId, startTypingProgress } from './typing-progress.mjs';
 import { DiscordVoicePilot, discordVoicePilotConfig } from './voice-call.mjs';
+import { isPrivateLiveChannel } from './live-call-roster.mjs';
 import { RealtimeWorkerTransport } from './realtime-worker.mjs';
 
 const TRUE = new Set(['1', 'true', 'yes', 'on']);
@@ -120,6 +121,8 @@ export class DiscordWorker {
     this.registeredCommandGuild = null;
     this.voicePilot = new DiscordVoicePilot({
       config: discordVoicePilotConfig(process.env, this.testGuildId),
+      live: this.accountScope === 'primary' && this.remoteProcessingAllowed && process.env.AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED === '1',
+      requestTurn: async (payload) => this.core.discordCallTurn(payload),
       playback: process.env.AMORA_DISCORD_VOICE_PILOT_PLAYBACK_ENABLED === '1',
       renderProbe: async (payload) => this.core.discordCallProbe(payload),
       authorize: async (actorId) => {
@@ -131,10 +134,12 @@ export class DiscordWorker {
         });
         return result?.verified_discord_owner === true;
       },
-      checkChannel: async ({ guildId, channelId }) => {
+      checkChannel: async ({ guildId, channelId, ownerId }, { live, botId } = {}) => {
         const channel = await this.rest.request(`/channels/${encodeURIComponent(channelId)}`,
           { maxAttempts: 1, timeoutMs: 2500 });
-        return channel?.id === channelId && channel?.guild_id === guildId && channel?.type === 2;
+        if (channel?.id !== channelId || channel?.guild_id !== guildId || channel?.type !== 2) return false;
+        if (!live) return true;
+        return isPrivateLiveChannel(channel, { guildId, channelId, ownerId, botId });
       },
       report: safeLog,
     });
@@ -219,7 +224,7 @@ export class DiscordWorker {
   }
 
   stop() {
-    this.voicePilot.stop();
+    this.voicePilot.resetGateway();
     this.stopped = true;
   }
 
@@ -251,13 +256,13 @@ export class DiscordWorker {
 
   async handleGatewayClose(socket, event) {
     if (this.socket !== socket) return;
-    this.voicePilot.stop();
+    this.voicePilot.resetGateway();
     this.clearHeartbeat();
     this.socket = null;
     this.ready = false;
     const code = Number(event?.code || 0);
 
-    if (NON_RESUMABLE_GATEWAY_CLOSE_CODES.has(code)) this.clearResumeState();
+    if (this.voicePilot.live || NON_RESUMABLE_GATEWAY_CLOSE_CODES.has(code)) this.clearResumeState();
     if (TERMINAL_GATEWAY_CLOSE_CODES.has(code)) {
       this.clearResumeState();
       this.terminalGatewayError = `GATEWAY_CLOSE_${code}`;
@@ -279,9 +284,10 @@ export class DiscordWorker {
   }
 
   async disconnect(reason) {
-    this.voicePilot.stop();
+    this.voicePilot.resetGateway();
     if (!this.socket) return;
     safeLog('DISCONNECT', reason);
+    if (this.voicePilot.live) this.clearResumeState();
     const socket = this.socket;
     this.ready = false;
     this.clearHeartbeat();
@@ -319,7 +325,7 @@ export class DiscordWorker {
       return;
     }
     if (payload.op === 9) {
-      this.voicePilot.stop();
+      this.voicePilot.resetGateway();
       if (!payload.d) this.clearResumeState();
       await sleep(1000 + Math.floor(Math.random() * 1500));
       await this.forceReconnect('INVALID_SESSION');
@@ -355,6 +361,10 @@ export class DiscordWorker {
     if (!this.ready) return;
 
     switch (payload.t) {
+      case 'GUILD_CREATE':
+      case 'GUILD_DELETE':
+      case 'CHANNEL_UPDATE':
+      case 'CHANNEL_DELETE':
       case 'VOICE_STATE_UPDATE':
       case 'VOICE_SERVER_UPDATE':
         this.voicePilot.receiveDispatch(payload.t, payload.d);
@@ -446,7 +456,8 @@ export class DiscordWorker {
     if (this.reconnectRequested) return;
     this.reconnectRequested = true;
     safeLog('RECONNECT', reason);
-    this.voicePilot.stop();
+    if (this.voicePilot.live) this.clearResumeState();
+    this.voicePilot.resetGateway();
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
@@ -518,7 +529,7 @@ export class DiscordWorker {
       `/applications/${encodeURIComponent(this.applicationId)}/guilds/${encodeURIComponent(this.testGuildId)}/commands`,
       {
         method: 'POST',
-        body: discordAmoraCommandDefinition({ voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback }),
+        body: discordAmoraCommandDefinition({ voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live }),
       },
     );
     this.registeredCommandGuild = this.testGuildId;
@@ -526,7 +537,7 @@ export class DiscordWorker {
   }
 
   async handleInteraction(interaction) {
-    const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback });
+    const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;
     const botId = this.botUserId;
     if (!command) return;
@@ -549,7 +560,7 @@ export class DiscordWorker {
 
     let responseText = 'Controle temporariamente indisponível.';
     try {
-      if (['call_join', 'call_leave', 'call_join_playback', 'call_play_sample'].includes(command.action)) {
+      if (['call_join', 'call_leave', 'call_join_playback', 'call_play_sample', 'call_live'].includes(command.action)) {
         const isCurrent = () => !!socket && this.socket === socket && this.ready && !this.stopped
           && this.botUserId === botId && socket.readyState === WebSocket.OPEN;
         const outcome = await this.voicePilot.command(command, {
@@ -559,6 +570,7 @@ export class DiscordWorker {
         responseText = {
           joined: 'Entrei na chamada piloto, sem microfone nem escuta. Saio automaticamente em até 5 minutos.',
           joined_playback: 'Entrei para o teste de voz, ainda sem escuta. Só toco a amostra fixa se você der o comando.',
+          joined_live: 'Call ao vivo ativa por até 5 minutos, só com você. Sua voz vai à Groq para transcrição. Se alguém entrar, eu saio.',
           played: 'A amostra fixa terminou de tocar.',
           left: 'Piloto de chamada encerrado.',
           denied: 'Este controle é exclusivo do dono verificado.',
