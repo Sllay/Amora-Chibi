@@ -899,6 +899,8 @@ class PlatformMessagingService:
             references = (
                 core_delivery["references"]
                 if intent is not None and intent.action in {"saved_links", "web_history", "pin_results"}
+                else (plan_meta.get("web_references") or [])
+                if intent is not None and intent.action in {"describe_link", "pin_detail"}
                 else (plan_meta.get("web_references") or core_delivery["references"])
             )
             text, _ = compose_web_delivery(

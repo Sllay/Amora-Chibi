@@ -10,13 +10,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from amora.events.models import AmoraEvent, EventPriority, PrivacyScope
-from .navigator import WebFetchError, _clean
+from amora.messaging.disclosure import audience_text_allowed, public_text_allowed
+from .navigator import WebFetchError, _LINK_RE, _clean
 from .remote_reader import _shareable_public_url
 
 VISIT_EVENT = "web.research.visit.v1"
 BOOKMARK_EVENT = "web.research.bookmark.v1"
 MAX_RECENT_VISITS = 24
 MAX_BOOKMARKS = 36
+MAX_STORED_EVIDENCE = 12000
 
 
 def _safe_url(value: Any) -> str:
@@ -24,6 +26,18 @@ def _safe_url(value: Any) -> str:
         return _shareable_public_url(str(value or ""))
     except (WebFetchError, ValueError, TypeError):
         return ""
+
+
+def _safe_excerpt(value: str, maximum: int) -> str:
+    # Evaluate complete candidate before truncating. Otherwise a clipped
+    # confidential literal might evade an exact-match deny list.
+    text = _clean(value, MAX_STORED_EVIDENCE * 2)
+    if not public_text_allowed(text) or not audience_text_allowed(text):
+        return ""
+    return _LINK_RE.sub(
+        lambda match: match.group() if _safe_url(match.group()) else "[link omitido]",
+        text,
+    )[:maximum]
 
 
 def _safe_entry(value: Any, *, read: bool) -> dict[str, Any] | None:
@@ -37,7 +51,7 @@ def _safe_entry(value: Any, *, read: bool) -> dict[str, Any] | None:
         "state": "read" if read else "found",
     }
     if read and value.get("status") == "opened":
-        item["excerpt"] = _clean(str(value.get("text") or ""), 950)
+        item["excerpt"] = _safe_excerpt(str(value.get("text") or ""), 2400)
         item["fetched_at"] = _clean(str(value.get("fetched_at") or ""), 48)
         retrieval = value.get("retrieval")
         if retrieval in {"direct_http", "third_party_jina_reader", "browser_worker"}:
@@ -75,7 +89,8 @@ class WebWorkspaceStore:
             session_id=session_id, dedupe_key=dedupe_key, payload=payload,
         ))
 
-    def record_visit(self, session_id: str, result: dict[str, Any]) -> bool:
+    def record_visit(self, session_id: str, result: dict[str, Any], *,
+                     private_evidence: dict[str, str] | None = None) -> bool:
         action = str(result.get("action") or "")
         failed_search = action=="search" and result.get("status")=="failed" and bool(result.get("topic"))
         if result.get("status") not in {"opened", "results_only"} and not failed_search:
@@ -83,6 +98,9 @@ class WebWorkspaceStore:
         if action not in {"open", "open_many", "search", "follow"}:
             return False
         sources = [_safe_entry(x, read=True) for x in (result.get("sources") or [])[:5 if result.get("depth") == "deep" else 3]]
+        for source in sources:
+            if source and private_evidence and source["url"] in private_evidence:
+                source["evidence_corpus"] = _safe_excerpt(private_evidence[source["url"]], MAX_STORED_EVIDENCE)
         refs = [_safe_entry(x, read=False) for x in (result.get("references") or [])[:12]]
         entries, seen = [], set()
         for entry in [*sources, *refs]:
@@ -144,8 +162,10 @@ class WebWorkspaceStore:
         safe = _safe_entry(entry, read=entry.get("state") == "read")
         if not safe:
             return False
-        excerpt = _clean(str(entry.get("excerpt") or ""), 300)
-        reason = _clean(reason, 160)
+        excerpt = _safe_excerpt(str(entry.get("excerpt") or ""), 1500)
+        reason = _safe_excerpt(reason, 160)
+        if reason and not excerpt:
+            return False
         payload = {
             "url": safe["url"], "title": safe["title"],
             "excerpt": excerpt, "reason": reason,

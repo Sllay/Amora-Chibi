@@ -84,11 +84,13 @@ def compose_web_delivery(
     # must not be presented as newly fetched web evidence.
     if intent.action in {"capture", "capture_retry"}:
         return content, None
-    source_rows = sources or []
+    notebook_lookup = intent.action in {"describe_link", "pin_detail"}
+    source_rows = [] if notebook_lookup else (sources or [])
     opened = _public_urls([s for s in source_rows if not s.get("cached_excerpt")], max_items=5)
     cached = _public_urls([s for s in source_rows if s.get("cached_excerpt")], max_items=5)
     max_refs = 12 if intent.action in {"saved_links", "web_history"} else 5
-    refs = _public_urls(references or session_references or [], max_items=max_refs)
+    refs = _public_urls((references or []) if notebook_lookup
+                        else (references or session_references or []), max_items=max_refs)
     if intent.action == "search" and not refs and session_references:
         refs = _public_urls(session_references, max_items=5)
 
@@ -123,6 +125,10 @@ def compose_web_delivery(
             if intent.action in {"saved_links", "pin_results"}
             else "Histórico de URLs (nem todas as páginas foram lidas):"
             if intent.action == "web_history"
+            else "Detalhe salvo com a fonte:"
+            if intent.action == "pin_detail"
+            else "Referência do histórico (não relida agora):"
+            if intent.action == "describe_link"
             else "Resultado salvo:"
             if intent.action == "pin"
             else "Resultados da busca (nem todos lidos):"

@@ -97,3 +97,27 @@ After deploying Core and Discord Worker from this PR:
 
 These tests use fake HTML/search results in CI. Do not treat them as a
 production end-to-end success report.
+
+## Leitura por assunto e detalhe salvo
+
+- Um pedido junto de uma URL explícita pode trazer trechos relevantes que
+  estão depois da introdução. A seleção lexical roda no Core sobre texto
+  público delimitado, sem passar a pergunta do dono ao site ou ao navegador.
+- A visita direta guarda, separadamente, até 12.000 caracteres de evidência
+  textual pública no notebook pessoal existente. O contexto do modelo recebe
+  somente trechos curtos; o texto adicional não sai no resultado do navegador.
+  Visitas de busca continuam guardando apenas o trecho curto. Evidência
+  respeita os mesmos limites de acesso do evento privado e permanece durável
+  como os demais eventos (o TTL de 15 minutos é apenas do cache de referências).
+  URLs com credencial em parâmetros são omitidas do texto persistido e
+  literais registrados como confidenciais não são persistidos no trecho.
+- Na mesma DM, `qual o preço na página anterior?` consulta o último material
+  sem baixar de novo. `guarda o preço dessa página` pode salvar um trecho
+  correspondente à referência; sem evidência correspondente, não alega salvar.
+  Não há garantia de que um detalhe fora do trecho retido estará disponível.
+- Se o link seguido não fornece mais links, o resultado numerado anterior
+  continua disponível mesmo após restart. Um link recuperado não é relido,
+  e uma consulta sem evidência não recebe URLs de outra consulta.
+- A leitura de conteúdo dinâmico ainda depende de um Chromium configurado
+  ou de um leitor público disponível. Não adiciona login, perfil permanente,
+  automação de ações externas, novo custo ou novos privilégios.
