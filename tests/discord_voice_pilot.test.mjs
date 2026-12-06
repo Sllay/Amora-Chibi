@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -21,6 +22,39 @@ const env = {
 };
 const config = { guildId, channelId, ownerId };
 const joined = { user_id: botId, guild_id: guildId, channel_id: channelId, self_deaf: true, self_mute: true };
+
+// Exercise the production Ogg decode path with audio and a quiet lead-in.
+function syntheticOpus(kind = 'signal') {
+  const pcm = Buffer.alloc(48_000 * 2 * 0.5);
+  for (let i = 0; i < pcm.length / 2; i++) {
+    const seconds = i / 48000;
+    const floor = kind === 'quiet' ? 0 : 100;
+    const signal = kind === 'signal' && seconds >= 0.13 && seconds <= 0.36 ? 3500 : 0;
+    pcm.writeInt16LE(Math.round(floor * Math.sin(i * 0.033) + signal * Math.sin(i * 0.060)), 2 * i);
+  }
+  const run = spawnSync('ffmpeg', ['-v','error','-f','s16le','-ar','48000','-ac','1','-i','pipe:0',
+    '-ac','2','-c:a','libopus','-f','ogg','pipe:1'], { input: pcm });
+  if (run.error?.code === 'ENOENT') return null;
+  assert.equal(run.status, 0, run.stderr.toString());
+  const packets = [];
+  let offset = 0;
+  let pieces = [];
+  while (offset < run.stdout.length) {
+    const n = run.stdout[offset + 26];
+    let p = offset + 27 + n;
+    for (let i = 0; i < n; i++) {
+      const size = run.stdout[offset + 27 + i];
+      pieces.push(run.stdout.subarray(p, p + size));
+      p += size;
+      if (size < 255) {
+        packets.push(Buffer.concat(pieces));
+        pieces = [];
+      }
+    }
+    offset = p;
+  }
+  return packets.slice(2);
+}
 
 function mockDriver() {
   const seen = { events: [], destroys: 0 };
@@ -322,7 +356,9 @@ test('live command is an explicit guild-only opt-in, distinct from DM notes and 
   assert.match(discordAmoraCommandDefinition({ voicePilot: true, live: true }).options[0].choices.at(-1).name, /Groq/);
 });
 
-test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', async () => {
+test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', async t => {
+  const frames = syntheticOpus();
+  if (!frames) return t.skip('Requires FFmpeg');
   const { PassThrough } = await import('node:stream');
   let drained;
   const gotAudio = new Promise(resolve => { drained = resolve; });
@@ -359,7 +395,7 @@ test('live starts only with a complete solo roster, forwards owner Opus, exits o
   assert.equal(wire[0].d.self_deaf, false);
   assert.equal(driver.seen.options.daveEncryption, true);
   speaking.emit('start', ownerId);
-  for (let i = 0; i < 16; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+  for (const frame of frames) input.write(frame);
   input.end();
   const inFlight = await gotAudio;
   pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: memberId, channel_id: channelId });
@@ -382,6 +418,20 @@ test('RAM-only Ogg framing decodes with ffmpeg and rejects subturns or oversize'
   if (run.error?.code === 'ENOENT') return t.skip('FFmpeg is required in the Discord container');
   assert.equal(run.status, 0, run.stderr.toString());
   assert.equal(run.stdout.length, 48_000 * 0.4 * 4);
+});
+
+test('local call gate drops silence and steady background before STT', async t => {
+  const { hasCallSignal, muxDiscordCallTurn, pcmHasCallSignal } = await import('../workers/discord/live-call-audio.mjs');
+  const good = syntheticOpus();
+  if (!good) return t.skip('Requires FFmpeg');
+  const signal = new AbortController().signal;
+  assert.equal(await hasCallSignal(muxDiscordCallTurn(good), signal), true);
+  for (const kind of ['quiet', 'steady']) {
+    assert.equal(await hasCallSignal(muxDiscordCallTurn(syntheticOpus(kind)), signal), false);
+  }
+  const sustained = Buffer.alloc(16000 * 2);
+  for (let i = 0; i < sustained.length; i += 2) sustained.writeInt16LE(i % 4 ? 900 : -900, i);
+  assert.equal(pcmHasCallSignal(sustained), false, 'steady louder background is not a syllable');
 });
 
 test('live private-channel ACL rejects public base and any third-party shortcut', async () => {
@@ -445,7 +495,10 @@ test('live PCM playback survives a microphone speaking event during the response
   fake.stop = () => { fake.state.status = native.AudioPlayerStatus.Idle; fake.emit(native.AudioPlayerStatus.Idle); };
   const connection = { receiver, subscribe: () => ({ unsubscribe() {} }) };
   const cleanup = attachLiveCall({
-    session: { driver: { ...native, createAudioPlayer: () => fake }, connection },
+    session: { driver: { ...native, createAudioPlayer: options => {
+      assert.ok(options.behaviors.maxMissedFrames >= 50, 'stream gaps must not look like end-of-reply');
+      return fake;
+    } }, connection },
     actorId: ownerId, valid: () => true, stop: () => assert.fail('Live playback stopped unexpectedly'),
     report: () => {},
     requestTurn: async function* () {
@@ -459,7 +512,7 @@ test('live PCM playback survives a microphone speaking event during the response
   });
   try {
     speaking.emit('start', ownerId);
-    for (let i = 0; i < 20; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+    for (const frame of syntheticOpus()) input.write(frame);
     input.end();
     let timer;
     const packets = await Promise.race([gotPackets, new Promise((_, reject) => {
@@ -468,6 +521,57 @@ test('live PCM playback survives a microphone speaking event during the response
     assert.ok(packets.length >= 18 && packets.some(packet => packet.length > 8));
     assert.equal(subscriptions, 1, 'echo must not open a second microphone stream');
   } finally { cleanup(); }
+});
+
+test('native live player finishes the later audio after a 350 ms stream gap', {
+  skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1',
+}, async () => {
+  const { PassThrough } = await import('node:stream');
+  const { attachLiveCall } = await import('../workers/discord/live-call-session.mjs');
+  const native = await loadDiscordVoiceDriver();
+  const speaking = new EventEmitter();
+  const input = new PassThrough();
+  let audibleFrames = 0, played, idle, failed = false;
+  const started = new Promise(resolve => { played = resolve; });
+  const done = new Promise(resolve => { idle = resolve; });
+  const connection = {
+    state: { status: native.VoiceConnectionStatus.Ready },
+    receiver: { speaking, subscribe: () => input },
+    subscribe: player => player.subscribe(connection),
+    prepareAudioPacket: packet => { if (packet.length > 8) audibleFrames++; },
+    dispatchAudio() {},
+    onSubscriptionRemoved() {},
+    setSpeaking() {},
+  };
+  const cleanup = attachLiveCall({
+    session: { driver: { ...native, createAudioPlayer: options => {
+      const player = native.createAudioPlayer(options);
+      player.once(native.AudioPlayerStatus.Idle, idle);
+      return player;
+    } }, connection },
+    actorId: ownerId, valid: () => true,
+    report: event => { if (event === 'DISCORD_CALL_FIRST_PLAYBACK') played(); },
+    stop: () => { failed = true; idle(); },
+    requestTurn: async function* () {
+      const pcm = Buffer.alloc(Math.round(44100 * 0.23) * 2);
+      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
+      yield pcm;
+      await started;
+      await sleep(500); // 230 ms of content, then a deliberate network stall.
+      yield pcm;
+    },
+  });
+  let timer;
+  try {
+    speaking.emit('start', ownerId);
+    for (const frame of syntheticOpus()) input.write(frame);
+    input.end();
+    await Promise.race([done, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('native playback did not drain')), 3500);
+    })]);
+    assert.equal(failed, false);
+    assert.ok(audibleFrames >= 20, `expected both audio sections, got ${audibleFrames} frames`);
+  } finally { clearTimeout(timer); cleanup(); }
 });
 
 test('neutral call requests are exact, owner-addressed in guild, never prose or quotes', async () => {

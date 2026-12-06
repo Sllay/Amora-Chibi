@@ -1,18 +1,21 @@
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { muxDiscordCallTurn, MAX_CALL_PACKETS } from './live-call-audio.mjs';
+import { hasCallSignal, muxDiscordCallTurn, MAX_CALL_PACKETS } from './live-call-audio.mjs';
 
 const END_SILENCE_MS = 500;
 const MAX_TURN_MS = 5900;
 const HOLD_OFF_MS = 500;
-const OUTPUT_TAIL_MS = 350;
+const OUTPUT_TAIL_MS = 500;
+// 20 ms per frame. Discord's default five frames ends a live response after
+// a 100 ms provider gap even if more valid audio is still on the way.
+const OUTPUT_GAP_FRAMES = 75;
 
-export function attachLiveCall({ session, actorId, valid, requestTurn, report, stop }) {
+export function attachLiveCall({ session, actorId, valid, requestTurn, report, stop, detectSignal = hasCallSignal }) {
   const { driver, connection } = session;
   const receiver = connection.receiver;
   if (typeof receiver?.subscribe !== 'function' || !receiver.speaking) throw new Error('VOICE_RECEIVE_UNAVAILABLE');
-  const player = driver.createAudioPlayer({ behaviors: { noSubscriber: driver.NoSubscriberBehavior.Stop } });
+  const player = driver.createAudioPlayer({ behaviors: { noSubscriber: driver.NoSubscriberBehavior.Stop, maxMissedFrames: OUTPUT_GAP_FRAMES } });
   const subscription = connection.subscribe(player);
   if (!subscription) { player.stop(true); throw new Error('VOICE_PLAYER_UNAVAILABLE'); }
   let current = null, source = null, disposed = false, nextAt = 0;
@@ -35,6 +38,11 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
     ignoredOwnSpeaking = false;
     let pcm, proc, iterator, onPlaying;
     try {
+      if (!await detectSignal(audio, turn.signal)) {
+        if (allowed() && !turn.signal.aborted) report('DISCORD_CALL_NO_CLEAR_SIGNAL');
+        return;
+      }
+      if (!allowed() || turn.signal.aborted) return;
       pcm = await requestTurn(audio, turn.signal);
       if (!pcm || !allowed() || turn.signal.aborted) return;
       iterator = pcm[Symbol.asyncIterator]();

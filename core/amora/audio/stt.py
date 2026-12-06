@@ -57,7 +57,16 @@ class GroqWhisperSTT:
         """Native Discord voice notes stay in RAM and are never logged or saved."""
         return await self._transcribe_file("voice-message.ogg", audio, "audio/ogg", "pt")
 
-    async def _transcribe_file(self, filename: str, audio, mime: str, language: str | None) -> Transcript:
+    async def transcribe_live_discord_opus(self, audio: bytes, *, duration_seconds: float) -> Transcript:
+        """Live frames can be noise or echo, unlike a deliberately sent note."""
+        return await self._transcribe_file(
+            "call-turn.ogg", audio, "audio/ogg", "pt", live_duration=duration_seconds,
+        )
+
+    async def _transcribe_file(
+        self, filename: str, audio, mime: str, language: str | None,
+        *, live_duration: float | None = None,
+    ) -> Transcript:
         api_key = self.secrets.get("GROQ_API_KEY")
         if not api_key:
             raise SttCredentialsError("GROQ_API_KEY is not configured")
@@ -65,8 +74,11 @@ class GroqWhisperSTT:
             "model": self.model,
             "response_format": "verbose_json",
             "temperature": "0",
-            "prompt": "Conversa casual em português brasileiro. O nome próprio Amora pode aparecer como vocativo.",
         }
+        if live_duration is None:
+            data["prompt"] = "Conversa casual em português brasileiro. O nome próprio Amora pode aparecer como vocativo."
+        else:
+            data["timestamp_granularities[]"] = "segment"
         if language:
             data["language"] = language
 
@@ -141,6 +153,10 @@ class GroqWhisperSTT:
         if not raw_text:
             rejected = True
             rejection_reason = "EMPTY_TRANSCRIPT"
+        elif live_duration is not None:
+            rejection_reason = _live_rejection(payload["segments"] if "segments" in payload else [],
+                                               raw_text, live_duration)
+            rejected = rejection_reason is not None
         elif no_speech_prob is not None and no_speech_prob >= 0.60:
             rejected = True
             rejection_reason = "HIGH_NO_SPEECH_PROBABILITY"
@@ -179,3 +195,46 @@ class GroqWhisperSTT:
             request_id=request_id,
             provider_metadata=metadata,
         )
+
+
+def _live_rejection(segments: list, text: str, duration: float) -> str | None:
+    """Require timed evidence for the whole turn. Never blacklist valid words.
+
+    Don't let a confident segment average out a fabricated one. Reject the turn
+    rather than silently dropping a clause that could change its meaning.
+    """
+    if not segments:
+        return "NO_SEGMENT_EVIDENCE"
+    segment_text = []
+    for segment in segments:
+        try:
+            if not isinstance(segment, dict):
+                raise ValueError
+            phrase = segment["text"]
+            if not isinstance(phrase, str):
+                raise ValueError
+            if not phrase.strip():
+                continue
+            start, end, logprob, no_speech, ratio = (
+                float(segment[k]) for k in ("start", "end", "avg_logprob", "no_speech_prob", "compression_ratio")
+            )
+            if not all(map(math.isfinite, (start, end, logprob, no_speech, ratio))):
+                raise ValueError
+            if not (0 <= start < end <= duration + 0.12 and logprob <= 0
+                    and 0 <= no_speech <= 1 and ratio > 0):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return "INVALID_SEGMENT_EVIDENCE"
+
+        short = len(phrase.split()) <= 2
+        if end - start < 0.08:
+            return "SEGMENT_TOO_SHORT"
+        if no_speech >= (0.30 if short else 0.45):
+            return "HIGH_NO_SPEECH_PROBABILITY"
+        if logprob < (-0.70 if short else -0.85) or ratio >= 2.4:
+            return "UNCLEAR_SPEECH"
+        segment_text.append(phrase.strip())
+
+    if " ".join(" ".join(segment_text).split()) != " ".join(text.split()):
+        return "UNSUPPORTED_TRANSCRIPT_TEXT"
+    return None

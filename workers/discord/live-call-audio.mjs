@@ -1,5 +1,8 @@
 // Small, RAM-only Opus->Ogg muxer for one authenticated Discord voice turn.
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export const MAX_CALL_PACKETS = 275; // ~5.5 seconds of ordinary 20 ms frames.
 const MAX_SAMPLES = 6 * 48000;
@@ -61,5 +64,63 @@ export function muxDiscordCallTurn(packets) {
     return samples >= 48000 * 0.30 ? Buffer.concat(pages) : null;
   } finally {
     for (const bytes of pages) bytes.fill(0);
+  }
+}
+
+
+const WINDOW_BYTES = 2 * 320; // 20 ms at 16 kHz.
+const MAX_PCM_BYTES = 6 * 16000 * 2;
+
+export function pcmHasCallSignal(pcm) {
+  const rms = [];
+  for (let start = 0; start + WINDOW_BYTES <= pcm.length; start += WINDOW_BYTES) {
+    let sum = 0;
+    for (let i = start; i < start + WINDOW_BYTES; i += 2) sum += pcm.readInt16LE(i) ** 2;
+    rms.push(Math.sqrt(sum / 320));
+  }
+  const ordered = [...rms].sort((a, b) => a - b);
+  // A quiet floor and a relative rise above steady noise. This is not speaker
+  // recognition; Whisper still has to provide credible speech evidence.
+  const threshold = Math.max(145, (ordered[Math.floor(ordered.length * 0.2)] ?? 0) * 2);
+  let count = 0;
+  for (let i = 0; i < rms.length; i++) {
+    if (rms[i] >= threshold) count++;
+    if (i >= 7 && rms[i - 7] >= threshold) count--;
+    if (count >= 4) return true;
+  }
+  return false;
+}
+
+export async function hasCallSignal(ogg, sessionSignal) {
+  const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(1500)]);
+  const child = spawn('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error',
+    '-f', 'ogg', '-i', 'pipe:0', '-map', '0:a:0', '-t', '6',
+    '-af', 'highpass=f=140,lowpass=f=4400', '-ac', '1', '-ar', '16000',
+    '-f', 's16le', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'], signal });
+  const exited = new Promise(resolve => {
+    child.once('error', () => resolve(false));
+    child.once('close', code => resolve(code === 0));
+  });
+  const chunks = [];
+  const collect = async () => {
+    let n = 0;
+    for await (const chunk of child.stdout) {
+      chunks.push(chunk);
+      n += chunk.length;
+      if (n > MAX_PCM_BYTES) throw new Error('CALL_INPUT_PCM_TOO_LONG');
+    }
+  };
+  const read = collect();
+  try {
+    const [ok] = await Promise.all([exited, pipeline(Readable.from([ogg]), child.stdin, { signal }), read]);
+    if (!ok || signal.aborted) throw new Error('CALL_INPUT_PCM_DECODE');
+    const pcm = Buffer.concat(chunks);
+    try { return pcmHasCallSignal(pcm); }
+    finally { pcm.fill(0); }
+  } finally {
+    // Drain the reader before wiping every in-memory frame, including on abort.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.allSettled([exited, read]);
+    for (const chunk of chunks) chunk.fill(0);
   }
 }
