@@ -414,8 +414,10 @@ O texto entra no histórico privado normal do Core; não consultamos/gravamos
 áudio bruto. A Fish recebe apenas a resposta final validada do Core e devolve
 PCM aos poucos, no S3 Pro Free. Não esperamos um WAV pronto. Cada chamada
 tem um identificador próprio no histórico privado; não é DM nem contexto de grupo. O Discord toca em Opus na mesma call;
-o dono pode interromper falando novamente. Não é garantia de latência:
-meça primeiro áudio e valide DAVE/UDP, interrupção e saída em staging antes
+o bot só reabre a escuta depois de terminar de falar. Isso evita que o eco
+do seu microfone corte a resposta; sair da call e mandar o comando de saída
+continuam interrompendo na hora. Não é garantia de latência:
+meça primeiro áudio e valide DAVE/UDP, turnos e saída em staging antes
 de habilitar para qualquer uso regular. Não habilite o piloto com terceiros.
 
 #### Entrar na call em que o dono está (desativado por padrão)

@@ -6,6 +6,7 @@ import { muxDiscordCallTurn, MAX_CALL_PACKETS } from './live-call-audio.mjs';
 const END_SILENCE_MS = 500;
 const MAX_TURN_MS = 5900;
 const HOLD_OFF_MS = 500;
+const OUTPUT_TAIL_MS = 350;
 
 export function attachLiveCall({ session, actorId, valid, requestTurn, report, stop }) {
   const { driver, connection } = session;
@@ -15,11 +16,12 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
   const subscription = connection.subscribe(player);
   if (!subscription) { player.stop(true); throw new Error('VOICE_PLAYER_UNAVAILABLE'); }
   let current = null, source = null, disposed = false, nextAt = 0;
+  let ignoredOwnSpeaking = false;
   const allowed = () => !disposed && valid();
   const reportFailure = () => { if (!disposed) { report('DISCORD_CALL_LIVE_TURN_FAILED'); stop(); } };
   player.on('error', reportFailure);
 
-  function interrupt() {
+  function stopPlayback() {
     current?.abort();
     current = null;
     player.stop(true);
@@ -30,6 +32,7 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
     const turn = new AbortController();
     const started = performance.now();
     current = turn;
+    ignoredOwnSpeaking = false;
     let pcm, proc, iterator, onPlaying;
     try {
       pcm = await requestTurn(audio, turn.signal);
@@ -78,16 +81,29 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
       turn.abort();
       if (onPlaying) player.removeListener(driver.AudioPlayerStatus.Playing, onPlaying);
       try { await iterator?.return?.(); } catch {}
-      if (current === turn) current = null;
+      if (current === turn) {
+        // The speaking event can trail the last packet because of speaker echo.
+        if (onPlaying) nextAt = Math.max(nextAt, performance.now() + OUTPUT_TAIL_MS);
+        current = null;
+      }
     }
   }
 
   function speaking(user) {
     if (!allowed()) return;
     if (user !== actorId) { stop(); return; }
-    if (source || Date.now() < nextAt) return;
-    // Stop in-flight generation/playback as soon as the verified owner speaks.
-    interrupt();
+    // Discord's speaking event is not a speech detector: noise and local
+    // speaker echo can trigger it at the first outgoing syllable. Use a turn
+    // lock until playback drains; authorized exits and roster changes still
+    // stop immediately (the third-party check above intentionally runs first).
+    if (current) {
+      if (!ignoredOwnSpeaking) {
+        ignoredOwnSpeaking = true;
+        report('DISCORD_CALL_MIC_EVENT_IGNORED');
+      }
+      return;
+    }
+    if (source || performance.now() < nextAt) return;
     const packets = [];
     let capturedBytes = 0, done = false;
     let stream;
@@ -105,7 +121,7 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
       catch { reportFailure(); }
       finally { for (const packet of packets) packet.fill(0); }
       if (audio) {
-        nextAt = Date.now() + HOLD_OFF_MS;
+        nextAt = performance.now() + HOLD_OFF_MS;
         void play(audio).finally(() => audio.fill(0));
       }
     }
@@ -127,7 +143,7 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
     disposed = true;
     receiver.speaking.removeListener('start', speaking);
     source?.destroy();
-    interrupt();
+    stopPlayback();
     subscription.unsubscribe();
   };
 }
