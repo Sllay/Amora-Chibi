@@ -170,6 +170,36 @@ export class MessagingCoreClient {
       768 * 1024);
   }
 
+  discordCallTurn({ actorId, guildId, channelId, callSession, audio, signal }) {
+    if (this.platform !== 'discord' || this.accountScope !== 'primary') throw new Error('DISCORD_CALL_PLATFORM_REQUIRED');
+    const token = this.token;
+    const url = `${this.baseUrl}/v1/messaging/worker/discord-call-turn`;
+    const body = () => JSON.stringify({
+      account_scope: 'primary', actor_id: actorId, guild_id: guildId, channel_id: channelId, session_id: callSession,
+      opus_base64: audio.toString('base64'),
+    });
+    return (async function* () {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      const response = await fetch(url, {
+        method: 'POST', redirect: 'error', signal: deadline,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: body(),
+      });
+      if (response.status === 204 || response.status === 429) { await response.body?.cancel(); return; }
+      if (!response.ok || response.headers.get('x-amora-pcm') !== 's16le/44100/1' || !response.body) {
+        await response.body?.cancel();
+        throw new Error('DISCORD_CALL_STREAM_INVALID');
+      }
+      let received = 0;
+      for await (const chunk of response.body) {
+        received += chunk.byteLength;
+        if (received > 44_100 * 2 * 22) throw new Error('DISCORD_CALL_STREAM_TOO_LONG');
+        yield chunk;
+      }
+      if (received % 2) throw new Error('DISCORD_CALL_STREAM_INVALID');
+    })();
+  }
+
   async fetchDiscordWav(path, data, limit) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 22_000);

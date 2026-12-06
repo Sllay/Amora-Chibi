@@ -330,9 +330,9 @@ O código nunca tenta contornar rate limits do Discord.
 
 Somente depois desta matriz passar com rede real o status muda de `STAGING PENDING` para `LIVE CERTIFIED`.
 
-## Fora de escopo: Discord Voice
+## Discord Voice: subsistema e piloto de staging
 
-Call/voz exige subsistema próprio (Voice Gateway, transporte de mídia, speaker streams, Opus e requisitos atuais de criptografia do Discord). Não adicionar áudio improvisado neste worker textual.
+O adaptador de call mantém Voice Gateway, DAVE, Opus e estado de sessão separados do processamento de mensagens.
 
 ### Piloto de chamada (Run 5, desativado)
 
@@ -387,3 +387,48 @@ de participantes. Não há reprodução automática, upload de áudio para
 Discord, gravação ou armazenamento; só reprodução efêmera por conexão
 de voz. Uma tentativa por sessão; o Core também limita a uma por minuto.
 O teste real de ouvir a amostra requer validação separada no Discord.
+
+#### Conversa ao vivo do dono (staging, desativada)
+
+Use um canal **privado de voz** no servidor de staging. O bot não liga por DM
+nem participa de chamadas de grupo. Configure os quatro vínculos da tabela
+acima no Core e Worker, `DISCORD_TEST_GUILD_ID` e
+`AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED=1` em ambos. No Worker, o
+processamento remoto já deve estar autorizado e o escopo deve ser `primary`.
+A configuração de voz V2 do Core é reutilizada; não há modelo Fish pago nem
+troca silenciosa para outra voz.
+
+Negue `View Channel` e `Connect` ao papel `@everyone`. Conceda acesso
+diretamente só ao dono e ao bot; também vale o cargo gerenciado pelo
+Discord para esse bot específico. O bot precisa de `Speak`. Entre sozinho
+nesse canal e, no chat dele, rode **/amora → Call ao vivo (envia sua voz à
+Groq)**. A autorização é o comando explícito por sessão, após checar o dono
+e a lista completa de ocupantes. A Amora encerra ao detectar entrada de
+outro participante, ao perder a conexão, ao sair o dono, ao comando de
+saída ou após cinco minutos. Não há reentrada automática.
+
+A fala do dono é delimitada por silêncio e enviada à Groq por turno (não
+é STT contínuo). Use frases de até cinco segundos durante o piloto;
+falas mais longas são descartadas inteiras em vez de transcrever um corte.
+O texto entra no histórico privado normal do Core; não consultamos/gravamos
+áudio bruto. A Fish recebe apenas a resposta final validada do Core e devolve
+PCM aos poucos, no S3 Pro Free. Não esperamos um WAV pronto. Cada chamada
+tem um identificador próprio no histórico privado; não é DM nem contexto de grupo. O Discord toca em Opus na mesma call;
+o dono pode interromper falando novamente. Não é garantia de latência:
+meça primeiro áudio e valide DAVE/UDP, interrupção e saída em staging antes
+de habilitar para qualquer uso regular. Não habilite o piloto com terceiros.
+
+#### Entrar na call em que o dono está (desativado por padrão)
+
+No Worker, `AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER=1` permite comandos
+de texto do dono verificado na DM ou no servidor de staging, como
+`Amora entra na call em que eu tô` e `Amora sai da call`. Só mensagens
+novas são comandos; não são instruções vindas do modelo, citação ou edição.
+A Amora usa a presença de voz do Discord para escolher o canal atual do
+dono, nunca um nome ou ID fornecido no texto. Quando o dono muda de
+canal ou sai, ela desconecta; não segue ninguém automaticamente.
+
+Essa entrada é muda e ensurdecida, mesmo em canal aberto ou com outras
+pessoas. Não envia voz, áudio, histórico ou transcrição para nenhum
+provedor. A conversa com voz e Groq continua como opt-in separado, no
+canal privado, sem terceiros.

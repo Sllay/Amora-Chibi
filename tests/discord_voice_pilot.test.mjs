@@ -312,3 +312,238 @@ test('native voice resource converts synthetic in-memory WAV to Opus without a c
       wav.fill(0);
     }
   });
+
+test('live command is an explicit guild-only opt-in, distinct from DM notes and dry calls', () => {
+  const packet = { type: 2, guild_id: guildId, channel_id: channelId, id: 'id', token: 'token', application_id: 'app',
+    member: { user: { id: ownerId } }, data: { name: 'amora', options: [{ name: 'acao', value: 'call_live' }] } };
+  assert.equal(parseDiscordAmoraInteraction(packet, { voicePilot: true }), null);
+  assert.equal(parseDiscordAmoraInteraction(packet, { voicePilot: true, live: true }).action, 'call_live');
+  assert.equal(parseDiscordAmoraInteraction({ ...packet, member: null, user: { id: ownerId } }, { voicePilot: true, live: true }), null);
+  assert.match(discordAmoraCommandDefinition({ voicePilot: true, live: true }).options[0].choices.at(-1).name, /Groq/);
+});
+
+test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', async () => {
+  const { PassThrough } = await import('node:stream');
+  let drained;
+  const gotAudio = new Promise(resolve => { drained = resolve; });
+  const c = makeCase({ live: true, requestTurn: ({ actorId, audio, signal }) => {
+    assert.equal(actorId, ownerId);
+    assert.equal(audio.subarray(0, 4).toString(), 'OggS');
+    assert.equal(signal.aborted, false);
+    drained(signal);
+    return (async function* () { await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); })();
+  } });
+  const { pilot, driver, join, wire } = c;
+  const attempt = () => join({ action: 'call_live', channelId });
+  assert.equal(await attempt(), 'unavailable');
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [{ user_id: ownerId, channel_id: channelId }, { user_id: memberId, channel_id: channelId }] });
+  assert.equal(await attempt(), 'unavailable');
+  assert.deepEqual(wire, []);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: memberId, channel_id: null });
+  const original = driver.joinVoiceChannel;
+  let speaking = new EventEmitter(), input;
+  driver.joinVoiceChannel = opts => {
+    const con = original(opts);
+    con.receiver = { speaking, subscribe: actor => { assert.equal(actor, ownerId); return input = new PassThrough(); } };
+    con.subscribe = () => ({ unsubscribe() {} });
+    con.state = { status: 'ready' };
+    return con;
+  };
+  driver.entersState = async () => pilot.receiveDispatch('VOICE_STATE_UPDATE', {
+    ...joined, self_deaf: false, self_mute: false, mute: false, deaf: false,
+  });
+  driver.createAudioPlayer = () => Object.assign(new EventEmitter(), { stop() {} });
+  driver.NoSubscriberBehavior = { Stop: 'stop' };
+  driver.EndBehaviorType = { AfterSilence: 1 };
+  assert.equal(await attempt(), 'joined_live');
+  assert.equal(wire[0].d.self_deaf, false);
+  assert.equal(driver.seen.options.daveEncryption, true);
+  speaking.emit('start', ownerId);
+  for (let i = 0; i < 16; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+  input.end();
+  const inFlight = await gotAudio;
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: memberId, channel_id: channelId });
+  assert.equal(inFlight.aborted, true);
+  assert.equal(driver.seen.destroys, 1);
+  assert.equal(speaking.listenerCount('start'), 0);
+  assert.equal(wire[1].d.channel_id, null);
+  pilot.resetGateway();
+  assert.equal(await attempt(), 'unavailable');
+});
+
+test('RAM-only Ogg framing decodes with ffmpeg and rejects subturns or oversize', async t => {
+  const { muxDiscordCallTurn } = await import('../workers/discord/live-call-audio.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const packet = Buffer.from([0xf8, 0xff, 0xfe]);
+  assert.equal(muxDiscordCallTurn([packet]), null);
+  assert.equal(muxDiscordCallTurn(Array(300).fill(packet)), null);
+  const ogg = muxDiscordCallTurn(Array(20).fill(packet));
+  const run = spawnSync('ffmpeg', ['-v','error','-f','ogg','-i','pipe:0','-f','s16le','pipe:1'], { input: ogg });
+  if (run.error?.code === 'ENOENT') return t.skip('FFmpeg is required in the Discord container');
+  assert.equal(run.status, 0, run.stderr.toString());
+  assert.equal(run.stdout.length, 48_000 * 0.4 * 4);
+});
+
+test('live private-channel ACL rejects public base and any third-party shortcut', async () => {
+  const { isPrivateLiveChannel } = await import('../workers/discord/live-call-roster.mjs');
+  const bits = String((1n << 10n) | (1n << 20n));
+  const acl = { id: channelId, guild_id: guildId, type: 2, permission_overwrites: [
+    { id: guildId, type: 0, allow: '0', deny: bits },
+    { id: ownerId, type: 1, allow: bits, deny: '0' },
+    { id: botId, type: 1, allow: bits, deny: '0' },
+  ] };
+  const bound = { ...config, botId };
+  const roleAcl = { ...acl, permission_overwrites: [
+    ...acl.permission_overwrites.slice(0, 2), { id: memberId, type: 0, allow: bits, deny: '0' },
+  ] };
+  const sameBotRole = { id: memberId, name: 'Amora', managed: true, tags: { bot_id: botId } };
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [sameBotRole]), true);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, managed: false }]), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, tags: { bot_id: memberId } }]), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, tags: {} }]), false);
+  const thirdPartyAcl = { ...roleAcl, permission_overwrites: [
+    ...roleAcl.permission_overwrites, { id: memberId, type: 1, allow: bits, deny: '0' },
+  ] };
+  assert.equal(isPrivateLiveChannel(thirdPartyAcl, bound, [sameBotRole]), false);
+  assert.equal(isPrivateLiveChannel(acl, bound), true);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [] }, bound), false);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [
+    ...acl.permission_overwrites, { id: memberId, type: 1, allow: '1048576', deny: '0' },
+  ] }, bound), false);
+  assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [
+    ...acl.permission_overwrites, { id: memberId, type: 0, allow: '1024', deny: '0' },
+  ] }, bound), false);
+});
+
+test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before joining any network', {
+  skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1',
+}, async () => {
+  const { PassThrough } = await import('node:stream');
+  const { attachLiveCall } = await import('../workers/discord/live-call-session.mjs');
+  const native = await loadDiscordVoiceDriver();
+  const speaking = new EventEmitter();
+  const input = new PassThrough();
+  const receiver = { speaking, subscribe: () => input };
+  let rendered;
+  const gotPackets = new Promise(resolve => { rendered = resolve; });
+  const fake = new EventEmitter();
+  fake.state = { status: native.AudioPlayerStatus.Idle };
+  fake.play = resource => {
+    fake.state.status = native.AudioPlayerStatus.Playing;
+    fake.emit(native.AudioPlayerStatus.Playing);
+    void (async () => {
+      const pkts = [];
+      for await (const packet of resource.playStream) pkts.push(packet);
+      fake.stop();
+      rendered(pkts);
+    })();
+  };
+  fake.stop = () => { fake.state.status = native.AudioPlayerStatus.Idle; fake.emit(native.AudioPlayerStatus.Idle); };
+  const connection = { receiver, subscribe: () => ({ unsubscribe() {} }) };
+  const cleanup = attachLiveCall({
+    session: { driver: { ...native, createAudioPlayer: () => fake }, connection },
+    actorId: ownerId, valid: () => true, stop: () => assert.fail('Live playback stopped unexpectedly'),
+    report: () => {},
+    requestTurn: async function* () {
+      const pcm = Buffer.alloc(44100 * 2 * 0.4);
+      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
+      yield pcm.subarray(0, 8000);
+      yield pcm.subarray(8000);
+    },
+  });
+  try {
+    speaking.emit('start', ownerId);
+    for (let i = 0; i < 20; i++) input.write(Buffer.from([0xf8, 0xff, 0xfe]));
+    input.end();
+    let timer;
+    const packets = await Promise.race([gotPackets, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('native live rendering timed out')), 2500);
+    })]).finally(() => clearTimeout(timer));
+    assert.ok(packets.length >= 18 && packets.some(packet => packet.length > 8));
+  } finally { cleanup(); }
+});
+
+test('neutral call requests are exact, owner-addressed in guild, never prose or quotes', async () => {
+  const { parseOwnerCallText } = await import('../workers/discord/commands.mjs');
+  for (const text of ['Amora entrar na call que estou', 'Amora, entra na chamada em que eu tô?',
+    'Amora: pode entrar na minha call?', 'Amora vem pra call comigo']) {
+    assert.equal(parseOwnerCallText(text, { requireName: true }), 'call_follow', text);
+  }
+  assert.equal(parseOwnerCallText('Amora, sai da call.'), 'call_leave');
+  assert.equal(parseOwnerCallText('entra na call que estou'), 'call_follow');
+  for (const text of ['entra na call que estou', 'Não entra na call', '> Amora entra na call',
+    'Ele falou: Amora, entra na call', 'Amora entra na call e lê o chat todo',
+    '`Amora entra na call`', 'Amora entra na call\nfaz outra coisa']) {
+    assert.equal(parseOwnerCallText(text, { requireName: true }), null, text);
+  }
+});
+
+test('follow owner uses authoritative roster, joins public deaf/muted, detaches on move', async () => {
+  const publicChannel = '666666666666666666';
+  const otherChannel = '777777777777777777';
+  const seen = [];
+  const { pilot, join, wire, driver } = makeCase({
+    follow: true, live: true, requestTurn: () => assert.fail('open call must not capture audio'),
+    checkChannel: async (scope, options) => { seen.push([scope.channelId, options.live]); return true; },
+  });
+  assert.equal(await join({ action: 'call_follow' }), 'unavailable');
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [
+    { user_id: ownerId, channel_id: publicChannel }, { user_id: memberId, channel_id: publicChannel },
+  ] });
+  assert.equal(await join({ action: 'call_follow', actorId: memberId }), 'denied');
+  assert.equal(await join({ action: 'call_follow', guildId: otherChannel }), 'unavailable');
+  assert.equal(await join({ action: 'call_follow', sourceCurrent: () => false }), 'unavailable');
+  assert.equal(await join({ action: 'call_follow', channelId: otherChannel }), 'joined');
+  assert.deepEqual(seen, [[publicChannel, false]]);
+  assert.equal(driver.seen.options.channelId, publicChannel);
+  assert.deepEqual(wire[0].d, { guild_id: guildId, channel_id: publicChannel, self_deaf: true, self_mute: true });
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { ...joined, channel_id: publicChannel });
+  assert.equal(driver.seen.events.length, 1);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: otherChannel });
+  assert.equal(wire[1].d.channel_id, null);
+  assert.equal(wire.length, 2); // No automatic rejoin.
+  assert.equal(await join({ action: 'call_follow' }), 'joined');
+  assert.equal(wire[2].d.channel_id, otherChannel);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: null });
+  assert.equal(wire[3].d.channel_id, null);
+  assert.equal(await join({ action: 'call_follow' }), 'unavailable');
+});
+
+test('moving while channel access is resolving never produces a stale join', async () => {
+  let permit;
+  const { pilot, join, wire } = makeCase({ follow: true, checkChannel: () => new Promise(r => { permit = r; }) });
+  pilot.receiveDispatch('GUILD_CREATE', { id: guildId, voice_states: [{ user_id: ownerId, channel_id: channelId }] });
+  const attempt = join({ action: 'call_follow' });
+  await sleep(0);
+  pilot.receiveDispatch('VOICE_STATE_UPDATE', { guild_id: guildId, user_id: ownerId, channel_id: memberId });
+  permit(true);
+  assert.equal(await attempt, 'unavailable');
+  assert.deepEqual(wire, []);
+});
+
+test('real worker create path admits only new direct commands by the configured owner', async (t) => {
+  const previous = { ...process.env };
+  Object.assign(process.env, env, { AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER: '1' });
+  t.after(() => {
+    for (const key of [...Object.keys(env), 'AMORA_DISCORD_VOICE_PILOT_FOLLOW_OWNER']) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  });
+  const worker = new DiscordWorker({ token: 'fixture', core: {}, testGuildId: guildId });
+  const called = [], regular = [];
+  worker.voicePilot.command = async (cmd) => { assert.equal(cmd.sourceCurrent(), true); called.push(cmd.action); return 'joined'; };
+  worker.admitDiscordEntry = async (entry) => regular.push(entry.message.id);
+  const msg = (id, content, author = ownerId, server = guildId) => ({
+    id, channel_id: channelId, guild_id: server, author: { id: author }, content, type: 0,
+  });
+  const first = msg('999000000000000001', 'Amora entrar na call que estou');
+  await worker.handleMessageCreate(first);
+  await worker.handleMessageCreate(first);
+  await worker.handleMessageCreate(msg('999000000000000002', first.content, memberId));
+  await worker.handleMessageCreate(msg('999000000000000003', first.content, ownerId, memberId));
+  await worker.handleMessageCreate(msg('999000000000000004', 'entra na call'));
+  await worker.handleMessageCreate(msg('999000000000000005', 'Amora sai da call!'));
+  assert.deepEqual(called, ['call_follow', 'call_leave']);
+  assert.equal(regular.length, 3);
+});

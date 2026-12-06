@@ -1,0 +1,133 @@
+import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { muxDiscordCallTurn, MAX_CALL_PACKETS } from './live-call-audio.mjs';
+
+const END_SILENCE_MS = 500;
+const MAX_TURN_MS = 5900;
+const HOLD_OFF_MS = 500;
+
+export function attachLiveCall({ session, actorId, valid, requestTurn, report, stop }) {
+  const { driver, connection } = session;
+  const receiver = connection.receiver;
+  if (typeof receiver?.subscribe !== 'function' || !receiver.speaking) throw new Error('VOICE_RECEIVE_UNAVAILABLE');
+  const player = driver.createAudioPlayer({ behaviors: { noSubscriber: driver.NoSubscriberBehavior.Stop } });
+  const subscription = connection.subscribe(player);
+  if (!subscription) { player.stop(true); throw new Error('VOICE_PLAYER_UNAVAILABLE'); }
+  let current = null, source = null, disposed = false, nextAt = 0;
+  const allowed = () => !disposed && valid();
+  const reportFailure = () => { if (!disposed) { report('DISCORD_CALL_LIVE_TURN_FAILED'); stop(); } };
+  player.on('error', reportFailure);
+
+  function interrupt() {
+    current?.abort();
+    current = null;
+    player.stop(true);
+  }
+
+  async function play(audio) {
+    if (!allowed()) return;
+    const turn = new AbortController();
+    const started = performance.now();
+    current = turn;
+    let pcm, proc, iterator, onPlaying;
+    try {
+      pcm = await requestTurn(audio, turn.signal);
+      if (!pcm || !allowed() || turn.signal.aborted) return;
+      iterator = pcm[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      if (first.done || !allowed() || turn.signal.aborted) return;
+      const feed = async function* () {
+        yield first.value;
+        while (allowed() && !turn.signal.aborted) {
+          const item = await iterator.next();
+          if (item.done) return;
+          yield item.value;
+        }
+      };
+      proc = spawn('ffmpeg', ['-nostdin','-hide_banner','-loglevel','error','-probesize','32','-analyzeduration','0','-f','s16le','-ar','44100','-ac','1',
+        '-i','pipe:0','-ar','48000','-ac','2','-c:a','libopus','-application','voip',
+        '-f','ogg','-page_duration','20000','-flush_packets','1','pipe:1'],
+      { stdio: ['pipe','pipe','ignore'], signal: turn.signal });
+      let procOK;
+      const exited = new Promise(resolve => {
+        proc.once('error', () => resolve(false));
+        proc.once('close', code => resolve(code === 0));
+      });
+      const resource = driver.createAudioResource(proc.stdout, { inputType: driver.StreamType.OggOpus, silencePaddingFrames: 0 });
+      const waitIdle = new Promise((resolve) => {
+        const done = () => {
+          player.removeListener(driver.AudioPlayerStatus.Idle, done);
+          turn.signal.removeEventListener('abort', done);
+          resolve();
+        };
+        player.once(driver.AudioPlayerStatus.Idle, done);
+        turn.signal.addEventListener('abort', done, { once: true });
+      });
+      onPlaying = () => {
+        if (allowed() && !turn.signal.aborted) report('DISCORD_CALL_FIRST_PLAYBACK', Math.round(performance.now() - started));
+      };
+      player.once(driver.AudioPlayerStatus.Playing, onPlaying);
+      player.play(resource);
+      await pipeline(Readable.from(feed()), proc.stdin, { signal: turn.signal });
+      procOK = await exited;
+      if (!procOK && !turn.signal.aborted) throw new Error('CALL_PCM_CONVERSION');
+      if (allowed() && !turn.signal.aborted && player.state.status !== driver.AudioPlayerStatus.Idle) await waitIdle;
+    } catch { if (!turn.signal.aborted) reportFailure(); }
+    finally {
+      turn.abort();
+      if (onPlaying) player.removeListener(driver.AudioPlayerStatus.Playing, onPlaying);
+      try { await iterator?.return?.(); } catch {}
+      if (current === turn) current = null;
+    }
+  }
+
+  function speaking(user) {
+    if (!allowed()) return;
+    if (user !== actorId) { stop(); return; }
+    if (source || Date.now() < nextAt) return;
+    // Stop in-flight generation/playback as soon as the verified owner speaks.
+    interrupt();
+    const packets = [];
+    let capturedBytes = 0, done = false;
+    let stream;
+    try { stream = receiver.subscribe(actorId, { end: { behavior: driver.EndBehaviorType.AfterSilence, duration: END_SILENCE_MS } }); }
+    catch { reportFailure(); return; }
+    source = stream;
+    function finish(use) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (source === stream) source = null;
+      stream.destroy();
+      let audio = null;
+      try { if (use && allowed()) audio = muxDiscordCallTurn(packets); }
+      catch { reportFailure(); }
+      finally { for (const packet of packets) packet.fill(0); }
+      if (audio) {
+        nextAt = Date.now() + HOLD_OFF_MS;
+        void play(audio).finally(() => audio.fill(0));
+      }
+    }
+    // Hard maximum drops the incomplete turn instead of sending clipped speech.
+    const timer = setTimeout(() => finish(false), MAX_TURN_MS);
+    timer.unref?.();
+    stream.on('data', packet => {
+      if (!allowed() || !Buffer.isBuffer(packet) || packet.length > 1275 || !packet.length
+        || packets.length >= MAX_CALL_PACKETS || capturedBytes + packet.length > 96 * 1024) { finish(false); return; }
+      packets.push(Buffer.from(packet)); capturedBytes += packet.length;
+    });
+    stream.on('end', () => finish(true));
+    stream.on('close', () => finish(false));
+    stream.on('error', () => { finish(false); if (allowed()) reportFailure(); });
+  }
+
+  receiver.speaking.on('start', speaking);
+  return () => {
+    disposed = true;
+    receiver.speaking.removeListener('start', speaking);
+    source?.destroy();
+    interrupt();
+    subscription.unsubscribe();
+  };
+}

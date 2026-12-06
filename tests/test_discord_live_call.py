@@ -1,0 +1,136 @@
+import base64
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from amora.api import create_api
+from amora.audio.models import Transcript
+from amora.messaging import live_call_routes as live_call
+from test_discord_owner_voice import core
+from test_discord_voice_ingress import ogg
+
+GUILD = "222222222222222222"
+CHANNEL = "333333333333333333"
+OWNER = "111111111111111111"
+TOKEN = "fixture-messaging-token-for-discord-live"
+URL = "/v1/messaging/worker/discord-call-turn"
+
+
+@pytest.fixture
+def live(core, monkeypatch):
+    for key, value in {
+        "AMORA_MESSAGING_SERVICE_TOKEN": TOKEN,
+        "AMORA_DISCORD_VOICE_PILOT_ENABLED": "1",
+        "AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED": "1",
+        "DISCORD_TEST_GUILD_ID": GUILD,
+        "AMORA_DISCORD_VOICE_PILOT_GUILD_ID": GUILD,
+        "AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID": CHANNEL,
+        "AMORA_DISCORD_VOICE_PILOT_OWNER_ID": OWNER,
+    }.items():
+        monkeypatch.setenv(key, value)
+    with TestClient(create_api(core)) as client:
+        yield client, {"Authorization": f"Bearer {TOKEN}"}
+
+
+def payload(**changes):
+    return {
+        "actor_id": OWNER, "guild_id": GUILD, "channel_id": CHANNEL,
+        "account_scope": "primary", "session_id": "986b4750-f48c-4bf9-917e-324611b94989", "opus_base64": base64.b64encode(ogg()).decode(), **changes,
+    }
+
+
+def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_transcribe(live, core, monkeypatch):
+    async def fail(*args):
+        pytest.fail("Audio not authorized for STT")
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", fail)
+    client, headers = live
+    assert client.post(URL, json=payload(), headers={
+        "Authorization": "Bearer " + core.secrets.get("LOCAL_API_TOKEN"),
+    }).status_code == 403
+    for changes in [
+        {"account_scope": "other"}, {"guild_id": OWNER}, {"channel_id": OWNER}, {"actor_id": CHANNEL}
+    ]:
+        assert client.post(URL, json=payload(**changes), headers=headers).status_code == 403
+    assert client.post(URL, json=payload(opus_base64=base64.b64encode(ogg(7 * 48000)).decode()),
+                       headers=headers).status_code == 400
+    monkeypatch.delenv("AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED")
+    assert client.post(URL, json=payload(), headers=headers).status_code == 403
+
+
+def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch):
+    async def transcribe(self, received):
+        assert received == ogg()
+        return Transcript(text="Oi Amora.", provider="fixture", model="fixture")
+
+    async def cognition(request, *, on_segment):
+        assert request.text == "Oi Amora."
+        assert request.speaker_id == "PERSON_BK"
+        assert request.metadata["interaction_mode"] == "live_call"
+        assert on_segment is None
+        assert request.session_id.startswith("DISCORD_OWNER_CALL:")
+        return SimpleNamespace(speech_text="Cheguei. Tudo bem?", display_text="Cheguei. Tudo bem?")
+
+    async def fish(core, client, text):
+        assert text == "Cheguei. Tudo bem?"
+        yield b"11"
+        yield b"22"
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", transcribe)
+    monkeypatch.setattr(core.cognition, "respond", cognition)
+    monkeypatch.setattr(live_call, "fish_pcm", fish)
+    client, headers = live
+    with client.stream("POST", URL, json=payload(), headers=headers) as response:
+        assert response.status_code == 200
+        assert response.headers["x-amora-pcm"] == "s16le/44100/1"
+        assert response.headers["cache-control"] == "no-store"
+        assert b"".join(response.iter_bytes()) == b"1122"
+
+
+@pytest.mark.asyncio
+async def test_fish_requests_only_free_model_and_current_voice_override(core, monkeypatch):
+    monkeypatch.setenv("AMORA_FISH_REFERENCE_ID", "fixture-v2-reference")
+    old_get = core.secrets.get
+    monkeypatch.setattr(core.secrets, "get",
+                        lambda key: {"FISH_API_KEY": "fixture-key", "FISH_REFERENCE_ID": "old-v1"}.get(key) or old_get(key))
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        req = json.loads(request.content)
+        assert request.headers["model"] == "s3-pro-free"
+        assert req["reference_id"] == "fixture-v2-reference"
+        assert req["format"] == "pcm" and req["sample_rate"] == 44100
+        assert req["latency"] == "balanced"
+        return httpx.Response(200, content=b"\0\0")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert [c async for c in live_call.fish_pcm(core, client, "Olá.")] == [b"\0\0"]
+    assert len(calls) == 1
+
+
+def test_whole_final_text_is_checked_before_any_fish_request(live, core, monkeypatch):
+    monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON", '["chave privada"]')
+    async def transcribe(*args):
+        return Transcript(text="Oi.", provider="fixture", model="fixture")
+
+    async def cognition(*args, **kwargs):
+        return SimpleNamespace(speech_text="Isso é uma chave privada.", display_text="Pronto.")
+
+    async def blocked(*args):
+        pytest.fail("A protected literal must never be sent to Fish")
+        yield b""
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_discord_opus", transcribe)
+    monkeypatch.setattr(core.cognition, "respond", cognition)
+    monkeypatch.setattr(live_call, "fish_pcm", blocked)
+    client, headers = live
+    assert client.post(URL, json=payload(), headers=headers).content == b""
+
+    # Maximum legitimate body size remains under the real middleware cap.
+    # This payload is admitted to the route, and invalid media is rejected there.
+    large = base64.b64encode(bytes(live_call.CAP)).decode()
+    refused = client.post(URL, json=payload(opus_base64=large), headers=headers)
+    assert refused.status_code == 400 and refused.json()["detail"] == "DISCORD_LIVE_CALL_AUDIO_INVALID"
