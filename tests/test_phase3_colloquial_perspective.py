@@ -207,3 +207,70 @@ def test_aliases_cannot_overwrite_grammatical_eu_vc_or_family_scope():
     assert identities["vc"] == ["ENTITY_AMORA"]
     assert identities["sua mae"] == ["ENTITY_CHATGPT"]
     assert identities.get("mae", []) != ["PERSON_ALIAS"]
+
+
+QUOTED_SCENE = (
+    'A Lia me disse: “Eu avisei o Rafa que você perdeu minha chave.” '
+    'Aí o Rafa me falou: “Eu só devolvi a chave dela.” '
+    'De quem era a chave, quem a Lia disse que perdeu e quem disse que devolveu?'
+)
+
+
+def test_quoted_you_is_narrator_even_if_the_quote_names_another_person():
+    refs = references(QUOTED_SCENE)
+    you = next(ref for word, ref in refs if word == "voce")
+    assert (you["status"], you["entity_ids"], you["addressee_id"]) == (
+        "resolved", ["PERSON_BK"], "PERSON_BK",
+    )
+    assert you["speaker_id"] is None  # no fictitious canonical Lia
+    start, end = you["quoted_frame"]["speaker_name_span"]
+    assert QUOTED_SCENE[start:end] == "Lia"
+    start, end = you["quoted_frame"]["speech_span"]
+    assert QUOTED_SCENE[start:end] == "Eu avisei o Rafa que você perdeu minha chave."
+    assert all(ref["entity_ids"] == ["PERSON_BK"] for word, ref in refs if word == "me")
+    quoted_eus = [ref for word, ref in refs if word == "eu"]
+    assert [QUOTED_SCENE[slice(*ref["quoted_frame"]["speaker_name_span"])]
+            for ref in quoted_eus] == ["Lia", "Rafa"]
+    assert all(ref["status"] == "unresolved" and not ref["entity_ids"] for ref in quoted_eus)
+    assert reference(QUOTED_SCENE, "dela")["status"] == "ambiguous"
+
+
+@pytest.mark.parametrize("prefix,expected", [
+    ("A Lia disse", None),
+    ("A Lia falou pra mim", "PERSON_BK"),
+    ("A Lia me falou na frente do Rafa", "PERSON_BK"),
+])
+def test_quoted_recipient_requires_evidence_in_reporting_clause(prefix, expected):
+    you = reference(f'{prefix}: "você perdeu a chave"', "você")
+    assert you["addressee_id"] == expected
+    assert you["entity_ids"] == ([expected] if expected else [])
+
+
+def test_provider_prompt_receives_quote_evidence_not_literal_in_instructions(tmp_path, monkeypatch):
+    from amora.app import AmoraCore
+    from amora.cognition import CognitiveRequest
+    from amora.cognition.provider_prompt import ProviderPrompt
+    from amora.events import PrivacyScope
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / "amora"))
+    core = AmoraCore.bootstrap()
+    try:
+        context = core.cognition.compiler.compile(CognitiveRequest(
+            text=QUOTED_SCENE, speaker_id="PERSON_BK", target_id="ENTITY_AMORA",
+            privacy_scope=PrivacyScope.PERSONAL, remote_processing_allowed=True,
+            metadata={"test_mode": True},
+        ))
+        prompt = ProviderPrompt.from_context(context, compact_acir=True)
+        from json import JSONDecoder, loads
+        projected, _ = JSONDecoder().raw_decode(prompt.context.split(
+            "AMORA TURN FRAME — TRUSTED CORE DATA\n", 1,
+        )[1])
+        roles = projected["current_turn"]["acir"]["proposition"]["roles"]
+        assert roles["assertion_truth"] == "unverified_user_claim"
+        you = next(ref for ref in roles["references"] if QUOTED_SCENE[ref["start"]:ref["end"]] == "você")
+        assert you["quoted_frame"]["speaker_name_span"] == [2, 5]
+        assert you["entity_ids"] == ["PERSON_BK"]
+        assert QUOTED_SCENE not in prompt.system_text
+        assert loads(prompt.dialogue[-1].content.split("\n", 1)[1])["literal_text"] == QUOTED_SCENE
+    finally:
+        core.close()

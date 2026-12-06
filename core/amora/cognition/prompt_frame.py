@@ -225,7 +225,13 @@ def turn_frame(context: CognitiveContext) -> dict[str, object]:
                 "relative_possessive_rule": (
                     "minha/meu = speaker; tua/teu/sua/seu = addressee "
                     "in direct address, but may refer to a third party "
-                    "in reported speech; consult ACIR reference statuses"
+                    "in reported speech; consult ACIR reference statuses. "
+                    "A quoted_frame applies only within its speech_span (offsets in the literal turn). "
+                    "For that reference's first person and possessions, use its speaker_id or the "
+                    "reporting subject at speaker_name_span when there is no registered ID. "
+                    "For quoted second person, use the reference's addressee_id; "
+                    "a person mentioned inside the quote does not replace that addressee. "
+                    "Keep each reported assertion attributed, not verified."
                 ),
             },
         },

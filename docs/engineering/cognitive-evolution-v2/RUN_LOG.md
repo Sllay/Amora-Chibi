@@ -641,3 +641,20 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   Northflank falha também na base neste ambiente, que não permite criar o
   socket do agente; não foi desabilitado. CI da branch e validação live são
   gates separados, pendentes antes da entrega em produção.
+
+### Perspectiva em falas diretas citadas (06/12)
+
+- Base `72a78c9`. No caso sintético enviado por BK ao Discord, Amora
+  acertou a dona da chave e quem declarou a devolução, mas trocou BK
+  por Rafa ao interpretar o “você” da fala de Lia. Em reprodução offline,
+  o ACIR não resolvia esse “você” e também aplicava o quadro da fala citada
+  ao “me” do narrador antes das aspas.
+- A anotação separa a oração de relato da fala direta delimitada. Um
+  destinatário explícito (“me disse”, “falou pra mim”) vincula a segunda
+  pessoa ao narrador, não a uma pessoa apenas mencionada dentro da fala.
+  Para nomes que não estão no registry, mantém offsets do sujeito citado,
+  não cria IDs. Sem destinatário sustentado, preserva a incerteza.
+- Os offsets seguem no contexto de geração; o literal continua só no
+  diálogo. Sem mudança de personalidade, autorização de ações, memória
+  persistente ou configuração de providers. Testes do Core e do payload
+  são offline; repetir o caso no Discord depois de publicar.
