@@ -196,6 +196,10 @@ class ReplyJobRepository:
             completed=reason is ReplyReason.AUTHORIZATION_REVOKED,
         )
 
+    def cancel_detail(self, claim):
+        return self._paired_write(claim, "CANCEL_DETAIL",
+            (claim.turn_id, claim.token, self._now().isoformat()), completed=True)
+
     def resume_blocked(self, turn_id: str) -> bool:
         # Internal operation only; real ingress/dispatcher must reauthorize.
         # Revoked authorization never resumes through a configuration fix.
@@ -281,6 +285,29 @@ class ReplyJobRepository:
         with trace_lock(self.database._lock):
             return self._causal_snapshot(session_id)
 
+    def publish_detail_section(self, claim, store, outbound, snapshot):
+        """Commit a single visible section without finalizing the parent job."""
+        from .detail_delivery import SECTION, early_section_id
+        db = self.database
+        if (outbound.id != early_section_id(claim.turn_id)
+                or outbound.metadata.get(SECTION, {}).get("turn_id") != claim.turn_id
+                or outbound.target_entity_id != "PERSON_BK" or outbound.platform.value != "discord"
+                or len(outbound.text.encode("utf-16-le")) // 2 > 2000):
+            raise ValueError("DETAIL_SECTION_OUTBOUND_INVALID")
+        with trace_lock(db._lock), db._conn:
+            if self._postgres:
+                db._conn.execute("PG_REPLY_JOB_CLAIM_LOCK")
+                db._conn.execute(self._sql("CAUSAL_LOCK"))
+            if db._conn.execute(self._sql("FINALIZE_LOCK"),
+                    (claim.turn_id, claim.token, self._now().isoformat())).fetchone() is None:
+                return False
+            if snapshot != self._causal_snapshot(claim.session_id):
+                return False
+            if db._conn.execute(self._sql("SECTION_ALLOWED"), (claim.turn_id, outbound.account_scope,
+                    outbound.conversation_id, outbound.source_message_id)).fetchone() is None:
+                return False
+            return store.put_outbound(outbound, generation_lease=(claim.turn_id, claim.token))
+
     def finalize(self, claim, store, message, decision, outbound, reasons, records, journals):
         """Commit history, original outbox/audit and ready state together.
 
@@ -334,6 +361,22 @@ class ReplyJobRepository:
                         {"turn_id":member,"source_message_id":row["native_id"],
                          "transport_revision":int(row["transport_revision"])}
                         for member,row in member_rows]
+                # A continuation can only finalize against the same confirmed
+                # Discord receipt; an edit/unknown delivery never grants it.
+                predecessor = outbound.metadata.get("detail_previous_delivery")
+                if predecessor:
+                    from .detail_delivery import SECTION, early_section_id
+                    first = store.get_outbound(early_section_id(claim.turn_id))
+                    if (first is None or first.status.value != "sent"
+                            or first.metadata.get(SECTION, {}).get("turn_id") != claim.turn_id
+                            or first.account_scope != outbound.account_scope
+                            or first.conversation_id != outbound.conversation_id
+                            or first.source_message_id != outbound.source_message_id
+                            or first.metadata.get(SECTION, {}).get("transport_revision")
+                                != outbound.metadata.get("transport_revision")
+                            or first.metadata.get(SECTION, {}).get("message_id") != predecessor
+                            or outbound.reply_to_message_id != predecessor):
+                        raise _LeaseConflict()
                 for segment_values, message_values in records:
                     if db._conn.execute(self._sql("SEGMENT_INSERT"), segment_values).rowcount != 1:
                         raise ValueError("DURABLE_REPLY_SEGMENT_CONFLICT")

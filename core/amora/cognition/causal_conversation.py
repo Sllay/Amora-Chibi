@@ -20,6 +20,7 @@ def grouping_enabled():
     return os.getenv("AMORA_REALTIME_CAUSAL_GROUPING_ENABLED","0").strip().lower() in {"1","true","yes","on"}
 
 MAX_FOLLOWUP_SECONDS = 8.0
+MAX_PUBLISHED_DETAIL_FOLLOWUP_SECONDS = 900
 MAX_FOLLOWUPS = 3
 MAX_FOLLOWUP_CHARS = 1800
 WINDOW_SECONDS = .65
@@ -83,15 +84,21 @@ def causal_partition(request, messages, *, allowed):
     stop at an independent/ambiguous turn. All rows remain in canonical store.
     """
     current_id = str(request.turn_id)
+    from .durable_realization import DURABLE_DETAIL_PUBLICATION
+    published = DURABLE_DETAIL_PUBLICATION.get()
+    # Only authenticated durable continuation may span the quota wait. The
+    # dispatcher binds the recorded section; user input cannot switch this on.
+    detail_active = published is not None and published.get("turn_id") == current_id
+    horizon = MAX_PUBLISHED_DETAIL_FOLLOWUP_SECONDS if detail_active else MAX_FOLLOWUP_SECONDS
     anchor = next((m for m in messages if str(m.turn_id) == current_id
                    and m.dedupe_key == "cognitive-input:" + current_id
                    and m.speaker_id == request.speaker_id
                    and m.session_id == request.session_id), None)
     if anchor is None:
-        return [], [], "anchor_missing"
+        return [], [], "detail_superseded" if detail_active else "anchor_missing"
     stamp, _ = observed_timestamp(anchor)
     if stamp is None:
-        return [], [], "anchor_missing"
+        return [], [], "detail_superseded" if detail_active else "anchor_missing"
     later = []
     excluded = set()
     for m in messages:
@@ -111,7 +118,7 @@ def causal_partition(request, messages, *, allowed):
     if any(str(m.turn_id) != current_id and m.session_id == request.session_id
            and m.speaker_id != "ENTITY_AMORA" and observed_timestamp(m)[0] == stamp
            for m in messages):
-        return history, [], "partitioned"
+        return history, [], "detail_superseded" if detail_active else "partitioned"
     followups = []
     group_prefix = GROUP_RELATED_TURN.get() == current_id
     remaining = MAX_FOLLOWUP_CHARS
@@ -125,7 +132,9 @@ def causal_partition(request, messages, *, allowed):
         seen.add(ident)
         if sum(other_at == at and other_id != ident for other_at, other_id, _ in later):
             break
-        if (at - stamp).total_seconds() > MAX_FOLLOWUP_SECONDS:
+        if (at - stamp).total_seconds() > horizon:
+            if detail_active:
+                return history, followups, "detail_superseded"
             break
         if (m.speaker_id != request.speaker_id or m.addressee_id != request.target_id
                 or m.status.value != "received" or m.dedupe_key != "cognitive-input:" + ident
@@ -135,6 +144,8 @@ def causal_partition(request, messages, *, allowed):
             break
         literal = m.raw_text or ""
         kind = followup_kind(previous, literal)
+        if detail_active and kind in {"topic_change", "interruption", "uncertain_correction"}:
+            return history, followups, "detail_superseded"
         if kind not in {"correction", "continuation"} or not literal or len(literal) > remaining:
             break
         group_prefix = group_prefix and groupable_statement(literal)

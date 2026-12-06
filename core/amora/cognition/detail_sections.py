@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from datetime import timedelta
 from time import perf_counter
@@ -14,10 +15,37 @@ from time import perf_counter
 from .models import JournalStage
 from .realization import RealizationFrame, RealizationValidator, RealizationError, ValidatedRealization
 from .surface_performance import detailed_output_requested, SYNC_REALIZATION_RETRY
-from .durable_realization import DURABLE_REALIZATION, DURABLE_AUTHORIZATION, DeferredRealization
+from .durable_realization import (
+    DURABLE_REALIZATION, DURABLE_AUTHORIZATION, DURABLE_DETAIL_PUBLICATION, DeferredRealization,
+)
 
 TTL = 900
-VERSION = 2
+VERSION = 3
+_TIME_DEPENDENT = re.compile(
+    r"\b(?:hoje|ontem|amanh[ãa]|agora|atual(?:mente|izad[oa]s?)?|recente[s]?|"
+    r"[úu]ltim[oa]s?|hor[áa]rio[s]?|calend[áa]rio|data[s]?|cronol[óo]gic[oa]s?)\b", re.I,
+)
+
+
+def _section_context(context):
+    """A non-temporal technical draft must not become stale with every tick.
+
+    Only the projection of the current clock changes. History, restrictions,
+    causal followups and authorization still determine whether a draft resumes.
+    """
+    if (not isinstance(context.temporal_context, dict)
+            or context.temporal_opportunity
+            or _TIME_DEPENDENT.search(context.user_text)):
+        return context
+    temporal = dict(context.temporal_context)
+    for key in ("now_local", "now_utc", "weekday_pt_br"):
+        temporal.pop(key, None)
+    if isinstance(temporal.get("recent_user_messages"), list):
+        temporal["recent_user_messages"] = [
+            {key: value for key, value in item.items() if key != "seconds_ago"}
+            if isinstance(item, dict) else item for item in temporal["recent_user_messages"]
+        ]
+    return context.model_copy(update={"temporal_context": temporal})
 
 
 def section_scopes(text):
@@ -60,14 +88,15 @@ def create_detail_session(engine,request,context,on_segment):
 
 class DetailSession:
     def __init__(self,engine,request,context,scopes,guard,durable):
-        self.engine,self.request,self.context=engine,request,context
+        self.engine,self.request,self.context = engine, request, _section_context(context)
         self.scopes,self.guard,self.durable=scopes,guard,durable
         self.frames=[]
         self.providers=[]
         self.usage=[]
         self.usage_persistence=[]
         self.loaded=False
-        snapshot=context.model_dump(mode="json",exclude={"created_at"})
+        self.published = DURABLE_DETAIL_PUBLICATION.get() if durable else None
+        snapshot=self.context.model_dump(mode="json",exclude={"created_at"})
         self.key=hashlib.sha256(json.dumps([VERSION,request.session_id,
             request.metadata["native_message_id_hash"],request.metadata["transport_revision"],
             snapshot,scopes],sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
@@ -96,6 +125,14 @@ class DetailSession:
         if self.loaded:
             return
         await self.authorize()
+        if self.published is not None:
+            if self.published.get("scopes") != list(self.scopes):
+                raise DeferredRealization(["DETAIL_PUBLICATION_SOURCE_CHANGED"])
+            first = self.validate(self.published["frame"])
+            self.frames.append(first)
+            self.providers.append((self.published.get("provider"), self.published.get("model")))
+            self.loaded = True
+            return
         store=self.engine.store
         lane=store.async_lane
         rows=await lane.call("journal_for_turn",self.request.turn_id) if lane else store.journal_for_turn(self.request.turn_id)
@@ -146,6 +183,8 @@ class DetailSession:
             ctx._detail_section={"index":index+1,"count":len(self.scopes),
                 "scope":self.scopes[index],
                 "previous_scopes":list(self.scopes[:index])}
+            if self.published is not None and index:
+                ctx._detail_section["previous_confirmed_excerpt"] = self.published["text"][-480:]
             started=perf_counter()
             result=dict(await realize(ctx))
             usage=result.pop("_usage",{})
@@ -172,8 +211,11 @@ class DetailSession:
             from amora.models import TaskClass
             from .provider_quota import ProviderQuotaDeferred
             def count(field):
-                value=usage.get(field)
-                return value if type(value) is int and value>=0 else None
+                value = usage.get(field)
+                # The provider transport can return rate headers as strings.
+                if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) < 19:
+                    value = int(value)
+                return value if type(value) is int and value >= 0 else None
             remaining_requests=count("remaining_requests")
             remaining_tokens=count("remaining_tokens")
             self.usage_persistence.append(self.engine._record_usage(
@@ -184,11 +226,23 @@ class DetailSession:
                 latency_ms=(perf_counter()-started)*1000,
                 remaining_requests=remaining_requests,remaining_tokens=remaining_tokens,
                 metadata={"phase":"detail_section","section_index":index}))
-            self.engine._provider_succeeded(descriptor,remaining_requests,remaining_tokens)
-            if remaining_requests==0 or remaining_tokens==0:
-                self.engine._provider_quota.block_for(descriptor.name,60,model=descriptor.model)
-                if len(self.frames)<len(self.scopes):
-                    raise ProviderQuotaDeferred(60)
+            wait = []
+            for remaining, field in ((remaining_requests, "reset_requests_seconds"),
+                                     (remaining_tokens, "reset_tokens_seconds")):
+                if remaining == 0:
+                    seconds = usage.get(field)
+                    wait.append(seconds if type(seconds) in (float, int)
+                                and math.isfinite(seconds) and 1 <= seconds <= 604800 else 60)
+            if wait:
+                delay = max(wait)
+                self.engine._provider_succeeded(
+                    descriptor, remaining_requests, remaining_tokens, reset_after_seconds=delay,
+                )
+                self.engine._provider_quota.block_for(descriptor.name, delay, model=descriptor.model)
+                if len(self.frames) < len(self.scopes):
+                    raise ProviderQuotaDeferred(delay)
+            else:
+                self.engine._provider_succeeded(descriptor, remaining_requests, remaining_tokens)
             # Existing account admission stays held by the parent attempt.
             # No additional independent routing or retry loop.
         await self.authorize()
@@ -199,6 +253,20 @@ class DetailSession:
             if vals and all(type(v) is int and v>=0 for v in vals):
                 totals[field]=sum(vals)
         return {**combined.model_dump(mode="json"),"_usage":totals}
+
+    def quota_wait(self, delay):
+        from amora.messaging.detail_delivery import DetailQuotaWait, early_sections_enabled
+        if (self.durable and self.published is None and len(self.frames) == 1
+                and 0 < delay <= TTL and early_sections_enabled()):
+            first = self.frames[0]
+            text = " ".join(move.text.strip() for move in first.moves)
+            if text and len(text.encode("utf-16-le")) // 2 <= 2000:
+                provider, model = self.providers[0]
+                return DetailQuotaWait(retry_after_seconds=delay, draft={
+                    "scopes": list(self.scopes), "frame": first.model_dump(mode="json"),
+                    "provider": provider, "model": model, "text": text,
+                })
+        return DeferredRealization(["DETAIL_CONTINUATION_QUOTA_WAIT"], retry_after_seconds=delay)
 
     def combined(self,partial=False):
         moves=[m for frame in self.frames for m in frame.moves]

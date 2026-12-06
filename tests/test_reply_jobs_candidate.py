@@ -1370,7 +1370,8 @@ async def test_run07_combined_failure_recovery_accounting(lab,monkeypatch,capsys
 
 
 @pytest.mark.asyncio
-async def test_stabilization_section_checkpoint_resume_on_reopened_store(lab):
+@pytest.mark.parametrize("quota_wait", [False, True])
+async def test_stabilization_section_checkpoint_resume_on_reopened_store(lab, quota_wait):
     from amora.cognition.models import CognitiveContext, JournalStage
     from amora.cognition.detail_sections import DetailSession, section_scopes
     from amora.cognition.providers import ProviderError
@@ -1378,7 +1379,8 @@ async def test_stabilization_section_checkpoint_resume_on_reopened_store(lab):
     request=_request().model_copy(update={"text":"Crie uma documentação técnica detalhada da arquitetura e do armazenamento. Explique cada sistema com seus algoritmos e restrições."})
     ctx=CognitiveContext(turn_id=request.turn_id,created_at=clock.now(),speaker_id="PERSON_BK",
         target_id="ENTITY_AMORA",user_text=request.text,privacy_scope=PrivacyScope.PERSONAL,
-        remote_processing_allowed=True,dialogue_plan={"response_moves":["answer_question"],"depth":"deep"})
+        remote_processing_allowed=True,dialogue_plan={"response_moves":["answer_question"],"depth":"deep"},
+        temporal_context={"now_local":"before","now_utc":"before","current_observed_at":"same-input"})
     scopes=section_scopes(request.text)
     assert len(scopes)==2
     authorized=True
@@ -1394,24 +1396,35 @@ async def test_stabilization_section_checkpoint_resume_on_reopened_store(lab):
         assert c.user_text==request.text
         if c._detail_section["index"]==2:
             raise ProviderError("temporary",status_code=503)
+        usage = {"input_tokens":20,"output_tokens":10,"status_code":200}
+        if quota_wait:
+            usage.update(remaining_tokens="0", reset_tokens_seconds=7.66)
         return {"moves":[{"kind":"answer_question","text":"Primeira seção: arquitetura e armazenamento."}],
-                "closing":"statement","_usage":{"input_tokens":20,"output_tokens":10,"status_code":200}}
+                "closing":"statement","_usage":usage}
     session=DetailSession(core.cognition,request,ctx,scopes,guard,False)
-    with pytest.raises(ProviderError):
+    with pytest.raises(ProviderError) as deferred:
         await session.run(first,primary.descriptor)
-    assert calls==[1,2] and "incompleta" in session.partial().text
+    if quota_wait:
+        assert deferred.value.retry_after=="8"
+        assert calls==[1]
+        clock.advance(timedelta(seconds=8))
+    else:
+        assert calls==[1,2]
+    assert "incompleta" in session.partial().text
     assert not core.cognition.store.list_segments(request.turn_id)
     store=core.cognition.store
     reopened=type(store)(store.database_path,clock,backend=store.backend)
     try:
         core.cognition.store=reopened
-        recovered=DetailSession(core.cognition,request,ctx.model_copy(update={"created_at":clock.now()}),scopes,guard,False)
+        later = ctx.model_copy(update={"created_at":clock.now(),
+            "temporal_context":{"now_local":"after","now_utc":"after","current_observed_at":"same-input"}})
+        recovered=DetailSession(core.cognition,request,later,scopes,guard,False)
         async def second(c):
             calls.append(c._detail_section["index"])
             return {"moves":[{"kind":"answer_question","text":"Segunda seção: algoritmos e restrições."}],
                     "closing":"statement","_usage":{"input_tokens":21,"output_tokens":11,"status_code":200}}
         result=await recovered.run(second,secondary.descriptor)
-        assert calls==[1,2,2]
+        assert calls==([1,2] if quota_wait else [1,2,2])
         assert len(result["moves"])==2 and recovered.partial() is None
         assert recovered.providers==[(primary.descriptor.name,primary.descriptor.model),
             (secondary.descriptor.name,secondary.descriptor.model)]
@@ -1426,11 +1439,16 @@ async def test_stabilization_section_checkpoint_resume_on_reopened_store(lab):
         changed=DetailSession(core.cognition,request.model_copy(update={"metadata":{**request.metadata,"transport_revision":2}}),ctx,scopes,guard,False)
         await changed.load()
         assert not changed.frames
+        corrected = DetailSession(core.cognition, request, later.model_copy(update={
+            "causal_followups": [{"kind":"correction", "text":"Corrigindo: use outro armazenamento."}],
+        }), scopes, guard, False)
+        await corrected.load()
+        assert not corrected.frames
         clock.advance(timedelta(seconds=901))
         expired=DetailSession(core.cognition,request,ctx,scopes,guard,False)
         await expired.load()
         assert not expired.frames
-        assert calls==[1,2,2]
+        assert calls==([1,2] if quota_wait else [1,2,2])
     finally:
         core.cognition.store=store
         reopened.close()
@@ -2138,3 +2156,100 @@ async def test_run03_pending_native_order_revision_and_batch_review(lab):
     session=service._session_ref(batch)
     service.visual_previews.discard_source(session,service._hash(batch.native_source_message_id),1)
     assert not any(k[:2]==(session,service._hash(batch.native_source_message_id)) for k in service.visual_previews._entries)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["resume", "uncertain", "correction", "topic_change"])
+async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_receipt(lab, monkeypatch, event, caplog):
+    from amora.messaging.detail_delivery import SECTION, early_section_id
+    core, clock, _ = lab
+    monkeypatch.setenv("AMORA_DISCORD_EARLY_DETAIL_SECTION", "1")
+    runtime = await _start_runtime(core)
+    service = core.messaging
+    fake = CountingStructuredProvider(name="detail-tests")
+    core.cognition.register_provider(fake)
+    calls = []
+
+    async def realize(context):
+        section = context._detail_section
+        calls.append(section["index"])
+        first = section["index"] == 1
+        if not first and event == "correction":
+            assert context.causal_followups[0]["literal_text"] == "Corrigindo: use armazenamento só local."
+            assert section["previous_confirmed_excerpt"] == "Primeira seção confirmada."
+        usage = {"input_tokens": 15, "output_tokens": 10}
+        if first:
+            usage.update(remaining_tokens="0", reset_tokens_seconds=8)
+        kind = next(k for k in context.dialogue_plan["response_moves"]
+                    if k not in {"ask_followup", "ask_question", "request_more", "offer_help",
+                                 "offer_support", "invite_request", "stay_silent"})
+        return {"moves": [{"kind": kind,
+                           "text": "Primeira seção confirmada." if first else "Segunda seção retomada."}],
+                "closing": "statement", "_usage": usage}
+
+    fake.realize = realize
+    message = _dm(core, "123456789000000001", text=(
+        "Crie uma documentação técnica detalhada da arquitetura e do armazenamento. "
+        "Explique cada sistema com seus algoritmos e restrições."
+    ))
+    turn = service._turn_id(message)
+    def claim():
+        return core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD,
+            account_scope="primary", limit=1, lease_seconds=15)
+    try:
+        assert "DURABLE_REPLY_ACCEPTED" in (await service.receive(message)).decision.reason_codes
+        assert await runtime.run_once()
+        assert calls == [1]
+        assert (await runtime.call("state", turn))["status"] == "retry_wait"
+        assert core.messaging_store.get_outbound(service._outbound_id(message)) is None
+        first, = claim()
+        assert first.id == early_section_id(turn) and SECTION in first.metadata
+        assert first.text == "Primeira seção confirmada."
+        assert first.reply_to_message_id == message.native_source_message_id
+        assert not core.messaging_store.ack_detail_section(first.id, sent=True, external_message_id="bad receipt")
+        if event == "uncertain":
+            clock.advance(timedelta(seconds=16))
+            assert not claim(), "expired ambiguous POST must not be repeated"
+            assert await runtime.run_once()
+            assert (await runtime.call("state", turn))["status"] == "blocked"
+            assert calls == [1]
+            assert core.messaging_store.get_outbound(service._outbound_id(message)) is None
+            return
+        clock.advance(timedelta(seconds=8))
+        assert await runtime.run_once()
+        assert calls == [1], "do not generate a visible continuation against a pending Discord receipt"
+        received_id = "123456789000000101"
+        assert core.messaging_store.ack_detail_section(first.id, sent=True, external_message_id=received_id)
+        clock.advance(timedelta(seconds=20))
+        if event in {"correction", "topic_change"}:
+            later = _dm(core, "123456789000000002", text=(
+                "Corrigindo: use armazenamento só local." if event == "correction"
+                else "Mudando de assunto, tudo bem com você?"
+            ))
+            assert "DURABLE_REPLY_ACCEPTED" in (await service.receive(later)).decision.reason_codes
+        # Turning off new early releases must not resend the first section.
+        monkeypatch.delenv("AMORA_DISCORD_EARLY_DETAIL_SECTION")
+        await runtime.stop()
+        await service.stop_storage_lane()
+        from amora.messaging.durable_reply_runtime import DurableReplyRuntime
+        runtime = DurableReplyRuntime(service)
+        service.durable_replies = runtime
+        await runtime.start(background=False)
+        assert await runtime.run_once()
+        if event == "topic_change":
+            assert (await runtime.call("state", turn))["status"] == "cancelled"
+            assert (await runtime.call("state", service._turn_id(later)))["status"] == "pending"
+            assert not claim() and calls == [1]
+            return
+        out = claim()
+        assert out, (calls, await runtime.call("state", turn),
+            [(getattr(row, "error_code", None), getattr(row, "reason_codes", None))
+             for row in caplog.records if hasattr(row, "error_code")])
+        final, = out
+        assert final.id == service._outbound_id(message)
+        assert final.text == "Segunda seção retomada."
+        assert final.reply_to_message_id == received_id and final.source_message_id == message.native_source_message_id
+        assert calls == [1, 2]
+        assert not claim()
+    finally:
+        await _stop_runtime(core)

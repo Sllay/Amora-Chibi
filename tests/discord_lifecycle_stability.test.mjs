@@ -242,7 +242,11 @@ test('checkpointed Discord delivery resumes after a persisted prefix without leg
     }},runtime:new DiscordSocialRuntime()});
   await worker.sendCheckpointedOutbound(item);
   assert.deepEqual(sends.map(x=>x.content),chunks.slice(1));
-  assert.equal(sends[0].message_reference,undefined);
+  assert.deepEqual(sends.map(x => x.message_reference), [
+    {message_id:first,fail_if_not_exists:false},
+    {message_id:'123456789012345679',fail_if_not_exists:false},
+  ]);
+  assert.ok(sends.every(x => x.allowed_mentions.replied_user === false));
   assert.deepEqual(acks.map(x=>[x.segment.index,x.segment.phase,x.sent]),
     [[1,'prepare',false],[1,'confirm',true],[2,'prepare',false],[2,'confirm',true]]);
   assert.ok(sends.every(x=>x.enforce_nonce===true));
@@ -266,4 +270,37 @@ test('checkpointed Discord delivery stops immediately after uncertain receipt', 
   assert.equal(sends.length,1);
   assert.equal(acks.length,2);
   assert.equal(acks[1].sent,true);
+});
+
+test('continuation quotes the original if the last acknowledged reply is known deleted', async () => {
+  const deleted = '123456789012345678';
+  const source = '123456789012345677';
+  const runtime = new DiscordSocialRuntime();
+  const state = runtime.state.bind(runtime);
+  runtime.state = (channelId, messageId) => messageId === deleted ? {deleted:true} : state(channelId,messageId);
+  const sends = [];
+  const worker = new DiscordWorker({token:'test-token', runtime,
+    core:{ackOutbound:async()=>{}},
+    rest:{request:async(_, req)=>{
+      sends.push(req.body);
+      return {id:'123456789012345679',channel_id:'c1'};
+    }}});
+  await worker.sendCheckpointedOutbound({id:'01234567-89ab-cdef-0123-456789abcdef',
+    platform:'discord',conversation_id:'c1',reply_to_message_id:source,
+    metadata:{discord_delivery_claim:{lease:'lease',chunks:['first','next'],receipts:[deleted]}}});
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].message_reference.message_id,source);
+  assert.equal(sends[0].allowed_mentions.replied_user,false);
+});
+
+test('early technical section refuses to acknowledge a receipt from another bot', async () => {
+  const worker = new DiscordWorker({token:'test-token',
+    core:{},
+    rest:{request:async()=>({id:'123456789012345679',channel_id:'c1',author:{id:'unexpected'}})},
+    runtime:new DiscordSocialRuntime()});
+  worker.botUserId = 'expected';
+  await assert.rejects(()=>worker.sendOutbound({id:'01234567-89ab-cdef-0123-456789abcdef',
+    platform:'discord',conversation_id:'c1',text:'Primeira seção validada.',
+    reply_to_message_id:'123456789012345677',metadata:{durable_detail_section_v1:{}}}),
+  /DISCORD_DETAIL_RECEIPT_INVALID/);
 });

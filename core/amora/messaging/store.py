@@ -12,6 +12,7 @@ from amora.time import Clock
 from .generation_lifecycle import InboundGenerationLost
 from .discord_voice import VOICE_REQUEST
 from .session_identity import messaging_session_ref
+from .detail_delivery import SECTION, discord_message_id, early_section_id
 from .delivery_segments import CHECKPOINT, DeliveryCheckpoint, split_delivery_text
 from .models import (
     AuditDirection,
@@ -358,6 +359,20 @@ class MessagingStore:
                 return None
             return item
 
+    def _detail_delivery_allowed(self, candidate):
+        meta = candidate.metadata.get(SECTION)
+        if not isinstance(meta, dict) or candidate.platform != MessagingPlatform.DISCORD:
+            return False
+        if (candidate.target_entity_id != "PERSON_BK" or not candidate.source_message_id
+                or candidate.id != early_section_id(meta.get("turn_id"))
+                or candidate.reply_to_message_id != candidate.source_message_id):
+            return False
+        from amora.storage.reply_job_sql import SQLITE_STATEMENTS
+        sql = ("PG_REPLY_JOB_SECTION_ALLOWED" if self.database.backend.capabilities.name == "postgres-candidate"
+               else SQLITE_STATEMENTS["SECTION_ALLOWED"])
+        return self.database._conn.execute(sql, (meta.get("turn_id"), candidate.account_scope,
+            candidate.conversation_id, candidate.source_message_id)).fetchone() is not None
+
     def _causal_group_delivery_allowed(self, candidate):
         members=candidate.metadata.get("causal_group_members")
         sources=candidate.metadata.get("causal_group_sources")
@@ -453,6 +468,25 @@ class MessagingStore:
                     continue
                 if CHECKPOINT in candidate.metadata and not segmented_delivery:
                     continue
+                if SECTION in candidate.metadata:
+                    from .reply_jobs import ReplyJobRepository
+                    meta = candidate.metadata[SECTION]
+                    if row["status"] == "claimed":
+                        # A crashed worker may have sent this section. Never try again.
+                        self.database._conn.execute(
+                            "UPDATE messaging_outbound_queue SET status='failed',error_code='DISCORD_DETAIL_DELIVERY_UNCERTAIN',"
+                            "claim_expires_at=NULL WHERE id=? AND status='claimed'", (row["id"],))
+                        continue
+                    if (not self._detail_delivery_allowed(candidate)
+                            or ReplyJobRepository(self.database, self.clock)._causal_snapshot(meta["session_id"])
+                                != meta.get("causal_snapshot")):
+                        meta["cancelled_before_claim"] = True
+                        self.database._conn.execute(
+                            "UPDATE messaging_outbound_queue SET status='cancelled',error_code='DISCORD_DETAIL_STALE',metadata_json=? "
+                            "WHERE id=? AND status='queued' AND metadata_json=?",
+                            (json.dumps(candidate.metadata, ensure_ascii=False, separators=(",", ":")),
+                             row["id"], row["metadata_json"]))
+                        continue
                 if candidate.metadata.get("durable_native_hash"):
                     from amora.storage.reply_job_sql import SQLITE_STATEMENTS
                     sql = ("PG_REPLY_JOB_DELIVERY_ALLOWED"
@@ -585,6 +619,31 @@ class MessagingStore:
                 (status.value, external_message_id, error_code, status.value, self.clock.now().isoformat(), str(message_id)),
             )
         return getattr(cursor, "rowcount", 1) > 0
+
+    def ack_detail_section(self, message_id, *, sent, external_message_id=None, error_code=None):
+        status = OutboundStatus.SENT if sent else OutboundStatus.FAILED
+        if sent and (not discord_message_id(external_message_id) or error_code):
+            return False
+        with trace_lock(self.database._lock), self.database._conn:
+            row = self.database._conn.execute(
+                "SELECT * FROM messaging_outbound_queue WHERE id=?", (str(message_id),)).fetchone()
+            if (row is None or row["status"] != "claimed" or not row["claim_expires_at"]
+                    or datetime.fromisoformat(row["claim_expires_at"]) < self.clock.now()):
+                return False
+            item = self._outbound_from_row(row)
+            if not self._detail_delivery_allowed(item):
+                return False
+            if sent:
+                item.metadata[SECTION]["message_id"] = external_message_id
+                item.metadata["delivery_confirmed_at"] = self.clock.now().isoformat()
+            cursor = self.database._conn.execute(
+                "UPDATE messaging_outbound_queue SET metadata_json=?,status=?,external_message_id=?,error_code=?,claim_expires_at=? "
+                "WHERE id=? AND status='claimed' AND claimed_at=? AND claim_expires_at>=? AND metadata_json=?",
+                (json.dumps(item.metadata, ensure_ascii=False, separators=(",", ":")), status.value,
+                 external_message_id, error_code, None, str(message_id), row["claimed_at"],
+                 self.clock.now().isoformat(), row["metadata_json"]),
+            )
+            return cursor.rowcount == 1
 
     def ack_delivery_segment(self, message_id, segment, *, sent, external_message_id=None, error_code=None):
         """CAS on the active claim and durable prefix, not on worker memory."""

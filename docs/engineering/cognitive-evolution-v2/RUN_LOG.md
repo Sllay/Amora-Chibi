@@ -658,3 +658,59 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   diálogo. Sem mudança de personalidade, autorização de ações, memória
   persistente ou configuração de providers. Testes do Core e do payload
   são offline; repetir o caso no Discord depois de publicar.
+
+### Cota de diálogo e continuidade Discord — incremento inicial
+
+- Produção base `2651cc2`: os dois casos curtos foram entregues pelo
+  Gemini. O Groq/Qwen foi selecionado e barrado localmente antes do envio;
+  o log anterior não discriminava limite em bytes, em tokens ou ambos.
+- Projeção compacta deduplica registros de rota literalmente idênticos,
+  sem retirar fala, ordem, papéis ou status distintos. O limite de 40.000
+  bytes e os orçamentos não foram ampliados. O journal e o log permitem
+  distinguir a estimativa de tokens, a reserva de saída e o corpo medido
+  sem registrar o conteúdo. A economia não certifica as duas cenas live.
+- Geração longa: rascunho de seção continua privado até a validação
+  completa. Espera usa reset válido informado pelo Groq (ou fallback
+  conservador), sem prender o worker durante o cooldown. O checkpoint
+  inclui entrada, histórico, correções e revisão; para pedido técnico
+  sem dependência de horário, não expira só por mudar o relógio atual.
+- Entrega: a primeira parte responde ao original; as próximas usam o
+  último recibo Discord confirmado no mesmo canal. O Core continua
+  registrando ordinais e leases, sem repetir prefixo confirmado. Se a
+  mensagem anterior estiver sabidamente deletada, usar a original. Se
+  o Discord perdeu a referência sem evento conhecido, permite envio
+  sem referência; não tenta um segundo POST não comprovado. Sem ping.
+- Limite explícito: recuperar rascunho e recuperar entrega são coisas
+  diferentes. Este incremento ainda **não** despacha a seção 1 enquanto
+  a seção 2 aguarda cota. A próxima etapa precisa de checkpoint de
+  publicação em paralelo ao job de geração, com fence transacional por
+  sessão, validação de correção posterior e retomada sem duplicação.
+  Nenhuma migration, flag nova ou mudança live nesta etapa.
+
+### Continuação visível em espera de cota — piloto Discord DM
+
+- Base: main `2651cc2` mais incremento #426 (11 checks aprovados).
+  Piloto desligado por padrão: `AMORA_DISCORD_EARLY_DETAIL_SECTION=1`,
+  apenas fila textual durável e DM verificada/consentida de BK, sem bridge
+  de prévia realtime, sem voz, sem nova migration.
+- Em espera de cota, o Core pode publicar uma primeira seção validada de
+  até 2.000 unidades UTF-16. A fila usa um ID por turno/ordinal e revalida
+  lease, origem, revisão, binding e snapshot de sessão antes de preparar
+  a saída. A seção inicial não encerra o job pai. Só um ACK válido dá o
+  ID Discord para a continuação; uma entrega externa ambígua não é repetida.
+- Ao retomar, preserva a seção confirmada, manda só o restante, cita a
+  mensagem confirmada e mantém a fonte original para invalidação. A correção
+  causal explícita pode chegar durante a espera (janela até 15 min, critérios
+  de sessão/autor/origem existentes). Mudança explícita de assunto ou
+  interrupção cancela só a continuação; não reescreve o que saiu nem cancela
+  o novo pedido. Restam os limites do classificador lexical; entrada
+  ambígua não é tratada como correção certa.
+- Testes de fila: seção inicial disponível em retry_wait, ACK inválido e
+  expirado, sem envio repetido, continuação só após ACK, recriação do
+  dispatcher, correção depois da janela curta e assunto novo. Worker
+  rejeita recibo que não pertença ao bot e canal esperados.
+- Rollout: manter flag desligada até CI, ambiente de teste e autorização
+  operacional do host. Desativá-la impede novas seções adiantadas; job
+  com recibo confirmado pode terminar sem repetir a primeira. O registro
+  de entrega vive no outbox; o histórico canônico completo ainda é
+  materializado ao concluir a resposta. Sem teste live Discord/Qwen aqui.

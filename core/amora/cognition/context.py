@@ -440,6 +440,7 @@ class ContextCompiler:
                     message, remote=True, recipient_id=request.speaker_id),
             )
             reasons.append("CAUSAL_HISTORY_PARTITIONED" if causal_state == "partitioned"
+                           else "DETAIL_CONTINUATION_SUPERSEDED" if causal_state == "detail_superseded"
                            else "CAUSAL_HISTORY_ANCHOR_MISSING")
             if causal_followups:
                 reasons.append("CAUSAL_RELATED_FOLLOWUPS_PROJECTED")

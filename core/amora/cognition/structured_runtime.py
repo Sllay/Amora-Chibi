@@ -164,6 +164,14 @@ class CognitiveEngine(ProductionCognitiveEngine):
             value = payload.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 safe[key] = value
+        if fields.get("error_code") == "CONTEXT_ENVELOPE_OVERFLOW":
+            for key in ("estimated_input_tokens", "input_limit_tokens", "output_reserve_tokens",
+                        "body_bytes", "body_limit_bytes"):
+                if type(payload.get(key)) is int:
+                    safe[key] = payload[key]
+            for key in ("input_limit_hit", "body_limit_hit"):
+                if type(payload.get(key)) is bool:
+                    safe[key] = payload[key]
         if payload.get("phase") == "reflection":
             safe["phase"] = "reflection"
             for key in ("failure_code", "provider_error_category", "validation_issues", "retry_after_seconds"):
@@ -431,6 +439,8 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     if is_durable and DURABLE_AUTHORIZATION.get() is not None else None)
         from .detail_sections import create_detail_session
         detail = create_detail_session(self,request,context,on_segment)
+        if is_durable and "DETAIL_CONTINUATION_SUPERSEDED" in context.reason_codes:
+            raise DeferredRealization(["DETAIL_CONTINUATION_SUPERSEDED"])
         failures = []
 
         async def timed_realize(realize):
@@ -604,14 +614,20 @@ class CognitiveEngine(ProductionCognitiveEngine):
             except (DeferredRealization, InboundGenerationLost):
                 raise
             except ProviderQuotaDeferred as exc:
+                if is_durable and detail is not None and detail.frames and not adaptive:
+                    # Keep the validated draft checkpoint; a cooldown is not a
+                    # reason to regenerate it with a different voice/provider.
+                    raise detail.quota_wait(float(exc.retry_after)) from exc
                 last_failure = "PROVIDER_ACCOUNT_BACKOFF"
                 failures.append(("temporary", float(exc.retry_after)))
                 continue
-            except ContextBudgetExceeded:
+            except ContextBudgetExceeded as exc:
                 last_failure = "CONTEXT_ENVELOPE_OVERFLOW"
                 failures.append(("context", None))
                 await self._journal_async(request, JournalStage.ERROR, summary="provider envelope exceeds budget",
-                    reason_codes=[last_failure, "AMD_CONTEXT_INSUFFICIENT" if adaptive else "NO_SURFACE_REQUEST"], error_code=last_failure)
+                    reason_codes=[last_failure, "AMD_CONTEXT_INSUFFICIENT" if adaptive else "NO_SURFACE_REQUEST"],
+                    error_code=last_failure, provider=descriptor.name, model=descriptor.model,
+                    payload=exc.measurements())
                 continue
             except NvidiaStreamTimeout as exc:
                 kind = exc.diagnostics.get("timeout_kind")
@@ -727,6 +743,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     break
                 if not (context_rejection(exc) or output_limit):
                     self._backoff(descriptor, status_code=status, retry_after=getattr(exc, "retry_after", None))
+                if (status == 429 and is_durable and detail is not None and detail.frames
+                        and not adaptive and failure.retry_after_seconds is not None):
+                    raise detail.quota_wait(failure.retry_after_seconds) from exc
                 continue
             finally:
                 if end_attempt is not None:

@@ -9,10 +9,25 @@ from amora.latency_trace import add_ms, increment, trace_stage
 
 class ContextBudgetExceeded(ValueError):
     code = 'CONTEXT_ENVELOPE_OVERFLOW'
-    def __init__(self, estimated, budget):
+    def __init__(self, estimated, budget, *, envelope=None):
         self.estimated = estimated
         self.budget = budget
+        self.envelope = envelope
         super().__init__(self.code)
+
+    def measurements(self):
+        """Safe numeric metadata; never include the request or source text."""
+        out = {"estimated_input_tokens": self.estimated, "input_limit_tokens": self.budget}
+        if self.envelope is not None:
+            out.update(
+                output_reserve_tokens=self.envelope.output_reserve_tokens,
+                body_bytes=self.envelope.body_bytes,
+                body_limit_bytes=self.envelope.body_limit_bytes,
+                input_limit_hit=self.envelope.estimated_input_tokens > self.envelope.input_limit_tokens,
+                body_limit_hit=(self.envelope.body_limit_bytes is not None
+                                and self.envelope.body_bytes > self.envelope.body_limit_bytes),
+            )
+        return out
 
 
 def estimate_payload(payload):
@@ -74,7 +89,7 @@ def measure_envelope(context, payload, *, descriptor=None, ceiling=None, body_ce
 def ensure_payload(context, payload, *, descriptor=None):
     budget = measure_envelope(context, payload, descriptor=descriptor)
     if not budget.fits:
-        raise ContextBudgetExceeded(budget.estimated_input_tokens, budget.input_limit_tokens)
+        raise ContextBudgetExceeded(budget.estimated_input_tokens, budget.input_limit_tokens, envelope=budget)
     return budget.estimated_input_tokens
 
 
@@ -144,7 +159,7 @@ def fit_provider_payload(context, make_payload, *, ceiling=GROQ_PAYLOAD_SOFT_CEI
                 hard_budget=measure_envelope(projected,payload,descriptor=descriptor,ceiling=hard,body_ceiling=body_ceiling)
                 if hard_budget.fits:
                     return projected,payload
-                raise ContextBudgetExceeded(estimate,hard_budget.input_limit_tokens)
+                raise ContextBudgetExceeded(estimate, hard_budget.input_limit_tokens, envelope=hard_budget)
         elif projected.web_research and projected.web_research.get("research_notebook"):
             notebook = projected.web_research["research_notebook"]
             recent = notebook.get("recent_pages") or []
@@ -214,7 +229,7 @@ def fit_provider_payload(context, make_payload, *, ceiling=GROQ_PAYLOAD_SOFT_CEI
             hard_budget = measure_envelope(projected, payload, descriptor=descriptor, ceiling=hard,body_ceiling=body_ceiling)
             if hard_budget.fits:
                 return projected, payload
-            raise ContextBudgetExceeded(estimate, hard_budget.input_limit_tokens)
+            raise ContextBudgetExceeded(estimate, hard_budget.input_limit_tokens, envelope=hard_budget)
 
 
 def compact_rejected_payload(context, make_payload, rejected_payload, *, descriptor=None,

@@ -13,9 +13,28 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import math
+import re
 
 from .providers import ProviderError
 from .provider_resilience import retry_after_seconds
+
+
+_GROQ_DURATION = re.compile(
+    r"(?:(?P<hours>\d+)h)?(?:(?P<minutes>\d+)m)?"
+    r"(?:(?P<seconds>\d+(?:\.\d+)?)s)?(?:(?P<milliseconds>\d+(?:\.\d+)?)ms)?"
+)
+
+
+def groq_reset_seconds(value: str | None) -> float | None:
+    """Parse Groq's reset-duration headers, not wall-clock timestamps."""
+    if not isinstance(value, str) or not 0 < len(value) <= 32:
+        return None
+    match = _GROQ_DURATION.fullmatch(value.strip())
+    if not match or not any(match.groupdict().values()):
+        return None
+    h, m, s, ms = (float(match[key] or 0) for key in ("hours", "minutes", "seconds", "milliseconds"))
+    delay = h * 3600 + m * 60 + s + ms / 1000
+    return max(1.0, delay) if delay <= 604800 else None
 
 
 def account_family(name):
