@@ -416,7 +416,7 @@ test('live private-channel ACL rejects public base and any third-party shortcut'
   ] }, bound), false);
 });
 
-test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before joining any network', {
+test('live PCM playback survives a microphone speaking event during the response', {
   skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1',
 }, async () => {
   const { PassThrough } = await import('node:stream');
@@ -424,7 +424,8 @@ test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before 
   const native = await loadDiscordVoiceDriver();
   const speaking = new EventEmitter();
   const input = new PassThrough();
-  const receiver = { speaking, subscribe: () => input };
+  let subscriptions = 0;
+  const receiver = { speaking, subscribe: () => { subscriptions++; return input; } };
   let rendered;
   const gotPackets = new Promise(resolve => { rendered = resolve; });
   const fake = new EventEmitter();
@@ -432,6 +433,8 @@ test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before 
   fake.play = resource => {
     fake.state.status = native.AudioPlayerStatus.Playing;
     fake.emit(native.AudioPlayerStatus.Playing);
+    // Discord emits the same event for an echo/noise as for deliberate speech.
+    speaking.emit('start', ownerId);
     void (async () => {
       const pkts = [];
       for await (const packet of resource.playStream) pkts.push(packet);
@@ -446,6 +449,8 @@ test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before 
     actorId: ownerId, valid: () => true, stop: () => assert.fail('Live playback stopped unexpectedly'),
     report: () => {},
     requestTurn: async function* () {
+      // Expire the original 500 ms input cooldown before the echo arrives.
+      await sleep(550);
       const pcm = Buffer.alloc(44100 * 2 * 0.4);
       for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
       yield pcm.subarray(0, 8000);
@@ -461,6 +466,7 @@ test('live PCM playback uses real FFmpeg and native Discord Opus demuxer before 
       timer = setTimeout(() => reject(new Error('native live rendering timed out')), 2500);
     })]).finally(() => clearTimeout(timer));
     assert.ok(packets.length >= 18 && packets.some(packet => packet.length > 8));
+    assert.equal(subscriptions, 1, 'echo must not open a second microphone stream');
   } finally { cleanup(); }
 });
 
