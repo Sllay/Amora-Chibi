@@ -35,13 +35,18 @@ export class LiveCallRoster {
   }
 }
 
-export function isPrivateLiveChannel(channel, { guildId, channelId, ownerId, botId }) {
+export function isPrivateLiveChannel(channel, { guildId, channelId, ownerId, botId }, guildRoles = []) {
   if (channel?.id !== channelId || channel?.guild_id !== guildId || channel?.type !== 2) return false;
   const privateBits = (1n << 10n) | (1n << 20n); // VIEW_CHANNEL | CONNECT
   const overwrites = channel.permission_overwrites;
   if (!Array.isArray(overwrites)) return false;
   const everyone = overwrites.filter(row => row?.id === guildId && row?.type === 0);
   if (everyone.length !== 1) return false;
+  // Only a role Discord marks as managed by this exact bot is exclusive.
+  // Names, arbitrary bot-held roles and copied IDs are not proof.
+  const managedByBot = new Set((Array.isArray(guildRoles) ? guildRoles : [])
+    .filter(role => role?.id && role.managed === true && role.tags?.bot_id === botId)
+    .map(role => role.id));
   const bits = raw => {
     if (typeof raw !== 'string' || !/^\d{1,21}$/.test(raw)) throw new Error('DISCORD_PERMISSION_BITS');
     return BigInt(raw);
@@ -49,6 +54,7 @@ export function isPrivateLiveChannel(channel, { guildId, channelId, ownerId, bot
   try {
     if ((bits(everyone[0].deny) & privateBits) !== privateBits) return false;
     return overwrites.every(row => (row.type === 1 && [ownerId, botId].includes(row.id))
+      || (row.type === 0 && managedByBot.has(row.id))
       || (bits(row.allow) & privateBits) === 0n);
   } catch { return false; }
 }

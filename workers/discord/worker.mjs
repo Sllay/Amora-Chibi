@@ -139,7 +139,12 @@ export class DiscordWorker {
           { maxAttempts: 1, timeoutMs: 2500 });
         if (channel?.id !== channelId || channel?.guild_id !== guildId || channel?.type !== 2) return false;
         if (!live) return true;
-        return isPrivateLiveChannel(channel, { guildId, channelId, ownerId, botId });
+        const scope = { guildId, channelId, ownerId, botId };
+        if (isPrivateLiveChannel(channel, scope)) return true;
+        // Fetch actual guild role metadata, not the role name or membership lists.
+        const guildRoles = await this.rest.request(`/guilds/${encodeURIComponent(guildId)}/roles`,
+          { maxAttempts: 1, timeoutMs: 2500 });
+        return isPrivateLiveChannel(channel, scope, guildRoles);
       },
       report: safeLog,
     });

@@ -393,6 +393,19 @@ test('live private-channel ACL rejects public base and any third-party shortcut'
     { id: botId, type: 1, allow: bits, deny: '0' },
   ] };
   const bound = { ...config, botId };
+  const roleAcl = { ...acl, permission_overwrites: [
+    ...acl.permission_overwrites.slice(0, 2), { id: memberId, type: 0, allow: bits, deny: '0' },
+  ] };
+  const sameBotRole = { id: memberId, name: 'Amora', managed: true, tags: { bot_id: botId } };
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [sameBotRole]), true);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, managed: false }]), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, tags: { bot_id: memberId } }]), false);
+  assert.equal(isPrivateLiveChannel(roleAcl, bound, [{ ...sameBotRole, tags: {} }]), false);
+  const thirdPartyAcl = { ...roleAcl, permission_overwrites: [
+    ...roleAcl.permission_overwrites, { id: memberId, type: 1, allow: bits, deny: '0' },
+  ] };
+  assert.equal(isPrivateLiveChannel(thirdPartyAcl, bound, [sameBotRole]), false);
   assert.equal(isPrivateLiveChannel(acl, bound), true);
   assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [] }, bound), false);
   assert.equal(isPrivateLiveChannel({ ...acl, permission_overwrites: [

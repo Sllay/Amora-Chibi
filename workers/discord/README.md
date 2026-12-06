@@ -399,7 +399,8 @@ A configuração de voz V2 do Core é reutilizada; não há modelo Fish pago nem
 troca silenciosa para outra voz.
 
 Negue `View Channel` e `Connect` ao papel `@everyone`. Conceda acesso
-diretamente só ao dono e ao bot; o bot precisa de `Speak`. Entre sozinho
+diretamente só ao dono e ao bot; também vale o cargo gerenciado pelo
+Discord para esse bot específico. O bot precisa de `Speak`. Entre sozinho
 nesse canal e, no chat dele, rode **/amora → Call ao vivo (envia sua voz à
 Groq)**. A autorização é o comando explícito por sessão, após checar o dono
 e a lista completa de ocupantes. A Amora encerra ao detectar entrada de

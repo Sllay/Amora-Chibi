@@ -168,7 +168,7 @@ export class DiscordVoicePilot {
 
   receiveDispatch(type, data) {
     const session = this.session;
-    if (this.live && data?.id === this.config.channelId &&
+    if (this.live && this.config && data?.id === this.config.channelId &&
         (type === 'CHANNEL_UPDATE' || type === 'CHANNEL_DELETE')) {
       if (session?.live || this.pending) this.stop();
       return;
