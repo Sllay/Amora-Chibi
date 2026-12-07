@@ -763,6 +763,18 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   reprodução até o fim. Fala clara de outra pessoa captada pelo mesmo microfone
   ainda não é distinguível como identidade. Notas de voz e DMs não mudam.
 
+### Confiabilidade Discord (07/12) — descrição visual de figurinhas
+
+- Fixtures para PNG atual e citado reproduziram a instrução genérica de OCR
+  no sensor e a recusa agregada `DESCRIPTION_BLOCKED`. Os sinais operacionais
+  recebidos não estão correlacionados por turno e a causa exata segue aberta.
+- O pedido interno de figurinha pede uma frase de até 220 caracteres e
+  `visible_text` vazio. A validação mantém os 240 caracteres normalizados,
+  controles, restrições de links/menções e ambas as políticas de divulgação.
+  Respostas rejeitadas mantêm o fallback, sem truncamento ou nova chamada.
+- O campo sanitizado `detail` discrimina a primeira regra que bloqueou a
+  descrição. O motivo agregado e a resposta ao usuário seguem compatíveis.
+
 ### Confiabilidade Discord (06/12) — figurinha nativa na DM
 
 - A admissão visual de fotos na DM não identificava assets `sticker_items`, e
