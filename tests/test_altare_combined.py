@@ -54,8 +54,14 @@ class BundleTest(unittest.TestCase):
             AMORA_CORE_URL="https://not-used.invalid",
             AMORA_WORKER_HEALTH_PORT="8080",
             AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED="1",
+            DISCORD_APPLICATION_ID="111111111111111111",
+            DISCORD_TEST_GUILD_ID="222222222222222222",
         ))
-        self.assertNotIn("DISCORD_BOT_TOKEN", core)
+        for key in ("DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID"):
+            self.assertNotIn(key, core)
+            self.assertIn(key, worker)
+        self.assertEqual(core["DISCORD_TEST_GUILD_ID"], "222222222222222222")
+        self.assertEqual(worker["DISCORD_TEST_GUILD_ID"], core["DISCORD_TEST_GUILD_ID"])
         self.assertEqual(worker["AMORA_CORE_URL"], "http://127.0.0.1:8080")
         self.assertEqual(worker["AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED"], "1")
         for key in ("PORT", "SERVER_PORT", "AMORA_WORKER_HEALTH_PORT",

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from amora.api import create_api
 from amora.audio.models import Transcript
 from amora.messaging import live_call_routes as live_call
+from test_altare_combined import bundle, production
 from test_discord_owner_voice import core
 from test_discord_voice_ingress import ogg
 
@@ -60,6 +61,44 @@ def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_tra
                        headers=headers).status_code == 400
     monkeypatch.delenv("AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED")
     assert client.post(URL, json=payload(), headers=headers).status_code == 403
+
+
+def test_altare_bundle_authorized_owner_reaches_pcm(core, monkeypatch):
+    # Exercise the hosted child-process split, not a manually populated Core.
+    source = production(
+        AMORA_MESSAGING_SERVICE_TOKEN=TOKEN,
+        AMORA_DISCORD_VOICE_PILOT_ENABLED="1",
+        AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED="1",
+        DISCORD_TEST_GUILD_ID=GUILD,
+        AMORA_DISCORD_VOICE_PILOT_GUILD_ID=GUILD,
+        AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID=CHANNEL,
+        AMORA_DISCORD_VOICE_PILOT_OWNER_ID=OWNER,
+    )
+    for key in source:
+        monkeypatch.delenv(key, raising=False)
+    _, core_env, worker_env = bundle.prepare(source)
+    for key, val in core_env.items():
+        monkeypatch.setenv(key, val)
+
+    async def transcribe(*args, **kwargs):
+        return Transcript(text="Oi.", provider="fixture", model="fixture")
+
+    async def cognition(*args, **kwargs):
+        return SimpleNamespace(speech_text="Oi.", display_text="Oi.")
+
+    async def fish(*args, **kwargs):
+        yield b"12"
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
+    monkeypatch.setattr(core.cognition, "respond", cognition)
+    monkeypatch.setattr(live_call, "fish_pcm", fish)
+    headers = {"Authorization": "Bearer " + worker_env["AMORA_MESSAGING_SERVICE_TOKEN"]}
+    with TestClient(create_api(core)) as client:
+        response = client.post(URL, json=payload(channel_id=GUILD), headers=headers)
+        assert response.status_code == 403
+        response = client.post(URL, json=payload(), headers=headers)
+        assert response.status_code == 200
+        assert response.content == b"12"
 
 
 def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch, caplog):
