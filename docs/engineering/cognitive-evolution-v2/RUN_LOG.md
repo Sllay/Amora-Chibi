@@ -768,10 +768,11 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - Fixtures para PNG atual e citado reproduziram a instrução genérica de OCR
   no sensor e a recusa agregada `DESCRIPTION_BLOCKED`. Os sinais operacionais
   recebidos não estão correlacionados por turno e a causa exata segue aberta.
-- O pedido interno de figurinha pede uma frase de até 220 caracteres e
-  `visible_text` vazio. A validação mantém os 240 caracteres normalizados,
-  controles, restrições de links/menções e ambas as políticas de divulgação.
-  Respostas rejeitadas mantêm o fallback, sem truncamento ou nova chamada.
+- O pedido interno de figurinha pede uma frase de até 650 caracteres e
+  `visible_text` vazio. Figurinha e visão padrão compartilham o teto existente
+  de 650. Controles, links/menções e as duas políticas de divulgação continuam
+  validados. Respostas rejeitadas mantêm o fallback, sem truncamento ou nova
+  chamada.
 - O campo sanitizado `detail` discrimina a primeira regra que bloqueou a
   descrição. O motivo agregado e a resposta ao usuário seguem compatíveis.
 

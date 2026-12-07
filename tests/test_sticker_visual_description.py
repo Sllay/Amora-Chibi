@@ -16,9 +16,12 @@ from test_quoted_group_sticker_vision import (
 @pytest.mark.parametrize("current", [False, True], ids=["quoted", "current"])
 @pytest.mark.parametrize("description,rejection,policy", [
     ("Uma careta desenhada.", None, None),
-    ("Uma forma azul " * 24, "TOO_LONG", None),
+    ("Uma forma " + "a" * 230 + ".", None, None),  # 241 characters
+    ("Uma forma " + "a" * 639 + ".", None, None),  # 650 characters
+    ("Uma forma " + "a" * 640 + ".", "SCHEMA_TOO_LONG", None),
     ("Uma forma\nazul.", "CONTROL_CHARACTER", None),
     ("Uma forma em https://example.invalid.", "LINK_OR_MENTION", None),
+    ("a" * 626 + " https://example.invalid", "LINK_OR_MENTION", None),
     ("Uma forma com <@123>.", "LINK_OR_MENTION", None),
     ("Uma forma marcada SIGILO-FICTICIO.", "PUBLIC_POLICY",
      ("AMORA_CONFIDENTIAL_LITERALS_JSON", ["SIGILO-FICTICIO"])),
@@ -34,6 +37,7 @@ async def test_sticker_description_contract(core, monkeypatch, caplog, current, 
     if isinstance(policy, tuple):
         monkeypatch.setenv(policy[0], json.dumps(policy[1]))
     caplog.set_level(logging.INFO, logger="amora.quoted_sticker")
+    caplog.set_level(logging.INFO, logger="amora.incoming_vision")
     requests = []
 
     def sensor(request):
@@ -59,12 +63,19 @@ async def test_sticker_description_contract(core, monkeypatch, caplog, current, 
     if rejection:
         assert reply == (NO_VIEW_CURRENT if current else NO_VIEW)
         kind = "current" if current else "quoted"
+        reason = ("PRIMARY_INVALID_OBSERVATION" if rejection == "SCHEMA_TOO_LONG"
+                  else f"DESCRIPTION_BLOCKED detail={rejection}")
         assert [record.getMessage() for record in caplog.records
                 if record.name == "amora.quoted_sticker"] == [
-            f"quoted_sticker stage=core kind={kind} reason=DESCRIPTION_BLOCKED detail={rejection}",
+            f"quoted_sticker stage=core kind={kind} reason={reason}",
         ]
+        if rejection == "SCHEMA_TOO_LONG":
+            assert [record.getMessage() for record in caplog.records
+                    if record.name == "amora.incoming_vision"] == [
+                "incoming_visual_schema_invalid provider=groq field=description kind=string_too_long",
+            ]
     else:
         assert reply.endswith(description)
-    assert "uma única frase de até 220 caracteres" in content[0]["text"]
+    assert "uma única frase de até 650 caracteres" in content[0]["text"]
     assert "visible_text deve ser []" in content[0]["text"]
     assert "Se houver texto legível, transcreva" not in content[0]["text"]

@@ -12,7 +12,7 @@ import logging
 import os
 import re
 
-from amora.cognition.visual_context import visual_context_for_request
+from amora.cognition.visual_context import MAX_STANDARD_VISUAL_DESCRIPTION_CHARS, visual_context_for_request
 from amora.events import PrivacyScope
 
 from .disclosure import audience_text_allowed, public_text_allowed
@@ -114,7 +114,7 @@ def _checked_description(text: object, audience: str) -> tuple[str | None, str |
     clean = " ".join(text.split())
     if not clean:
         return None, "EMPTY"
-    if len(clean) > 240:
+    if len(clean) > MAX_STANDARD_VISUAL_DESCRIPTION_CHARS:
         return None, "TOO_LONG"
     if re.search(r"(?i)https?://|www\.|[@<>]", clean):
         return None, "LINK_OR_MENTION"
