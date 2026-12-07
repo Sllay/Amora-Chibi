@@ -15,6 +15,8 @@ const work = process.env.RUNNER_TEMP;
 const codes = new Set([
   'AIVEN_PRIVATE_STORE_INPUT_INVALID', 'AIVEN_PRIVATE_STORE_JOB_START_FAILED',
   'AIVEN_PRIVATE_STORE_JOB_ID_INVALID', 'AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED',
+  'AIVEN_PRIVATE_STORE_OBSERVABILITY_FORBIDDEN', 'AIVEN_PRIVATE_STORE_OBSERVABILITY_HTTP_ERROR',
+  'AIVEN_PRIVATE_STORE_JOB_POD_TIMEOUT', 'AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH',
   'AIVEN_PRIVATE_STORE_UPLOAD_FAILED',
   'AIVEN_PRIVATE_STORE_HASH_MISMATCH',
 ]);
@@ -43,7 +45,7 @@ async function store() {
   const client = new ApiClient(ctx, { throwErrorOnHttpErrorCode: true });
   const r = await fetch(base, { method: 'POST', headers, redirect,
     signal: AbortSignal.timeout(15000), body: JSON.stringify({
-      deployment: { docker: { configType: 'customCommand', customCommand: 'sleep 150' } },
+      deployment: { docker: { configType: 'customCommand', customCommand: 'sleep 210' } },
     }),
   });
   if (!r.ok) throw Error('AIVEN_PRIVATE_STORE_JOB_START_FAILED');
@@ -54,19 +56,30 @@ async function store() {
   try {
     let ok = false;
     let instanceName;
-    for (let i = 0; i < 12 && !instanceName; i++) {
+    const deadline = Date.now() + 65000;
+    while (!instanceName && Date.now() < deadline) {
       const check = await fetch(base.replace(/runs$/, 'containers') + '?runId=' + encodeURIComponent(run), {
         headers, redirect, signal: AbortSignal.timeout(10000),
       });
-      if (!check.ok) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+      if ([401, 403].includes(check.status)) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_FORBIDDEN');
+      if ([404, 409, 425, 429, 503].includes(check.status)) {
+        await sleep(3000);
+        continue;
+      }
+      if (!check.ok) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_HTTP_ERROR');
       const data = (await check.json()).data;
-      if (data?.runId !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
-      const pods = data?.containers?.filter(x => x.status === 'TASK_RUNNING'
-        && /^pcs4c-recovery-[a-z0-9-]{1,80}$/.test(x.name));
-      if (pods?.length === 1) instanceName = pods[0].name;
-      else await sleep(3000);
+      // The API can briefly return no run metadata while scheduling the new Job.
+      // Wait for positively verified identity; never transfer to a different pod.
+      if (data?.runId && data.runId !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH');
+      if (data?.runId === run && Array.isArray(data.containers)) {
+        const pods = data.containers.filter(x => x.status === 'TASK_RUNNING'
+          && /^pcs4c-recovery-[a-z0-9-]{1,80}$/.test(x.name));
+        if (pods.length > 1) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+        if (pods.length === 1) instanceName = pods[0].name;
+      }
+      if (!instanceName) await sleep(3000);
     }
-    if (!instanceName) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+    if (!instanceName) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_TIMEOUT');
     for (let i = 0; i < 12 && !ok; i++) {
       try {
         const res = await client.upload.job.files({ projectId, jobId }, {
