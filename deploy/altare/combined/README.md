@@ -36,6 +36,23 @@ stop/start and redeploy. The worker does not bind an HTTP port; the
 supervisor derives its Core URL from the local Core port. It forwards signals
 to both processes and stops the app if either enabled process exits.
 
+## Audit the saved private configuration
+
+Dispatch **Altare - audit combined config without applying** on reviewed
+`main` as the owner with `CHECK_ALTARE_COMBINED`. This checks both existing
+GitHub secret bundles in memory and logs only the presence/absence of
+reviewed variable names (including owner call, typed-audio prerequisites
+and stickers); it never prints values, even flag values or Discord IDs.
+It does not export, apply, deploy, contact Altare/Aiven or open a Gateway.
+
+Use the verified app/team UUIDs. Leave the public-origin input empty for
+the current private loopback setup. For a future public app, the exact
+canonical Altare-managed HTTPS origin must be independently verified and
+pinned in `ALTARE_COMBINED_VERIFIED_ORIGIN` before any audit accepts it.
+A candidate passing this offline audit is not evidence that deployment or
+Aiven is ready. Missing endpoint pins, mounted CA, complete approved feature
+values and a single-Gateway check must be addressed before cutover.
+
 ## Real cutover
 
 Read the existing [cutover runbook](../../../docs/engineering/ALTARE_FULL_CUTOVER_RUNBOOK.md)

@@ -1,0 +1,53 @@
+name: Altare - audit combined config without applying
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type CHECK_ALTARE_COMBINED to audit names only without any host action
+        required: true
+        type: string
+      app_uuid:
+        description: Independently verified combined Altare app UUID
+        required: true
+        default: 1cbe59b2-5e37-4f9c-867e-527f186fffbd
+        type: string
+      team_uuid:
+        description: Independently verified Altare team UUID
+        required: true
+        default: d555966d-8b53-470a-8d67-a287c96bb76b
+        type: string
+      public_origin:
+        description: Leave empty for private loopback; must match pinned canonical HTTPS origin when public
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.ref == 'refs/heads/main' && github.actor == 'Sllay' &&
+      inputs.confirmation == 'CHECK_ALTARE_COMBINED'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Audit the secret bundles in memory (no network or artifacts)
+        shell: bash
+        env:
+          AMORA_CORE_BUNDLE: ${{ secrets.AMORA_CORE_ENV_BUNDLE }}
+          AMORA_DISCORD_BUNDLE: ${{ secrets.AMORA_DISCORD_ENV_BUNDLE }}
+          ALTARE_COMBINED_VERIFIED_ORIGIN: ${{ vars.ALTARE_COMBINED_VERIFIED_ORIGIN }}
+          TARGET_APP_UUID: ${{ inputs.app_uuid }}
+          TARGET_TEAM_UUID: ${{ inputs.team_uuid }}
+          TARGET_PUBLIC_ORIGIN: ${{ inputs.public_origin }}
+        run: |
+          set -euo pipefail
+          set +x
+          python3 -m tools.ops.altare_combined_handoff \
+            --app-uuid="$TARGET_APP_UUID" --team-uuid="$TARGET_TEAM_UUID" \
+            --public-origin="$TARGET_PUBLIC_ORIGIN"
