@@ -1,0 +1,104 @@
+// Transfer only the encrypted rollback archive to a unique path on the private
+// recovery Job volume. Never pass memory data to the GitHub artifact service.
+import { ApiClient, ApiClientInMemoryContextProvider } from '@northflank/js-client';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const projectId = 'default';
+const jobId = 'pcs4c-recovery';
+const token = process.env.NF_BACKUP_API_TOKEN;
+const runNumber = process.env.GITHUB_RUN_ID;
+const attempt = process.env.GITHUB_RUN_ATTEMPT;
+const work = process.env.RUNNER_TEMP;
+const codes = new Set([
+  'AIVEN_PRIVATE_STORE_INPUT_INVALID', 'AIVEN_PRIVATE_STORE_JOB_START_FAILED',
+  'AIVEN_PRIVATE_STORE_JOB_ID_INVALID', 'AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED',
+  'AIVEN_PRIVATE_STORE_UPLOAD_FAILED',
+  'AIVEN_PRIVATE_STORE_HASH_MISMATCH',
+]);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const digest = async file => {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+};
+
+async function store() {
+  if (!token || !work || !/^\d{1,20}$/.test(runNumber ?? '') || !/^\d{1,5}$/.test(attempt ?? '')) {
+    throw Error('AIVEN_PRIVATE_STORE_INPUT_INVALID');
+  }
+  const encrypted = join(work, 'amora-cutover-encrypted.zip');
+  const verify = join(work, 'amora-cutover-remote-check.zip');
+  const format = await stat(encrypted);
+  if (!format.isFile() || format.size < 4096 || format.size > 305 * 1024**2
+      || (format.mode & 0o777) !== 0o600) throw Error('AIVEN_PRIVATE_STORE_INPUT_INVALID');
+  const remotePath = `/private/pcs4c/backup/amora-cutover-${runNumber}-${attempt}.zip`;
+  const base = 'https://api.northflank.com/v1/projects/default/jobs/pcs4c-recovery/runs';
+  const headers = { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const redirect = 'error';
+  const ctx = new ApiClientInMemoryContextProvider();
+  await ctx.addContext({ name: 'amora-cutover-encrypted-backup', token });
+  const client = new ApiClient(ctx, { throwErrorOnHttpErrorCode: true });
+  const r = await fetch(base, { method: 'POST', headers, redirect,
+    signal: AbortSignal.timeout(15000), body: JSON.stringify({
+      deployment: { docker: { configType: 'customCommand', customCommand: 'sleep 150' } },
+    }),
+  });
+  if (!r.ok) throw Error('AIVEN_PRIVATE_STORE_JOB_START_FAILED');
+  const run = (await r.json())?.data?.id;
+  if (typeof run !== 'string' || !/^[a-fA-F0-9-]{36}$/.test(run)) {
+    throw Error('AIVEN_PRIVATE_STORE_JOB_ID_INVALID');
+  }
+  try {
+    let ok = false;
+    let instanceName;
+    for (let i = 0; i < 12 && !instanceName; i++) {
+      const check = await fetch(base.replace(/runs$/, 'containers') + '?runId=' + encodeURIComponent(run), {
+        headers, redirect, signal: AbortSignal.timeout(10000),
+      });
+      if (!check.ok) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+      const data = (await check.json()).data;
+      if (data?.runId !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+      const pods = data?.containers?.filter(x => x.status === 'TASK_RUNNING'
+        && /^pcs4c-recovery-[a-z0-9-]{1,80}$/.test(x.name));
+      if (pods?.length === 1) instanceName = pods[0].name;
+      else await sleep(3000);
+    }
+    if (!instanceName) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
+    for (let i = 0; i < 12 && !ok; i++) {
+      try {
+        const res = await client.upload.job.files({ projectId, jobId }, {
+          localPath: encrypted, remotePath, instanceName,
+        });
+        ok = !res?.error;
+      } catch { /* only fixed error codes are published */ }
+      if (!ok) await sleep(4000);
+    }
+    if (!ok) throw Error('AIVEN_PRIVATE_STORE_UPLOAD_FAILED');
+    try {
+      const res = await client.download.job.files({ projectId, jobId }, {
+        localPath: verify, remotePath, instanceName,
+      });
+      if (res?.error || await digest(verify) !== await digest(encrypted)) {
+        throw Error();
+      }
+    } catch { throw Error('AIVEN_PRIVATE_STORE_HASH_MISMATCH'); }
+    console.log('AIVEN_BACKUP_PRIVATE_VOLUME_CHECKSUM_OK');
+  } finally {
+    await rm(verify, { force: true });
+    try {
+      const stop = await fetch(base + '/' + encodeURIComponent(run), {
+        method: 'DELETE', headers, redirect, signal: AbortSignal.timeout(15000),
+      });
+      if (!stop.ok) console.log('AIVEN_PRIVATE_STORE_JOB_AUTO_EXPIRY');
+    } catch { console.log('AIVEN_PRIVATE_STORE_JOB_AUTO_EXPIRY'); }
+  }
+}
+
+try { await store(); }
+catch (error) {
+  console.log(codes.has(error?.message) ? error.message : 'AIVEN_PRIVATE_STORE_FAILED');
+  process.exitCode = 2;
+}

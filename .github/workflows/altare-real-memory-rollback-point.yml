@@ -1,0 +1,69 @@
+name: Altare - fresh Aiven rollback point and restore
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type CREATE_FRESH_AIVEN_ROLLBACK to verify a read-only dump and store only the encrypted archive privately
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - 'tools/ops/aiven_cutover_rollback.py'
+      - 'tools/ops/store_aiven_cutover_archive.mjs'
+      - 'tests/test_aiven_cutover_rollback.py'
+      - '.github/workflows/altare-real-memory-rollback-point.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amora-aiven-cutover-rollback
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: PYTHONPATH=. python3 -m unittest discover -s tests -p test_aiven_cutover_rollback.py
+      - run: node --check tools/ops/store_aiven_cutover_archive.mjs
+
+  backup:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.actor == 'Sllay' &&
+      github.ref == 'refs/heads/main' && inputs.confirmation == 'CREATE_FRESH_AIVEN_ROLLBACK'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install the verified PostgreSQL client dependencies before providing secrets
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rollback-venv"
+          "$RUNNER_TEMP/rollback-venv/bin/pip" install --disable-pip-version-check --quiet 'psycopg[binary]==3.3.9' 'pyzipper==0.4.0'
+          mkdir -m 700 "$RUNNER_TEMP/rollback-sdk"
+          npm install --prefix "$RUNNER_TEMP/rollback-sdk" --ignore-scripts --no-audit --no-fund '@northflank/js-client@0.13.1'
+          cp tools/ops/store_aiven_cutover_archive.mjs "$RUNNER_TEMP/rollback-sdk/"
+      - name: Read fresh pinned Aiven snapshot and independently restore offline
+        env:
+          AMORA_CORE_BUNDLE: ${{ secrets.AMORA_CORE_ENV_BUNDLE }}
+          AMORA_ALTARE_AIVEN_CA_B64: ${{ secrets.AMORA_ALTARE_AIVEN_CA_B64 }}
+          AMORA_BACKUP_PASSPHRASE: ${{ secrets.AMORA_BACKUP_PASSPHRASE }}
+        run: |
+          set +x
+          "$RUNNER_TEMP/rollback-venv/bin/python" -m tools.ops.aiven_cutover_rollback
+      - name: Copy only encrypted backup to private Northflank recovery volume and verify
+        env:
+          NF_BACKUP_API_TOKEN: ${{ secrets.NF_BACKUP_API_TOKEN }}
+        run: |
+          set +x
+          node "$RUNNER_TEMP/rollback-sdk/store_aiven_cutover_archive.mjs"
+      - name: Remove encrypted working file from the ephemeral runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/amora-cutover-encrypted.zip" "$RUNNER_TEMP/amora-cutover-remote-check.zip"
