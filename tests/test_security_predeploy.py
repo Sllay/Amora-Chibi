@@ -19,16 +19,69 @@ from amora.time import SimulatedClock
 
 
 @pytest.fixture
-def cloud(tmp_path, monkeypatch):
+def cloud(tmp_path, monkeypatch, request):
     monkeypatch.setenv("AMORA_HOME", str(tmp_path))
     core = AmoraCore.bootstrap(clock=SimulatedClock())
     monkeypatch.setenv("AMORA_MODE", "cloud")
     monkeypatch.setenv("AMORA_PUBLIC_ORIGINS", "https://amora.example")
+    upstream = getattr(request, "param", "")
+    if upstream:
+        monkeypatch.setenv("AMORA_ALTARE_UPSTREAM_AUTHORITY", upstream)
+    else:
+        monkeypatch.delenv("AMORA_ALTARE_UPSTREAM_AUTHORITY", raising=False)
     app = create_api(core)
     headers = {"Authorization": "Bearer " + core.secrets.get("LOCAL_API_TOKEN")}
     with TestClient(app, base_url="https://amora.example") as client:
         yield core, client, headers
     core.close()
+
+
+def test_altare_upstream_is_denied_without_explicit_configuration(cloud):
+    _, client, _ = cloud
+    response = client.get("/ready", headers={"Host": "nl-ams04.altare.global:25031"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "untrusted host"
+
+
+@pytest.mark.parametrize("cloud", ["nl-ams04.altare.global:25031"], indirect=True)
+def test_altare_upstream_is_exact_and_does_not_broaden_origins_or_auth(cloud):
+    _, client, _ = cloud
+    upstream = {"Host": "nl-ams04.altare.global:25031"}
+    assert client.get("/ready").status_code == 200
+    assert client.get("/ready", headers=upstream).status_code == 200
+    assert client.get("/ready", headers={
+        **upstream, "Origin": "https://amora.example",
+    }).status_code == 200
+    denied_origin = client.get("/ready", headers={
+        **upstream, "Origin": "https://nl-ams04.altare.global:25031",
+    })
+    assert denied_origin.status_code == 403
+    assert denied_origin.json()["detail"] == "origin denied"
+    assert client.get("/v1/operations/state", headers=upstream).status_code == 401
+    for denied in ("nl-ams04.altare.global", "nl-ams04.altare.global:25032",
+                   "other.altare.global:25031", "nl-ams04.altare.global.evil.example:25031"):
+        assert client.get("/ready", headers={
+            "Host": denied, "X-Forwarded-Host": upstream["Host"],
+        }).status_code == 400
+
+
+@pytest.mark.parametrize("value", [
+    "*.altare.global:25031",
+    "https://nl-ams04.altare.global:25031",
+    "nl-ams04.altare.global",
+    "nl-ams04.altare.global:0",
+    "nl-ams04.altare.global:65536",
+    "nl-ams04.altare.global:25031,other.altare.global:25031",
+    "other.example:25031",
+])
+def test_altare_upstream_configuration_rejects_non_exact_authorities(monkeypatch, value):
+    from amora.security import SecuritySettings
+
+    monkeypatch.setenv("AMORA_MODE", "cloud")
+    monkeypatch.setenv("AMORA_PUBLIC_ORIGINS", "https://amora.example")
+    monkeypatch.setenv("AMORA_ALTARE_UPSTREAM_AUTHORITY", value)
+    with pytest.raises(ValueError, match="AMORA_ALTARE_UPSTREAM_AUTHORITY"):
+        SecuritySettings.from_environment()
 
 
 def test_every_documented_private_endpoint_requires_auth_before_parsing(cloud):
