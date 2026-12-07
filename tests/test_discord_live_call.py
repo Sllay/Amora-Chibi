@@ -1,5 +1,7 @@
 import base64
 import json
+import logging
+from uuid import UUID
 from types import SimpleNamespace
 
 import httpx
@@ -60,7 +62,8 @@ def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_tra
     assert client.post(URL, json=payload(), headers=headers).status_code == 403
 
 
-def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch):
+def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=live_call.__name__)
     async def transcribe(self, received, *, duration_seconds):
         assert duration_seconds == 1.0
         assert received == ogg()
@@ -88,6 +91,23 @@ def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live
         assert response.headers["x-amora-pcm"] == "s16le/44100/1"
         assert response.headers["cache-control"] == "no-store"
         assert b"".join(response.iter_bytes()) == b"1122"
+
+    stage_fields = {
+        "discord_live_call_stt_result": "transcription_ms",
+        "discord_live_call_response_ready": "response_ms",
+        "discord_live_call_first_pcm": "fish_first_pcm_ms",
+    }
+    records = [r for r in caplog.records if r.name == live_call.__name__]
+    assert [r.message for r in records] == list(stage_fields)
+    trace_ids = {r.call_trace_id for r in records}
+    assert len(trace_ids) == 1
+    trace_id = trace_ids.pop()
+    assert UUID(hex=trace_id).version == 4
+    for record in records:
+        assert getattr(record, stage_fields[record.message]) >= 0
+        for sensitive in (OWNER, GUILD, CHANNEL, payload()["session_id"],
+                          "Oi Amora.", "Cheguei. Tudo bem?", TOKEN, payload()["opus_base64"]):
+            assert sensitive not in repr(vars(record))
 
 
 @pytest.mark.asyncio
