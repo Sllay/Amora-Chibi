@@ -190,4 +190,5 @@ def register_live_call_route(app, core, require_auth):
                 release()
 
         return StreamingResponse(chunks(), media_type="application/octet-stream",
-                                 headers={"Cache-Control": "no-store", "X-Amora-Pcm": "s16le/44100/1"})
+                                 headers={"Cache-Control": "no-store", "X-Amora-Pcm": "s16le/44100/1",
+                                          "X-Amora-Call-Trace-Id": trace_id})

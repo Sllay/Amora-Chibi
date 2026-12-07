@@ -140,9 +140,9 @@ export class DiscordVoicePilot {
         if (!valid()) return 'unavailable';
         session.dispose = attachLiveCall({
           session, actorId: command.actorId, valid, report: this.report, stop: () => this.stop(),
-          requestTurn: (audio, signal) => {
+          requestTurn: (audio, signal, onTraceId) => {
             if (!valid()) return null;
-            return this.requestTurn({ actorId: command.actorId, ...this.config, callSession, audio, signal });
+            return this.requestTurn({ actorId: command.actorId, ...this.config, callSession, audio, signal, onTraceId });
           },
         });
       }

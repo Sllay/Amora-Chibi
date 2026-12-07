@@ -37,22 +37,27 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
     current = turn;
     ignoredOwnSpeaking = false;
     let pcm, proc, iterator, onPlaying;
+    let traceId, firstPcmMs, firstPlaybackMs;
+    // Both durations share the worker's turn-start baseline, before signal detection.
+    const elapsedMs = () => Math.round(performance.now() - started);
     try {
       if (!await detectSignal(audio, turn.signal)) {
         if (allowed() && !turn.signal.aborted) report('DISCORD_CALL_NO_CLEAR_SIGNAL');
         return;
       }
       if (!allowed() || turn.signal.aborted) return;
-      pcm = await requestTurn(audio, turn.signal);
+      pcm = await requestTurn(audio, turn.signal, id => { traceId = id; });
       if (!pcm || !allowed() || turn.signal.aborted) return;
       iterator = pcm[Symbol.asyncIterator]();
       const first = await iterator.next();
       if (first.done || !allowed() || turn.signal.aborted) return;
+      if (first.value.byteLength) firstPcmMs = elapsedMs();
       const feed = async function* () {
         yield first.value;
         while (allowed() && !turn.signal.aborted) {
           const item = await iterator.next();
           if (item.done) return;
+          if (firstPcmMs === undefined && item.value.byteLength) firstPcmMs = elapsedMs();
           yield item.value;
         }
       };
@@ -76,7 +81,10 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
         turn.signal.addEventListener('abort', done, { once: true });
       });
       onPlaying = () => {
-        if (allowed() && !turn.signal.aborted) report('DISCORD_CALL_FIRST_PLAYBACK', Math.round(performance.now() - started));
+        if (allowed() && !turn.signal.aborted) {
+          firstPlaybackMs = elapsedMs();
+          report('DISCORD_CALL_FIRST_PLAYBACK', String(firstPlaybackMs));
+        }
       };
       player.once(driver.AudioPlayerStatus.Playing, onPlaying);
       player.play(resource);
@@ -93,6 +101,12 @@ export function attachLiveCall({ session, actorId, valid, requestTurn, report, s
         // The speaking event can trail the last packet because of speaker echo.
         if (onPlaying) nextAt = Math.max(nextAt, performance.now() + OUTPUT_TAIL_MS);
         current = null;
+      }
+      if (traceId) {
+        const fields = [`call_trace_id=${traceId}`];
+        if (firstPcmMs !== undefined) fields.push(`worker_first_pcm_ms=${firstPcmMs}`);
+        if (firstPlaybackMs !== undefined) fields.push(`worker_first_playback_ms=${firstPlaybackMs}`);
+        report('DISCORD_CALL_TURN_TIMING', fields.join(' '));
       }
     }
   }

@@ -90,6 +90,7 @@ def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live
         assert response.status_code == 200
         assert response.headers["x-amora-pcm"] == "s16le/44100/1"
         assert response.headers["cache-control"] == "no-store"
+        response_trace_id = response.headers["x-amora-call-trace-id"]
         assert b"".join(response.iter_bytes()) == b"1122"
 
     stage_fields = {
@@ -103,6 +104,7 @@ def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live
     assert len(trace_ids) == 1
     trace_id = trace_ids.pop()
     assert UUID(hex=trace_id).version == 4
+    assert response_trace_id == trace_id
     for record in records:
         assert getattr(record, stage_fields[record.message]) >= 0
         for sensitive in (OWNER, GUILD, CHANNEL, payload()["session_id"],
@@ -199,4 +201,6 @@ def test_unclear_transcript_never_reaches_conversation(live, core, monkeypatch):
     monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
     monkeypatch.setattr(core.cognition, "respond", no_cognition)
     client, headers = live
-    assert client.post(URL, json=payload(), headers=headers).status_code == 204
+    response = client.post(URL, json=payload(), headers=headers)
+    assert response.status_code == 204
+    assert "x-amora-call-trace-id" not in response.headers
