@@ -36,6 +36,14 @@ stop/start and redeploy. The worker does not bind an HTTP port; the
 supervisor derives its Core URL from the local Core port. It forwards signals
 to both processes and stops the app if either enabled process exits.
 
+If Altare's managed HTTPS proxy rewrites the request's `Host` to the
+allocation authority, independently verify the exact value reaching the app
+using an isolated test, then set `AMORA_ALTARE_UPSTREAM_AUTHORITY` to that
+single `*.altare.global` hostname **and matching port** (use the exact
+hostname, not a wildcard). Keep `AMORA_PUBLIC_ORIGINS` restricted to the
+real public HTTPS origin; do not put the allocation there or trust forwarded
+headers as a workaround. Reverify the authority if the allocation changes.
+
 ## Audit the saved private configuration
 
 Dispatch **Altare - audit combined config without applying** on reviewed

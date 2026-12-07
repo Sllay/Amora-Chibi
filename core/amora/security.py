@@ -28,6 +28,21 @@ CSP = (
 )
 
 
+def _altare_upstream_authority(value: str) -> str:
+    """Accept one exact Altare allocation authority, never a browser origin."""
+    value = value.strip().lower()
+    if not value:
+        return ""
+    match = re.fullmatch(
+        r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+altare\.global:"
+        r"([1-9][0-9]{0,4})",
+        value,
+    )
+    if len(value) > 253 or not match or int(match[1]) > 65535:
+        raise ValueError("AMORA_ALTARE_UPSTREAM_AUTHORITY must be one exact Altare hostname:port")
+    return value
+
+
 @lru_cache(maxsize=4)
 def _visual_engine_csp(html_path: str) -> str:
     """Grant only the checked-in inline JS of the public avatar laboratory.
@@ -90,6 +105,7 @@ class SecuritySettings:
     cloud: bool
     origins: frozenset[str]
     hosts: frozenset[str]
+    altare_upstream_authority: str = ""
 
     @classmethod
     def from_environment(cls, *, worker=False):
@@ -113,7 +129,13 @@ class SecuritySettings:
             "localhost",
             "::1",
         }
-        return cls(cloud, origins, frozenset(hosts))
+        # Altare's managed HTTPS proxy replaces Host with its allocation's
+        # hostname:port. This opt-in does not trust any forwarding headers
+        # and deliberately does not add that authority to allowed origins.
+        upstream = _altare_upstream_authority(
+            os.getenv("AMORA_ALTARE_UPSTREAM_AUTHORITY", "")
+        ) if cloud and not worker else ""
+        return cls(cloud, origins, frozenset(hosts), upstream)
 
 
 def token_equal(first: str, second: str) -> bool:
@@ -306,6 +328,7 @@ class SecurityMiddleware:
                 self.settings.cloud
                 and not self.worker
                 and parsed.hostname.lower() not in self.settings.hosts
+                and host.lower() != self.settings.altare_upstream_authority
             ):
                 return await respond(400, "untrusted host")
             supplied_origin = headers.get(b"origin")
