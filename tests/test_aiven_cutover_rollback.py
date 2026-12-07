@@ -1,7 +1,12 @@
 import base64
 from hashlib import sha256
 import unittest
+import sys
+from pathlib import Path
 from unittest.mock import patch
+
+# Core CI adds core/, not the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.ops import aiven_cutover_rollback as m
 
