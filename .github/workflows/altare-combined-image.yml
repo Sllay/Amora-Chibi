@@ -1,0 +1,69 @@
+name: Altare - combined Core and Discord image
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/altare/combined/**'
+      - 'tests/test_altare_combined.py'
+      - '.github/workflows/altare-combined-image.yml'
+      - 'Dockerfile'
+      - 'workers/discord/Dockerfile'
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type PACKAGE_ALTARE_COMBINED to publish this main SHA without deploying
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test staging guard and supervisor
+        run: python3 -m unittest discover -s tests -p test_altare_combined.py
+      - name: Build and smoke test the image without publishing
+        run: bash deploy/altare/combined/build-smoke.sh "$GITHUB_SHA"
+
+  package:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.confirmation == 'PACKAGE_ALTARE_COMBINED'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test staging guard and supervisor
+        run: python3 -m unittest discover -s tests -p test_altare_combined.py
+      - name: Build and smoke test before publishing
+        run: bash deploy/altare/combined/build-smoke.sh "$GITHUB_SHA"
+      - name: Publish only the exact main SHA to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          registry_image="ghcr.io/${GITHUB_REPOSITORY,,}-combined:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag "amora-combined:$GITHUB_SHA" "$registry_image"
+          docker push "$registry_image"
+          docker buildx imagetools inspect --raw "$registry_image" | python3 -c '
+          import json,sys
+          obj=json.load(sys.stdin)
+          assert obj.get("mediaType") in {"application/vnd.oci.image.manifest.v1+json","application/vnd.docker.distribution.manifest.v2+json"}
+          assert obj.get("config") and obj.get("layers") and not obj.get("manifests")
+          '
+          docker buildx imagetools inspect "$registry_image"
+          docker logout ghcr.io

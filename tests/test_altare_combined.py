@@ -1,0 +1,142 @@
+import http.server
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+
+PATH = Path(__file__).resolve().parents[1] / "deploy/altare/combined/supervisor.py"
+spec = importlib.util.spec_from_file_location("altare_combined_supervisor", PATH)
+bundle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bundle)
+
+
+def production(**extra):
+    return {
+        "AMORA_BUNDLE_MODE": "production",
+        "AMORA_BUNDLE_DISCORD_ACTIVATION": bundle.ACTIVATE,
+        "DISCORD_BOT_TOKEN": "synthetic-worker-credential",
+        "AMORA_MESSAGING_SERVICE_TOKEN": "m" * 32,
+        **extra,
+    }
+
+
+class BundleTest(unittest.TestCase):
+    def test_safe_default_and_activation(self):
+        port, core, worker = bundle.prepare({"SERVER_PORT": "9865", "AMORA_MODE": "local"})
+        self.assertEqual((port, core["PORT"], worker), (9865, "9865", None))
+        for env in (
+            {"DISCORD_BOT_TOKEN": "unexpected"},
+            {"AMORA_PG_PRODUCTION_APPROVAL": "unexpected"},
+            {"AMORA_BUNDLE_DISCORD_ACTIVATION": bundle.ACTIVATE},
+            {"AMORA_IMAGE_ENV_PRIVATE_KEY": "unexpected"},
+            {"PORT": "0"}, {"PORT": "12.3"},
+            production(AMORA_MODE="local"),
+            production(AMORA_BUNDLE_DISCORD_ACTIVATION=""),
+            production(AMORA_BUNDLE_DISCORD_ACTIVATION="yes"),
+            production(DISCORD_BOT_TOKEN=""),
+            production(AMORA_MESSAGING_SERVICE_TOKEN="short"),
+        ):
+            with self.subTest(keys=sorted(env)):
+                with self.assertRaises(bundle.ConfigError):
+                    bundle.prepare(env)
+
+    def test_only_core_gets_port_admin_database_and_provider_secrets(self):
+        _port, core, worker = bundle.prepare(production(
+            PORT="8080", SERVER_PORT="8081",
+            AMORA_SECRET_LOCAL_API_TOKEN="do-not-pass-to-worker",
+            AMORA_POSTGRES_DSN="do-not-pass-to-worker",
+            GROQ_API_KEY="do-not-pass-to-worker",
+            AMORA_CORE_URL="https://not-used.invalid",
+            AMORA_WORKER_HEALTH_PORT="8080",
+            AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED="1",
+        ))
+        self.assertNotIn("DISCORD_BOT_TOKEN", core)
+        self.assertEqual(worker["AMORA_CORE_URL"], "http://127.0.0.1:8080")
+        self.assertEqual(worker["AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED"], "1")
+        for key in ("PORT", "SERVER_PORT", "AMORA_WORKER_HEALTH_PORT",
+                    "AMORA_POSTGRES_DSN", "AMORA_SECRET_LOCAL_API_TOKEN", "GROQ_API_KEY"):
+            self.assertNotIn(key, worker)
+
+    def test_ready_requires_success_and_structured_state(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            status, result = 200, b'{"status":"ready","local_extra":true}'
+
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                self.send_response(self.status)
+                self.end_headers()
+                self.wfile.write(self.result)
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(bundle.ready(server.server_port))
+                Handler.status = 302
+                self.assertFalse(bundle.ready(server.server_port))
+                Handler.status, Handler.result = 200, b'{}'
+                self.assertFalse(bundle.ready(server.server_port))
+            finally:
+                server.shutdown()
+                worker.join(timeout=2)
+
+    def test_gateway_not_started_when_core_does_not_become_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "gateway"
+            worker = (sys.executable, "-c", f"open({str(marker)!r}, 'w').close()")
+            result = bundle.supervise(
+                production(), core_cmd=(sys.executable, "-c", "import time; time.sleep(30)"),
+                discord_cmd=worker, readiness=lambda _port: False,
+                stopping=lambda: False, timeout=0.1, interval=0.02,
+            )
+            self.assertEqual(result, 1)
+            self.assertFalse(marker.exists())
+
+    def test_worker_exit_reaps_core_after_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            status = path / "ready"
+            terminated = path / "terminated"
+            core = textwrap.dedent(f"""
+                from pathlib import Path
+                import signal, sys, time
+                def finish(*_args):
+                    Path({str(terminated)!r}).touch()
+                    sys.exit(0)
+                signal.signal(signal.SIGTERM, finish)
+                Path({str(status)!r}).touch()
+                time.sleep(30)
+            """)
+            result = bundle.supervise(
+                production(), core_cmd=(sys.executable, "-c", core),
+                discord_cmd=(sys.executable, "-c", "raise SystemExit(7)"),
+                readiness=lambda _port: status.is_file(),
+                stopping=lambda: False, timeout=2, interval=0.05,
+            )
+            self.assertEqual(result, 1)
+            self.assertTrue(terminated.is_file())
+
+    def test_staging_never_starts_a_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "gateway"
+            deadline = time.monotonic() + 0.2
+            result = bundle.supervise(
+                {"PATH": os.environ.get("PATH", "")},
+                core_cmd=(sys.executable, "-c", "import time; time.sleep(30)"),
+                discord_cmd=(sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"),
+                readiness=lambda _port: True, stopping=lambda: time.monotonic() >= deadline,
+                interval=0.02,
+            )
+            self.assertEqual(result, 0)
+            self.assertFalse(marker.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
