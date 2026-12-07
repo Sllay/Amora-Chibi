@@ -7,7 +7,7 @@ import binascii
 import os
 import logging
 from collections.abc import AsyncIterator
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, HTTPException, Request, Response
@@ -80,7 +80,7 @@ async def fish_pcm(core, client, text: str) -> AsyncIterator[bytes]:
                 yield chunk
 
 
-async def speak_turn(core, payload, text: str) -> AsyncIterator[bytes]:
+async def speak_turn(core, payload, text: str, *, trace_id: str) -> AsyncIterator[bytes]:
     # Keep the canonical Core response path, but do not create a text outbox
     # or a cross-device speech delivery. Never speak a draft: check the entire
     # final result so a protected literal split across clauses cannot leak.
@@ -91,7 +91,13 @@ async def speak_turn(core, payload, text: str) -> AsyncIterator[bytes]:
             session_id=f"DISCORD_OWNER_CALL:{payload.session_id}",
             metadata={"platform": "discord", "interaction_mode": "live_call"},
         )
+        loop = asyncio.get_running_loop()
+        reasoning_started = loop.time()
         plan = await core.cognition.respond(request, on_segment=None)
+        _LOG.info("discord_live_call_response_ready", extra={
+            "call_trace_id": trace_id,
+            "response_ms": round((loop.time() - reasoning_started) * 1000),
+        })
         speech = plan.speech_text.strip()
         display = plan.display_text.strip()
         if (not speech or len(speech) > VOICE_MAX_CHARS or not public_text_allowed(speech)
@@ -108,6 +114,7 @@ async def speak_turn(core, payload, text: str) -> AsyncIterator[bytes]:
             tail = data[n:]
             if n and total == 0:
                 _LOG.info("discord_live_call_first_pcm", extra={
+                    "call_trace_id": trace_id,
                     "model": FISH_S3_FREE_MODEL, "fish_first_pcm_ms":
                     round((asyncio.get_running_loop().time() - started) * 1000),
                 })
@@ -141,6 +148,8 @@ def register_live_call_route(app, core, require_auth):
         next_at = now + 1.5
         lease = active = object()
         lease_until = now + 36
+        # Per-turn correlation only: do not log the Discord IDs, session, or text.
+        trace_id = uuid4().hex
 
         def release():
             nonlocal active
@@ -154,6 +163,7 @@ def register_live_call_route(app, core, require_auth):
                 )
             text = transcript.text.strip()
             _LOG.info("discord_live_call_stt_result", extra={
+                "call_trace_id": trace_id,
                 "audio_ms": round(duration * 1000),
                 "transcription_ms": round((asyncio.get_running_loop().time() - started) * 1000),
                 "speech_accepted": bool(text),
@@ -171,13 +181,14 @@ def register_live_call_route(app, core, require_auth):
 
         async def chunks():
             try:
-                async for chunk in speak_turn(core, payload, text):
+                async for chunk in speak_turn(core, payload, text, trace_id=trace_id):
                     yield chunk
             except Exception as exc:
                 # Avoid including upstream URLs, payload, transcript or secrets.
-                _LOG.warning("discord_live_call_stream_failed", extra={"failure_type": type(exc).__name__})
+                _LOG.warning("discord_live_call_stream_failed", extra={"call_trace_id": trace_id, "failure_type": type(exc).__name__})
             finally:
                 release()
 
         return StreamingResponse(chunks(), media_type="application/octet-stream",
-                                 headers={"Cache-Control": "no-store", "X-Amora-Pcm": "s16le/44100/1"})
+                                 headers={"Cache-Control": "no-store", "X-Amora-Pcm": "s16le/44100/1",
+                                          "X-Amora-Call-Trace-Id": trace_id})

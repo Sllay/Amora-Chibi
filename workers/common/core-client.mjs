@@ -170,7 +170,7 @@ export class MessagingCoreClient {
       768 * 1024);
   }
 
-  discordCallTurn({ actorId, guildId, channelId, callSession, audio, signal }) {
+  discordCallTurn({ actorId, guildId, channelId, callSession, audio, signal, onTraceId }) {
     if (this.platform !== 'discord' || this.accountScope !== 'primary') throw new Error('DISCORD_CALL_PLATFORM_REQUIRED');
     const token = this.token;
     const url = `${this.baseUrl}/v1/messaging/worker/discord-call-turn`;
@@ -189,6 +189,11 @@ export class MessagingCoreClient {
       if (!response.ok || response.headers.get('x-amora-pcm') !== 's16le/44100/1' || !response.body) {
         await response.body?.cancel();
         throw new Error('DISCORD_CALL_STREAM_INVALID');
+      }
+      // Optional metadata from Core, separate from the PCM stream and authorization.
+      const traceId = response.headers.get('x-amora-call-trace-id');
+      if (traceId?.length === 32 && /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/.test(traceId)) {
+        onTraceId?.(traceId);
       }
       let received = 0;
       for await (const chunk of response.body) {

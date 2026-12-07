@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
+import { MessagingCoreClient } from '../workers/common/core-client.mjs';
 import { discordAmoraCommandDefinition, parseDiscordAmoraInteraction } from '../workers/discord/commands.mjs';
 import { DiscordWorker } from '../workers/discord/worker.mjs';
 import { DiscordVoicePilot, discordVoicePilotConfig, loadDiscordVoiceDriver } from '../workers/discord/voice-call.mjs';
@@ -22,6 +23,27 @@ const env = {
 };
 const config = { guildId, channelId, ownerId };
 const joined = { user_id: botId, guild_id: guildId, channel_id: channelId, self_deaf: true, self_mute: true };
+const callTraceId = '0123456789ab4def8123456789abcdef';
+const callCore = new MessagingCoreClient({ baseUrl: 'https://core.example',
+  token: 'messaging-fixture-very-long-token-not-secret', platform: 'discord' });
+
+test('call PCM streams with no marker and ignores malformed markers', async t => {
+  const pcm = Buffer.from([1, 0, 2, 0]);
+  let traceHeader;
+  t.mock.method(globalThis, 'fetch', async () => new Response(pcm, {
+    headers: { 'x-amora-pcm': 's16le/44100/1',
+      ...(traceHeader === undefined ? {} : { 'x-amora-call-trace-id': traceHeader }) },
+  }));
+  for (const marker of [undefined, ownerId, callTraceId.replace('4def', '1def'), `${callTraceId}, ${callTraceId}`]) {
+    traceHeader = marker;
+    const chunks = [];
+    for await (const chunk of callCore.discordCallTurn({ actorId: ownerId, guildId, channelId,
+      callSession: 'fixture-session', audio: Buffer.alloc(2), signal: new AbortController().signal,
+      onTraceId: () => assert.fail('Absent or invalid marker must not be forwarded'),
+    })) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), pcm);
+  }
+});
 
 // Exercise the production Ogg decode path with audio and a quiet lead-in.
 function syntheticOpus(kind = 'signal') {
@@ -356,16 +378,21 @@ test('live command is an explicit guild-only opt-in, distinct from DM notes and 
   assert.match(discordAmoraCommandDefinition({ voicePilot: true, live: true }).options[0].choices.at(-1).name, /Groq/);
 });
 
-test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', async t => {
+test('live starts only with a complete solo roster, forwards owner Opus, exits on third party', { timeout: 5000 }, async t => {
   const frames = syntheticOpus();
   if (!frames) return t.skip('Requires FFmpeg');
   const { PassThrough } = await import('node:stream');
   let drained;
   const gotAudio = new Promise(resolve => { drained = resolve; });
-  const c = makeCase({ live: true, requestTurn: ({ actorId, audio, signal }) => {
+  let reportTiming;
+  const timing = new Promise(resolve => { reportTiming = resolve; });
+  const c = makeCase({ live: true, report: (event, detail) => {
+    if (event === 'DISCORD_CALL_TURN_TIMING') reportTiming(detail);
+  }, requestTurn: ({ actorId, audio, signal, onTraceId }) => {
     assert.equal(actorId, ownerId);
     assert.equal(audio.subarray(0, 4).toString(), 'OggS');
     assert.equal(signal.aborted, false);
+    onTraceId(callTraceId);
     drained(signal);
     return (async function* () { await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); })();
   } });
@@ -403,6 +430,7 @@ test('live starts only with a complete solo roster, forwards owner Opus, exits o
   assert.equal(driver.seen.destroys, 1);
   assert.equal(speaking.listenerCount('start'), 0);
   assert.equal(wire[1].d.channel_id, null);
+  assert.equal(await timing, `call_trace_id=${callTraceId}`);
   pilot.resetGateway();
   assert.equal(await attempt(), 'unavailable');
 });
@@ -525,7 +553,7 @@ test('live PCM playback survives a microphone speaking event during the response
 
 test('native live player finishes the later audio after a 350 ms stream gap', {
   skip: process.env.AMORA_DAVE_NATIVE_SMOKE !== '1',
-}, async () => {
+}, async t => {
   const { PassThrough } = await import('node:stream');
   const { attachLiveCall } = await import('../workers/discord/live-call-session.mjs');
   const native = await loadDiscordVoiceDriver();
@@ -534,6 +562,19 @@ test('native live player finishes the later audio after a 350 ms stream gap', {
   let audibleFrames = 0, played, idle, failed = false;
   const started = new Promise(resolve => { played = resolve; });
   const done = new Promise(resolve => { idle = resolve; });
+  let reportTiming;
+  const timing = new Promise(resolve => { reportTiming = resolve; });
+  async function* streamPcm() {
+    const pcm = Buffer.alloc(Math.round(44100 * 0.23) * 2);
+    for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
+    yield pcm;
+    await started;
+    await sleep(500); // 230 ms of content, then a deliberate network stall.
+    yield pcm;
+  }
+  t.mock.method(globalThis, 'fetch', async () => new Response(Readable.toWeb(Readable.from(streamPcm())), {
+    headers: { 'x-amora-pcm': 's16le/44100/1', 'x-amora-call-trace-id': callTraceId },
+  }));
   const connection = {
     state: { status: native.VoiceConnectionStatus.Ready },
     receiver: { speaking, subscribe: () => input },
@@ -550,27 +591,28 @@ test('native live player finishes the later audio after a 350 ms stream gap', {
       return player;
     } }, connection },
     actorId: ownerId, valid: () => true,
-    report: event => { if (event === 'DISCORD_CALL_FIRST_PLAYBACK') played(); },
-    stop: () => { failed = true; idle(); },
-    requestTurn: async function* () {
-      const pcm = Buffer.alloc(Math.round(44100 * 0.23) * 2);
-      for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.trunc(8000 * Math.sin(i * 0.12)), i * 2);
-      yield pcm;
-      await started;
-      await sleep(500); // 230 ms of content, then a deliberate network stall.
-      yield pcm;
+    report: (event, detail) => {
+      if (event === 'DISCORD_CALL_FIRST_PLAYBACK') played();
+      if (event === 'DISCORD_CALL_TURN_TIMING') reportTiming(detail);
     },
+    stop: () => { failed = true; idle(); },
+    requestTurn: (audio, signal, onTraceId) => callCore.discordCallTurn({
+      actorId: ownerId, guildId, channelId, callSession: 'fixture-session', audio, signal, onTraceId,
+    }),
   });
   let timer;
   try {
     speaking.emit('start', ownerId);
     for (const frame of syntheticOpus()) input.write(frame);
     input.end();
-    await Promise.race([done, new Promise((_, reject) => {
+    const [, detail] = await Promise.race([Promise.all([done, timing]), new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('native playback did not drain')), 3500);
     })]);
     assert.equal(failed, false);
     assert.ok(audibleFrames >= 20, `expected both audio sections, got ${audibleFrames} frames`);
+    const fields = detail.match(new RegExp(`^call_trace_id=${callTraceId} worker_first_pcm_ms=(\\d+) worker_first_playback_ms=(\\d+)$`));
+    assert.ok(fields, detail);
+    assert.ok(Number(fields[2]) >= Number(fields[1]));
   } finally { clearTimeout(timer); cleanup(); }
 });
 
