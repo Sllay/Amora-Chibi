@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from amora.audio.stt import GroqWhisperSTT, SttError
+from amora.audio.stt import GroqWhisperSTT, SttCredentialsError, SttError, SttRateLimitedError
 from amora.cognition import CognitiveRequest
 from amora.conversation.models import SpeechUtterance
 from amora.events import PrivacyScope
@@ -172,9 +172,21 @@ def register_live_call_route(app, core, require_auth):
             if not text or len(text) > 1000 or not public_text_allowed(text) or not audience_text_allowed(text):
                 release()
                 return Response(status_code=204, headers={"Cache-Control": "no-store"})
-        except (TimeoutError, SttError):
+        except (TimeoutError, SttError) as exc:
             release()
-            raise HTTPException(503, "DISCORD_LIVE_CALL_STT_UNAVAILABLE") from None
+            reason = (
+                "quota" if isinstance(exc, SttRateLimitedError)
+                else "credentials" if isinstance(exc, SttCredentialsError)
+                else "timeout" if isinstance(exc, TimeoutError) or isinstance(exc.__cause__, httpx.TimeoutException)
+                else "provider"
+            )
+            upstream = exc.__cause__.response.status_code if isinstance(exc.__cause__, httpx.HTTPStatusError) else None
+            _LOG.warning("discord_live_call_stt_unavailable", extra={
+                "call_trace_id": trace_id, "stt_failure": reason, "stt_upstream_status": upstream,
+                "transcription_ms": round((asyncio.get_running_loop().time() - started) * 1000),
+            })
+            raise HTTPException(503, "DISCORD_LIVE_CALL_STT_UNAVAILABLE",
+                                headers={"X-Amora-Call-Trace-Id": trace_id}) from None
         except BaseException:
             release()
             raise

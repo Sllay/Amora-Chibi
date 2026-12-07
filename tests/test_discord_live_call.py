@@ -204,3 +204,20 @@ def test_unclear_transcript_never_reaches_conversation(live, core, monkeypatch):
     response = client.post(URL, json=payload(), headers=headers)
     assert response.status_code == 204
     assert "x-amora-call-trace-id" not in response.headers
+
+
+def test_stt_unavailable_records_category_and_releases_call_turn(live, monkeypatch, caplog):
+    from amora.audio.stt import SttRateLimitedError
+
+    async def rate_limited(*args, **kwargs):
+        raise SttRateLimitedError("test-only private error", retry_after="100")
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", rate_limited)
+    client, headers = live
+    response = client.post(URL, json=payload(), headers=headers)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "DISCORD_LIVE_CALL_STT_UNAVAILABLE"}
+    records = [r for r in caplog.records if r.message == "discord_live_call_stt_unavailable"]
+    assert len(records) == 1 and records[0].stt_failure == "quota"
+    assert records[0].call_trace_id == response.headers["x-amora-call-trace-id"]
+    assert "test-only private error" not in caplog.text

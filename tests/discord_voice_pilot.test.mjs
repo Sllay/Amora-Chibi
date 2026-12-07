@@ -699,3 +699,81 @@ test('real worker create path admits only new direct commands by the configured 
   assert.deepEqual(called, ['call_follow', 'call_leave']);
   assert.equal(regular.length, 3);
 });
+
+test('typed call failure drops a turn; revoked authorization still disconnects', { timeout: 6000 }, async t => {
+  const { attachLiveCall } = await import('../workers/discord/live-call-session.mjs');
+  const { PassThrough } = await import('node:stream');
+  const { once } = await import('node:events');
+  const speaking = new EventEmitter();
+  const events = new EventEmitter();
+  const timings = [];
+  const player = Object.assign(new EventEmitter(), {
+    state: { status: 'idle' }, stop() {},
+    play(stream) {
+      stream.once('data', () => {
+        this.state.status = 'playing';
+        this.emit('playing');
+      });
+      stream.once('end', () => {
+        this.state.status = 'idle';
+        this.emit('idle');
+      });
+      stream.resume();
+    },
+  });
+  let input, status = 503, stopped = 0, requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    const pcm = Buffer.alloc(44_100);
+    return new Response(status === 200 ? pcm : 'test-only response body, must not get logged', {
+      status, headers: { 'x-amora-call-trace-id': callTraceId, 'x-amora-pcm': 's16le/44100/1' },
+    });
+  });
+  const cleanup = attachLiveCall({
+    session: {
+      connection: { receiver: { speaking, subscribe: () => (input = new PassThrough()) },
+        subscribe: () => ({ unsubscribe() {} }) },
+      driver: { NoSubscriberBehavior: { Stop: 'stop' }, EndBehaviorType: { AfterSilence: 1 },
+        createAudioPlayer: () => player, createAudioResource: stream => stream,
+        StreamType: { OggOpus: 'ogg' }, AudioPlayerStatus: { Playing: 'playing', Idle: 'idle' } },
+    }, actorId: ownerId, valid: () => true, detectSignal: async () => true,
+    requestTurn: (audio, signal, onTraceId) => callCore.discordCallTurn({
+      actorId: ownerId, guildId, channelId, callSession: 'fixture-session', audio, signal, onTraceId,
+    }),
+    report: (event, detail) => {
+      if (event === 'DISCORD_CALL_TURN_TIMING') timings.push(detail);
+      events.emit(event, detail);
+    },
+    stop: () => { stopped++; cleanup(); },
+  });
+  const speak = () => {
+    speaking.emit('start', ownerId);
+    const packet = Buffer.from([0xf8, 0xff, 0xfe]);
+    for (let i = 0; i < 20; i++) input.write(packet);
+    input.end();
+  };
+  try {
+    const retryable = once(events, 'DISCORD_CALL_LIVE_TURN_FAILED');
+    speak();
+    assert.deepEqual(await retryable, ['stage=core_first_pcm http_status=503']);
+    assert.equal(stopped, 0);
+    assert.equal(speaking.listenerCount('start'), 1);
+    await sleep(2100);
+    status = 200;
+    const playback = once(events, 'DISCORD_CALL_FIRST_PLAYBACK');
+    const recovered = once(events, 'DISCORD_CALL_TURN_TIMING');
+    speak();
+    assert.match((await playback)[0], /^\d+$/);
+    assert.match((await recovered)[0], /worker_first_pcm_ms=\d+ worker_first_playback_ms=\d+$/);
+    assert.equal(requests, 2);
+    assert.equal(stopped, 0);
+    assert.equal(timings[0], `call_trace_id=${callTraceId}`);
+    await sleep(550);
+    const denied = once(events, 'DISCORD_CALL_LIVE_TURN_FAILED');
+    status = 403;
+    speak();
+    assert.deepEqual(await denied, ['stage=core_first_pcm http_status=403']);
+    assert.equal(stopped, 1);
+    assert.equal(speaking.listenerCount('start'), 0);
+  } finally { if (!stopped) cleanup(); }
+});
