@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import struct
 import zlib
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
 from amora.app import AmoraCore
@@ -393,6 +395,51 @@ async def test_owner_dm_uses_real_sticker_pixels_without_enabling_group(core, mo
     assert "olhos arregalados" in result.outbound[0].text
     assert primary.calls[0][0].content_base64 == PNG
     assert primary.calls[0][1] == DM_PROMPT
+
+
+@pytest.mark.parametrize("current", [True, False])
+async def test_dm_sticker_description_follows_pixels_with_same_native_id(core, monkeypatch, current):
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", "1")
+    monkeypatch.setenv("AMORA_DISCORD_IMAGE_VISION", "1")
+
+    class PixelPrimary(Primary):
+        async def analyze(self, image, prompt):
+            result = await super().analyze(image, prompt)
+            with Image.open(io.BytesIO(base64.b64decode(image.content_base64))) as decoded:
+                color = {(255, 0, 0): "vermelho", (0, 0, 255): "azul"}[decoded.getpixel((0, 0))]
+            return result | {"description": f"Um quadrado {color}."}
+
+    primary = PixelPrimary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+    for index, (rgb, color) in enumerate([((255, 0, 0), "vermelho"), ((0, 0, 255), "azul")]):
+        pixels = io.BytesIO()
+        Image.new("RGB", (8, 8), rgb).save(pixels, format="PNG")
+        data = dm_packet(core, current=current)
+        data["message_id"] = str(int(QUESTION) + 10 + 2 * index)
+        asset = data["current_sticker" if current else "quoted_sticker"]
+        if current:
+            asset["source_message_id"] = data["message_id"]
+        else:
+            data["reply_to_message_id"] = str(int(data["message_id"]) - 1)
+            asset["source_message_id"] = data["reply_to_message_id"]
+        asset["image"]["content_base64"] = base64.b64encode(pixels.getvalue()).decode("ascii")
+        result = await core.messaging.receive(InboundMessage.model_validate(data))
+        assert f"Um quadrado {color}." in result.outbound[0].text
+    assert [image.attachment_id for image, _ in primary.calls] == [STICKER, STICKER]
+
+
+@pytest.mark.parametrize("current", [True, False])
+async def test_dm_lottie_without_render_abstains_without_vision(core, monkeypatch, current):
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", "1")
+    primary = Primary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+    data = dm_packet(core, current=current, image=False)
+    data["current_sticker" if current else "quoted_sticker"]["format_type"] = 3
+    if current:
+        data["expressions"][0]["format_type"] = 3
+    result = await core.messaging.receive(InboundMessage.model_validate(data))
+    assert result.outbound[0].text == (NO_VIEW_CURRENT if current else NO_VIEW)
+    assert not primary.calls
 
 
 @pytest.mark.asyncio

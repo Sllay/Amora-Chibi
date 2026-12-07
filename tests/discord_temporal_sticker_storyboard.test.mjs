@@ -50,13 +50,12 @@ function animatedPngFixture() {
     fctl.writeUInt16BE(10, 20);
     fctl.writeUInt16BE(100, 22);
     chunks.push(pngChunk('fcTL', fctl));
-    const color = [
-      [220, 0, 0, 255],
-      [0, 200, 0, 255],
-      [0, 0, 230, 255],
-      [230, 210, 0, 255],
-    ][frame];
-    const scanline = Buffer.from([0, ...color, ...color]);
+    // A green marker enters on the left, crosses to the right, then leaves.
+    const background = [255, 255, 255, 255];
+    const marker = [0, 200, 0, 255];
+    const scanline = Buffer.from([
+      0, ...(frame === 1 ? marker : background), ...(frame === 2 ? marker : background),
+    ]);
     const compressed = deflateSync(Buffer.concat([scanline, scanline]));
     if (frame === 0) {
       chunks.push(pngChunk('IDAT', compressed));
@@ -74,6 +73,18 @@ const sources = [
   { bytes: GIF, formatType: 4, mime: 'image/gif' },
   { bytes: APNG, formatType: 2, mime: 'image/png' },
 ];
+
+test('Lottie is reported as unsupported without fetching or attaching image bytes', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = () => assert.fail('Lottie must not be fetched for visual analysis');
+    assert.deepEqual(await nativeQuotedStickerImage({
+      sticker_id: '100000000000000006', format_type: 3,
+    }), { stage: 'LOTTIE_UNSUPPORTED' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('strict GIF/APNG parser verifies complete four-frame native source', () => {
   for (const media of sources) assert.equal(animationFrameCount(media), 4);
@@ -128,13 +139,28 @@ try {
   ffmpegAvailable = true;
 } catch { /* CI may run on a host without the worker's Docker dependencies. */ }
 
-test('real ffmpeg transforms GIF and APNG into a genuine 480x480 temporal PNG',
+test('real ffmpeg preserves movement across the middle tiles in GIF and APNG',
   { skip: !ffmpegAvailable }, async () => {
     for (const media of sources) {
       const result = await renderTemporalStoryboard(media);
       assert(result.bytes.length > 100);
       assert.equal(result.bytes.readUInt32BE(16), 480);
       assert.equal(result.bytes.readUInt32BE(20), 480);
+      const pixels = execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-frames:v', '1',
+        '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+      ], { input: result.bytes, timeout: 5000 });
+      const pixel = (x, y) => [...pixels.subarray((y * 480 + x) * 3, (y * 480 + x) * 3 + 3)];
+      if (media.formatType === 4) {
+        // The red shape passes through the center only in the two middle frames.
+        assert.deepEqual([pixel(120, 120), pixel(360, 120), pixel(120, 360), pixel(360, 360)],
+          [[255, 255, 255], [255, 0, 0], [255, 0, 0], [255, 255, 255]]);
+      } else {
+        assert.deepEqual([pixel(10, 120), pixel(250, 120), pixel(10, 360), pixel(250, 360)],
+          [[255, 255, 255], [0, 200, 0], [255, 255, 255], [255, 255, 255]]);
+        assert.deepEqual([pixel(230, 120), pixel(470, 120), pixel(230, 360), pixel(470, 360)],
+          [[255, 255, 255], [255, 255, 255], [0, 200, 0], [255, 255, 255]]);
+      }
     }
   });
 
