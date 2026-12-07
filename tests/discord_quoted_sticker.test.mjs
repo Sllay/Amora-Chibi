@@ -209,8 +209,8 @@ test('Gateway accepts literal Amora with exactly current or cited PNG without fa
     remoteProcessingAllowed: true,
   });
   worker.botUserId = ids.bot;
-  const cited = { ...packet(), type: 19, mentions: [], content: 'Amora, vê essa figurinha?' };
-  const same = { ...cited, id: ids.original, type: 0, content: '  Amora qual é a expressão desta figurinha?',
+  const cited = { ...packet(), type: 19, mentions: [], content: 'Amora, o que tu vê nessa figurinha?' };
+  const same = { ...cited, id: ids.original, type: 0, content: '  Amora, o que você vê nesta figurinha?',
     message_reference: undefined, referenced_message: undefined, sticker_items: cited.referenced_message.sticker_items };
   const requests = [];
   globalThis.fetch = async (url) => {
@@ -236,6 +236,7 @@ test('Gateway accepts literal Amora with exactly current or cited PNG without fa
       { content: 'Eu perguntei a Amora sobre a expressão da figurinha' },
       { content: 'Amorax vê essa figurinha' },
       { content: 'Amora, obrigada pela figurinha!' },
+      { content: 'Amora, o que tu vêem nessa figurinha?' },
       { mentions: [{ id: ids.original }] },
       { referenced_message: { ...cited.referenced_message, author: { id: ids.original } } },
       { sticker_items: cited.referenced_message.sticker_items },
