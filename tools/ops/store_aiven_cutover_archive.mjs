@@ -17,6 +17,7 @@ const codes = new Set([
   'AIVEN_PRIVATE_STORE_JOB_ID_INVALID', 'AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED',
   'AIVEN_PRIVATE_STORE_OBSERVABILITY_FORBIDDEN', 'AIVEN_PRIVATE_STORE_OBSERVABILITY_HTTP_ERROR',
   'AIVEN_PRIVATE_STORE_JOB_POD_TIMEOUT', 'AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH',
+  'AIVEN_PRIVATE_STORE_JOB_RUN_NAME_UNVERIFIED',
   'AIVEN_PRIVATE_STORE_UPLOAD_FAILED',
   'AIVEN_PRIVATE_STORE_HASH_MISMATCH',
 ]);
@@ -56,9 +57,10 @@ async function store() {
   try {
     let ok = false;
     let instanceName;
+    let verifiedRunName;
     const deadline = Date.now() + 65000;
     while (!instanceName && Date.now() < deadline) {
-      const check = await fetch(base.replace(/runs$/, 'containers') + '?runId=' + encodeURIComponent(run), {
+      const check = await fetch(base.replace(/runs$/, 'containers') + '?per_page=50&page=1&runId=' + encodeURIComponent(run), {
         headers, redirect, signal: AbortSignal.timeout(10000),
       });
       if ([401, 403].includes(check.status)) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_FORBIDDEN');
@@ -68,12 +70,32 @@ async function store() {
       }
       if (!check.ok) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_HTTP_ERROR');
       const data = (await check.json()).data;
-      // The API can briefly return no run metadata while scheduling the new Job.
-      // Wait for positively verified identity; never transfer to a different pod.
-      if (data?.runId && data.runId !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH');
-      if (data?.runId === run && Array.isArray(data.containers)) {
-        const pods = data.containers.filter(x => x.status === 'TASK_RUNNING'
-          && /^pcs4c-recovery-[a-z0-9-]{1,80}$/.test(x.name));
+      // Some Northflank responses omit runId even on the filtered request.
+      // Confirm the exact UUID and run name through the independent details
+      // route, then accept only that run's unique running container by name.
+      if (data?.runId != null && data.runId !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH');
+      if (Array.isArray(data?.containers) && data.containers.some(x => x?.status === 'TASK_RUNNING')) {
+        if (!verifiedRunName) {
+          const details = await fetch(base + '/' + encodeURIComponent(run), {
+            headers, redirect, signal: AbortSignal.timeout(10000),
+          });
+          if ([401, 403].includes(details.status)) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_FORBIDDEN');
+          if ([404, 409, 425, 429, 503].includes(details.status)) {
+            await sleep(3000);
+            continue;
+          }
+          if (!details.ok) throw Error('AIVEN_PRIVATE_STORE_OBSERVABILITY_HTTP_ERROR');
+          const actual = (await details.json()).data;
+          if (actual?.id !== run) throw Error('AIVEN_PRIVATE_STORE_JOB_RUN_MISMATCH');
+          if (typeof actual.runName !== 'string' || !/^pcs4c-recovery-[a-z0-9]{24}$/.test(actual.runName)) {
+            throw Error('AIVEN_PRIVATE_STORE_JOB_RUN_NAME_UNVERIFIED');
+          }
+          verifiedRunName = actual.runName;
+        }
+        const pods = data.containers.filter(x => x?.status === 'TASK_RUNNING'
+          && typeof x.name === 'string'
+          && x.name.startsWith(verifiedRunName + '-')
+          && /^[a-z0-9]{5,12}$/.test(x.name.slice(verifiedRunName.length + 1)));
         if (pods.length > 1) throw Error('AIVEN_PRIVATE_STORE_JOB_POD_UNVERIFIED');
         if (pods.length === 1) instanceName = pods[0].name;
       }
