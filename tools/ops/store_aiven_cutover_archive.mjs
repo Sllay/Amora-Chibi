@@ -110,7 +110,54 @@ async function store() {
   }
 }
 
-try { await store(); }
+// Owner-triggered, read-only probe of the existing recovery job. Never emit
+// UUIDs, pod names, response bodies, credentials, logs, or file contents.
+async function diagnose() {
+  if (!token) throw Error('AIVEN_PRIVATE_STORE_INPUT_INVALID');
+  const base = 'https://api.northflank.com/v1/projects/default/jobs/pcs4c-recovery';
+  const get = async (path) => {
+    const response = await fetch(base + path, {
+      headers: {Authorization: 'Bearer ' + token},
+      redirect: 'error', signal: AbortSignal.timeout(12000),
+    });
+    let metadata;
+    if (response.ok) {
+      try { metadata = await response.json(); } catch { /* HTTP status remains available */ }
+    }
+    return {status: response.status, data: metadata?.data};
+  };
+  const listing = await get('/runs?per_page=5&page=1');
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  const jobRun = /^pcs4c-recovery-[a-z0-9-]{1,80}$/;
+  const recent = Array.isArray(listing.data?.runs) ? listing.data.runs[0] : undefined;
+  console.log('AIVEN_RECOVERY_DIAG_RUN_LIST', listing.status,
+    Boolean(recent && uuid.test(recent.id) && jobRun.test(recent.runName)));
+  if (!recent || !uuid.test(recent.id) || !jobRun.test(recent.runName)) {
+    throw Error('AIVEN_PRIVATE_STORE_JOB_ID_INVALID');
+  }
+  const details = await get('/runs/' + encodeURIComponent(recent.id));
+  console.log('AIVEN_RECOVERY_DIAG_RUN_DETAILS', details.status, details.data?.id === recent.id,
+    details.data?.runName === recent.runName);
+  const inspect = async (label, path) => {
+    const query = await get(path);
+    const containers = Array.isArray(query.data?.containers) ? query.data.containers : [];
+    const bound = containers.filter(x => typeof x?.name === 'string'
+      && x.name.startsWith(recent.runName + '-') && jobRun.test(x.name));
+    const knownStatus = new Set(['TASK_RUNNING', 'TASK_STARTING', 'TASK_STAGING',
+      'TASK_KILLING', 'TASK_KILLED', 'TASK_FAILED', 'TASK_FINISHED']);
+    const statuses = [...new Set(bound.map(x => knownStatus.has(x.status) ? x.status : 'OTHER'))].sort();
+    console.log(label, query.status, query.data?.runId === recent.id,
+      Boolean(query.data?.runId), Array.isArray(query.data?.containers),
+      containers.length, bound.length, statuses.join(',') || 'NONE');
+  };
+  await inspect('AIVEN_RECOVERY_DIAG_FILTERED', '/containers?per_page=50&page=1&runId=' + encodeURIComponent(recent.id));
+  await inspect('AIVEN_RECOVERY_DIAG_UNFILTERED', '/containers?per_page=50&page=1');
+}
+
+try {
+  if (process.env.AMORA_RECOVERY_DIAGNOSTIC === '1') await diagnose();
+  else await store();
+}
 catch (error) {
   console.log(codes.has(error?.message) ? error.message : 'AIVEN_PRIVATE_STORE_FAILED');
   process.exitCode = 2;
