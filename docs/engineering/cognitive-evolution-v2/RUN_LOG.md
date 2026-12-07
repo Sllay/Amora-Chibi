@@ -793,3 +793,10 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
 - A regressão falhou antes do ajuste. Depois, passaram 37 testes Node e 93
   Python, com Gateway, CDN e provedor simulados e FFmpeg local. Revisão em
   rascunho. A causa do incidente no Discord depende de evidência operacional.
+
+- Complemento no PR #450: o formato coloquial com infinitivo após o vocativo
+  também falhava no worker e no Core, tanto para figurinha atual quanto
+  citada. Os dois reconhecedores agora incluem esse verbo no padrão direto.
+  As fixtures cobrem texto sem vocativo, flag desligada, ausência de
+  consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
+  Python com dados sintéticos.

@@ -8,7 +8,7 @@ const SUBJECT = /\b(?:figurinha|sticker|adesivo)s?\b/iu;
 const VISUAL = /\b(?:express[aã]o|carinha|cara|rosto|descrev[ea]|descrever|o que (?:voc[eê]|tu) v[êe])(?![\p{L}\p{N}_])/iu;
 
 // Keep this explicit wording aligned with the Core matcher.
-const DIRECT_VISUAL = /^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece) +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$/iu;
+const DIRECT_VISUAL = /^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|ver|olha|olhe|o que aparece) +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$/iu;
 const visualRequest = (content = '') => SUBJECT.test(content) && (VISUAL.test(content) || DIRECT_VISUAL.test(content.trim()));
 const DM_VISUAL = /^(?:amora[ ,:]+)?(?:o que (?:voc[eê]|tu) v[êe]|o que aparece|o que tem|(?:consegue|tu consegue|você consegue) ver)(?: +(?:aqui|isso|nessa figurinha|nesta figurinha|essa figurinha))?[ ?!.]*$/iu;
 const dmVisual = content => visualRequest(content) || DM_VISUAL.test(content.trim());

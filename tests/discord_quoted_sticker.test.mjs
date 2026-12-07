@@ -197,7 +197,7 @@ test('one current native sticker binds a direct mention and a verified reply wit
   }
 });
 
-test('Gateway accepts literal Amora with exactly current or cited PNG without fabricating a ping', async () => {
+test('Gateway accepts literal Amora with exactly current or cited PNG without fabricating a ping', async (t) => {
   const flags = ['AMORA_DISCORD_QUOTED_STICKER_VISION', 'AMORA_DISCORD_CURRENT_STICKER_VISION'];
   const prior = flags.map(flag => process.env[flag]);
   const fetchBefore = globalThis.fetch;
@@ -232,6 +232,27 @@ test('Gateway accepts literal Amora with exactly current or cited PNG without fa
       assert.equal(inbound[index].reply_to_amora, false);
       assert.equal(inbound[index][field].image.content_base64, bytes.toString('base64'));
     }
+    for (const [index, [field, message]] of [
+      ['quoted_sticker', cited], ['current_sticker', same],
+    ].entries()) {
+      await t.test(`infinitive ver with ${field}`, async () => {
+        const content = 'Amora ver essa figurinha';
+        const send = (offset, text) => worker.handleMessageCreate({
+          ...message, id: String(100000000000000050n + BigInt(index * 3 + offset)), content: text,
+        });
+        const downloads = requests.length;
+        process.env[flags[0]] = '0';
+        await send(0, content);
+        assert.equal(inbound.at(-1)[field], undefined);
+        process.env[flags[0]] = '1';
+        await send(1, 'ver essa figurinha');
+        assert.equal(inbound.at(-1)[field], undefined);
+        assert.equal(requests.length, downloads);
+        await send(2, content);
+        assert.equal(inbound.at(-1)[field]?.image.content_base64, bytes.toString('base64'));
+        assert.equal(requests.length, downloads + 1);
+      });
+    }
     for (const [i, patch] of [
       { content: 'Eu perguntei a Amora sobre a expressão da figurinha' },
       { content: 'Amorax vê essa figurinha' },
@@ -245,7 +266,7 @@ test('Gateway accepts literal Amora with exactly current or cited PNG without fa
       assert.equal(inbound.at(-1).quoted_sticker, undefined);
       assert.equal(inbound.at(-1).current_sticker, undefined);
     }
-    assert.deepEqual(requests, Array(2).fill('https://cdn.discordapp.com/stickers/' + ids.asset + '.png'));
+    assert.deepEqual(requests, Array(4).fill('https://cdn.discordapp.com/stickers/' + ids.asset + '.png'));
   } finally {
     for (const [i, flag] of flags.entries()) {
       if (prior[i] === undefined) delete process.env[flag];

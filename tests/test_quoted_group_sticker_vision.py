@@ -310,6 +310,7 @@ async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallbac
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["quoted", "current"])
+@pytest.mark.parametrize("caption", [None, "Amora ver essa figurinha"], ids=["accented", "infinitive"])
 @pytest.mark.parametrize("actor,remote,flag,allowed", [
     (OWNER, True, "1", True),
     (OWNER, False, "1", False),
@@ -317,7 +318,7 @@ async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallbac
     (OTHER, True, "1", False),
 ])
 async def test_literal_sticker_address_uses_existing_group_floor_and_authorization(
-    core, monkeypatch, kind, actor, remote, flag, allowed,
+    core, monkeypatch, kind, caption, actor, remote, flag, allowed,
 ):
     monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", flag)
     monkeypatch.setenv("AMORA_DISCORD_CURRENT_STICKER_VISION", flag)
@@ -330,8 +331,8 @@ async def test_literal_sticker_address_uses_existing_group_floor_and_authorizati
     monkeypatch.setattr(core.cognition, "respond_observed", not_dialogue)
     payload = (current_packet(core, actor=actor, remote=remote) if kind == "current"
                else packet(core, actor=actor, remote=remote, image=remote))
-    payload.update(text="Amora, o que tu vê nessa figurinha?" if kind == "quoted"
-                   else "  Amora, o que você vê nesta figurinha?", mentions_amora=False)
+    payload.update(text=caption or ("Amora, o que tu vê nessa figurinha?" if kind == "quoted"
+                   else "  Amora, o que você vê nesta figurinha?"), mentions_amora=False)
     result = await core.messaging.receive(InboundMessage.model_validate(payload))
     assert result.decision.action == RoutingAction.RESPOND
     assert "GROUP_EXPLICIT_VOCATIVE_AMORA" in result.decision.reason_codes
@@ -348,6 +349,7 @@ async def test_literal_sticker_address_uses_existing_group_floor_and_authorizati
 @pytest.mark.parametrize("override", [
     {"text": "Eu perguntei a Amora qual a expressão da figurinha"},
     {"text": "Amorax vê essa figurinha"},
+    {"text": "ver essa figurinha"},
     {"mentioned_actor_ids": [OTHER]},
     {"conversation_id": GUILD},
 ])
