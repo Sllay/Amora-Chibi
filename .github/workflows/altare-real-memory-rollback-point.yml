@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: Type CREATE_FRESH_AIVEN_ROLLBACK to verify a read-only dump and store only the encrypted archive privately
+        description: Type CREATE_FRESH_AIVEN_ROLLBACK to verify a read-only dump and store only the encrypted archive privately, or DIAGNOSE_RECOVERY_JOB for a read-only metadata probe
         required: true
         type: string
   pull_request:
@@ -31,6 +31,30 @@ jobs:
           persist-credentials: false
       - run: PYTHONPATH=. python3 -m unittest discover -s tests -p test_aiven_cutover_rollback.py
       - run: node --check tools/ops/store_aiven_cutover_archive.mjs
+
+  diagnose:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.actor == 'Sllay' &&
+      github.ref == 'refs/heads/main' && inputs.confirmation == 'DIAGNOSE_RECOVERY_JOB'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install pinned SDK before providing the existing token
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/rollback-diag"
+          npm install --prefix "$RUNNER_TEMP/rollback-diag" --ignore-scripts --no-audit --no-fund '@northflank/js-client@0.13.1'
+          cp tools/ops/store_aiven_cutover_archive.mjs "$RUNNER_TEMP/rollback-diag/"
+      - name: Check only metadata shape of the existing recovery job
+        env:
+          AMORA_RECOVERY_DIAGNOSTIC: "1"
+          NF_BACKUP_API_TOKEN: ${{ secrets.NF_BACKUP_API_TOKEN }}
+        run: |
+          set +x
+          node "$RUNNER_TEMP/rollback-diag/store_aiven_cutover_archive.mjs"
 
   backup:
     if: >-
