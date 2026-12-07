@@ -31,7 +31,7 @@ _VISUAL = re.compile(
 # Mirror the direct language in workers/discord/quoted-sticker.mjs.
 # It identifies a request, never grants authority without the native envelope.
 _DIRECT_VISUAL = re.compile(
-    r"^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece)"
+    r"^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|ver|olha|olhe|o que aparece)"
     r" +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$",
     re.I,
 )

@@ -794,3 +794,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   terceiro ou outra sala, flag, consentimento, imagem indisponível e escopo.
   Regressões de grupo e de animação foram rodadas; validação Discord ao vivo
   segue distinta do CI.
+
+### Confiabilidade Discord (07/12) — limite de palavra em pedido visual
+
+- Na base `50b783fdac68a6d82dc1812d979605338f82ed40`, a fixture de servidor
+  reproduziu um pedido dirigido à Amora que o Core interpretava, mas o worker
+  descartava antes do download. O limite de palavra JavaScript não reconhecia
+  o `ê` final de “o que tu vê”.
+- O worker agora reconhece a fronteira Unicode nesse vocabulário. Flags,
+  consentimento, identidade, vínculo nativo e checagens do Core seguem iguais.
+- A regressão falhou antes do ajuste. Depois, passaram 37 testes Node e 93
+  Python, com Gateway, CDN e provedor simulados e FFmpeg local. Revisão em
+  rascunho. A causa do incidente no Discord depende de evidência operacional.
+
+- Complemento no PR #450: o formato coloquial com infinitivo após o vocativo
+  também falhava no worker e no Core, tanto para figurinha atual quanto
+  citada. Os dois reconhecedores agora incluem esse verbo no padrão direto.
+  As fixtures cobrem texto sem vocativo, flag desligada, ausência de
+  consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
+  Python com dados sintéticos.
