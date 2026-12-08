@@ -13,10 +13,11 @@ from collections.abc import Callable, Mapping
 CORE_CMD = ("amora", "serve")
 DISCORD_CMD = ("node", "workers/discord/entrypoint.mjs")
 ACTIVATE = "NORTHFLANK_DISCORD_STOPPED"
-DISCORD_KEYS = {
-    "DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID", "DISCORD_TEST_GUILD_ID",
-}
-WORKER_KEYS = DISCORD_KEYS | {
+WORKER_ONLY_DISCORD_KEYS = {"DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID"}
+# The Core uses the same test-guild ID as the Gateway to enforce voice scope.
+# This ID is not a credential; the Discord bot token remains worker-only.
+WORKER_KEYS = WORKER_ONLY_DISCORD_KEYS | {
+    "DISCORD_TEST_GUILD_ID",
     "PATH", "HOME", "LANG", "TZ", "AMORA_BUILD_SHA",
     "AMORA_MESSAGING_SERVICE_TOKEN", "AMORA_PLATFORM_ACCOUNT_SCOPE",
     "AMORA_PLATFORM_REMOTE_PROCESSING",
@@ -63,7 +64,7 @@ def prepare(environment: Mapping[str, str]) -> tuple[int, dict[str, str], dict[s
         raise ConfigError("BUNDLE_PRODUCTION_REQUIRES_CLOUD")
 
     core = {key: value for key, value in environment.items()
-            if key not in DISCORD_KEYS and not key.startswith("AMORA_BUNDLE_")
+            if key not in WORKER_ONLY_DISCORD_KEYS and not key.startswith("AMORA_BUNDLE_")
             and key != "AMORA_IMAGE_ENV_PRIVATE_KEY"}
     core["PORT"] = str(port)
     if not activation:

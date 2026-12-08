@@ -1,5 +1,7 @@
 import base64
 import json
+import logging
+from uuid import UUID
 from types import SimpleNamespace
 
 import httpx
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from amora.api import create_api
 from amora.audio.models import Transcript
 from amora.messaging import live_call_routes as live_call
+from test_altare_combined import bundle, production
 from test_discord_owner_voice import core
 from test_discord_voice_ingress import ogg
 
@@ -60,7 +63,46 @@ def test_disabled_wrong_role_scope_owner_or_channel_and_malformed_opus_never_tra
     assert client.post(URL, json=payload(), headers=headers).status_code == 403
 
 
-def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch):
+def test_altare_bundle_authorized_owner_reaches_pcm(core, monkeypatch):
+    # Exercise the hosted child-process split, not a manually populated Core.
+    source = production(
+        AMORA_MESSAGING_SERVICE_TOKEN=TOKEN,
+        AMORA_DISCORD_VOICE_PILOT_ENABLED="1",
+        AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED="1",
+        DISCORD_TEST_GUILD_ID=GUILD,
+        AMORA_DISCORD_VOICE_PILOT_GUILD_ID=GUILD,
+        AMORA_DISCORD_VOICE_PILOT_CHANNEL_ID=CHANNEL,
+        AMORA_DISCORD_VOICE_PILOT_OWNER_ID=OWNER,
+    )
+    for key in source:
+        monkeypatch.delenv(key, raising=False)
+    _, core_env, worker_env = bundle.prepare(source)
+    for key, val in core_env.items():
+        monkeypatch.setenv(key, val)
+
+    async def transcribe(*args, **kwargs):
+        return Transcript(text="Oi.", provider="fixture", model="fixture")
+
+    async def cognition(*args, **kwargs):
+        return SimpleNamespace(speech_text="Oi.", display_text="Oi.")
+
+    async def fish(*args, **kwargs):
+        yield b"12"
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
+    monkeypatch.setattr(core.cognition, "respond", cognition)
+    monkeypatch.setattr(live_call, "fish_pcm", fish)
+    headers = {"Authorization": "Bearer " + worker_env["AMORA_MESSAGING_SERVICE_TOKEN"]}
+    with TestClient(create_api(core)) as client:
+        response = client.post(URL, json=payload(channel_id=GUILD), headers=headers)
+        assert response.status_code == 403
+        response = client.post(URL, json=payload(), headers=headers)
+        assert response.status_code == 200
+        assert response.content == b"12"
+
+
+def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live, core, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=live_call.__name__)
     async def transcribe(self, received, *, duration_seconds):
         assert duration_seconds == 1.0
         assert received == ogg()
@@ -87,7 +129,26 @@ def test_route_uses_canonical_cognition_and_streams_pcm_without_text_outbox(live
         assert response.status_code == 200
         assert response.headers["x-amora-pcm"] == "s16le/44100/1"
         assert response.headers["cache-control"] == "no-store"
+        response_trace_id = response.headers["x-amora-call-trace-id"]
         assert b"".join(response.iter_bytes()) == b"1122"
+
+    stage_fields = {
+        "discord_live_call_stt_result": "transcription_ms",
+        "discord_live_call_response_ready": "response_ms",
+        "discord_live_call_first_pcm": "fish_first_pcm_ms",
+    }
+    records = [r for r in caplog.records if r.name == live_call.__name__]
+    assert [r.message for r in records] == list(stage_fields)
+    trace_ids = {r.call_trace_id for r in records}
+    assert len(trace_ids) == 1
+    trace_id = trace_ids.pop()
+    assert UUID(hex=trace_id).version == 4
+    assert response_trace_id == trace_id
+    for record in records:
+        assert getattr(record, stage_fields[record.message]) >= 0
+        for sensitive in (OWNER, GUILD, CHANNEL, payload()["session_id"],
+                          "Oi Amora.", "Cheguei. Tudo bem?", TOKEN, payload()["opus_base64"]):
+            assert sensitive not in repr(vars(record))
 
 
 @pytest.mark.asyncio
@@ -179,4 +240,23 @@ def test_unclear_transcript_never_reaches_conversation(live, core, monkeypatch):
     monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", transcribe)
     monkeypatch.setattr(core.cognition, "respond", no_cognition)
     client, headers = live
-    assert client.post(URL, json=payload(), headers=headers).status_code == 204
+    response = client.post(URL, json=payload(), headers=headers)
+    assert response.status_code == 204
+    assert "x-amora-call-trace-id" not in response.headers
+
+
+def test_stt_unavailable_records_category_and_releases_call_turn(live, monkeypatch, caplog):
+    from amora.audio.stt import SttRateLimitedError
+
+    async def rate_limited(*args, **kwargs):
+        raise SttRateLimitedError("test-only private error", retry_after="100")
+
+    monkeypatch.setattr(live_call.GroqWhisperSTT, "transcribe_live_discord_opus", rate_limited)
+    client, headers = live
+    response = client.post(URL, json=payload(), headers=headers)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "DISCORD_LIVE_CALL_STT_UNAVAILABLE"}
+    records = [r for r in caplog.records if r.message == "discord_live_call_stt_unavailable"]
+    assert len(records) == 1 and records[0].stt_failure == "quota"
+    assert records[0].call_trace_id == response.headers["x-amora-call-trace-id"]
+    assert "test-only private error" not in caplog.text

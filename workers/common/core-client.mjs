@@ -170,7 +170,7 @@ export class MessagingCoreClient {
       768 * 1024);
   }
 
-  discordCallTurn({ actorId, guildId, channelId, callSession, audio, signal }) {
+  discordCallTurn({ actorId, guildId, channelId, callSession, audio, signal, onTraceId }) {
     if (this.platform !== 'discord' || this.accountScope !== 'primary') throw new Error('DISCORD_CALL_PLATFORM_REQUIRED');
     const token = this.token;
     const url = `${this.baseUrl}/v1/messaging/worker/discord-call-turn`;
@@ -180,13 +180,33 @@ export class MessagingCoreClient {
     });
     return (async function* () {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      const response = await fetch(url, {
-        method: 'POST', redirect: 'error', signal: deadline,
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: body(),
-      });
+      let response;
+      try {
+        response = await fetch(url, {
+          method: 'POST', redirect: 'error', signal: deadline,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: body(),
+        });
+      } catch {
+        // Don't propagate fetch causes, endpoint URLs or provider payloads.
+        throw new MessagingCoreError('Discord call transport failed', {
+          code: deadline.aborted ? 'DISCORD_CALL_CORE_TIMEOUT' : 'DISCORD_CALL_CORE_NETWORK',
+        });
+      }
       if (response.status === 204 || response.status === 429) { await response.body?.cancel(); return; }
-      if (!response.ok || response.headers.get('x-amora-pcm') !== 's16le/44100/1' || !response.body) {
+      // Optional metadata from Core, separate from the PCM stream and authorization.
+      const traceId = response.headers.get('x-amora-call-trace-id');
+      if (traceId?.length === 32 && /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/.test(traceId)) {
+        onTraceId?.(traceId);
+      }
+      if (!response.ok) {
+        // Preserve only the typed transport status; never read error body.
+        try { await response.body?.cancel(); } catch {}
+        throw new MessagingCoreError('Discord call turn rejected', {
+          code: 'DISCORD_CALL_CORE_STATUS', status: response.status,
+        });
+      }
+      if (response.headers.get('x-amora-pcm') !== 's16le/44100/1' || !response.body) {
         await response.body?.cancel();
         throw new Error('DISCORD_CALL_STREAM_INVALID');
       }
