@@ -138,8 +138,68 @@ byId('discard').addEventListener('click', operation(async () => {
 
 const playResult = byId('play-result');
 const accept = byId('accept-inference');
-const webSession = crypto.randomUUID();
+let webSession = crypto.randomUUID();
 let draft;
+
+if (altarePilot) {
+  const storageKey = 'amora.rpg.pilot.campaigns.v1';
+  const selector = byId('pilot-campaign');
+  const next = byId('pilot-new-campaign');
+  let ids = [webSession];
+
+  function loadPointers() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (saved && Array.isArray(saved.ids) && saved.ids.length &&
+          saved.ids.length <= 30 && saved.ids.every(id => typeof id === 'string' && uuid.test(id)) &&
+          new Set(saved.ids).size === saved.ids.length && saved.ids.includes(saved.active)) {
+        ids = saved.ids;
+        webSession = saved.active;
+      }
+    } catch (_) {} // Private browsing or an unavailable store still allows a temporary session.
+  }
+  function renderPointers() {
+    selector.replaceChildren(...ids.map((id, index) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = `Campanha ${index + 1}`;
+      return option;
+    }));
+    selector.value = webSession;
+    next.disabled = ids.length >= 30;
+  }
+  function savePointers() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ ids, active: webSession }));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  function choose(id) {
+    webSession = id;
+    for (const field of ['campaign', 'character', 'play-text']) byId(field).value = '';
+    for (const field of ['play-scope', 'play-remote']) byId(field).checked = false;
+    byId('campaign').dispatchEvent(new Event('input'));
+    renderPointers();
+    status.textContent = savePointers()
+      ? 'Campanha selecionada.'
+      : 'Campanha temporária neste navegador: o ponteiro não pôde ser salvo.';
+  }
+  loadPointers();
+  renderPointers();
+  if (!savePointers()) status.textContent = 'Não foi possível salvar a campanha neste navegador.';
+  byId('pilot-campaigns').hidden = false;
+  selector.addEventListener('change', () => {
+    if (ids.includes(selector.value)) choose(selector.value);
+  });
+  next.addEventListener('click', () => {
+    if (ids.length >= 30) return;
+    const id = crypto.randomUUID();
+    ids.push(id);
+    choose(id);
+  });
+}
 
 byId('play').addEventListener('submit', operation(async () => {
   draft = undefined;

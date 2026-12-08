@@ -42,7 +42,7 @@ if os.getenv('AMORA_MODE') == 'local':
         turn = json.loads(request.content)
         assert 'AMORA CORE EVIDENCE' in turn['messages'][0]['content']
         out = {'moves': [{'kind':'narrate_scene', 'text':json.dumps({'voice':'participant',
-           'text':('Eu avanço até a porta sem apagar a luz.' if 'Continua.' in turn['messages'][-1]['content'] else 'Eu observo a lanterna no corredor.')})}], 'closing':'statement'}
+           'text':('Eu toco na maçaneta e recuo um passo.' if any('Eu avanço até a porta sem apagar a luz.' in message['content'] for message in turn['messages']) else 'Eu avanço até a porta sem apagar a luz.' if 'Continua.' in turn['messages'][-1]['content'] else 'Eu observo a lanterna no corredor.')})}], 'closing':'statement'}
         return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
     httpx.AsyncClient = lambda *a, **k: client(*a, **(k | {'transport':httpx.MockTransport(model)}))
 uvicorn.run(create_api(AmoraCore.bootstrap(),own_core=True),host='127.0.0.1',

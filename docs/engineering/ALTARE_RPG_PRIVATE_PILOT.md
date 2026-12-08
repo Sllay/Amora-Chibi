@@ -32,6 +32,10 @@ genérico para as rotas administrativas do laboratório.
   provedor, mas não compartilham memória. Não herda DSN, sessão Web, credenciais do
   Discord nem segredos da API de produção. O UID/contêiner não é uma
   fronteira de sandbox; a separação é de dados e de configuração.
+- O painel guarda no navegador apenas identificadores opacos das campanhas
+  do piloto (até 30), não seus textos ou chaves. Recarregue e use “Continua.”
+  na campanha selecionada; “Nova campanha” abre outro histórico sem alterar
+  os anteriores. Limpar dados do navegador apaga os atalhos, não o diário.
 - Deixe o consentimento remoto desmarcado quando estiver só verificando
   recordação local. Use apenas cenas fictícias. A duração do turno e a
   concorrência são limitadas.
