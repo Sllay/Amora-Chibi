@@ -83,7 +83,7 @@ function canForwardOriginalUrl(url) {
   return true;
 }
 
-function mimeFromSignature(bytes) {
+export function mimeFromSignature(bytes) {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50
       && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 13
       && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10) return 'image/png';
