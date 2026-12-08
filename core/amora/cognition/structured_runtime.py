@@ -21,7 +21,8 @@ from .providers import ProviderError
 from .providers_nvidia import NvidiaStreamTimeout
 from .numes_stream_diagnostics import ACTIVE_NUMES_LIVENESS, NumesConnectionLiveness
 from .providers_structured import GeminiCognitiveProvider
-from .realization import RealizationError, RealizationValidator, ValidatedRealization, response_semantic_filter_enabled
+from .realization import (RealizationError, RealizationValidator, ValidatedRealization,
+    ordinary_web_literal_echo, response_semantic_filter_enabled)
 from .speech import SpeechSegmenter
 from .service import SegmentSink
 from .durable_realization import (durable_realization, DeferredRealization, DURABLE_AUTHORIZATION,
@@ -611,6 +612,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     validated = validate(
                         context, raw, enforce_dialogue_plan=response_semantic_filter_enabled(),
                     )
+                    if (request.metadata.get("speech_device_id") == "WEB_SAFARI"
+                            and ordinary_web_literal_echo(context, validated.text)):
+                        raise RealizationError("REALIZATION_LITERAL_ECHO", "ordinary Web reply only mirrors the turn")
             except (DeferredRealization, InboundGenerationLost):
                 raise
             except ProviderQuotaDeferred as exc:
@@ -709,6 +713,11 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     model=descriptor.model,
                     error_code=exc.code,
                 )
+                if exc.code == "REALIZATION_LITERAL_ECHO":
+                    return await self._fallback_plan(
+                        request, "Não consegui formular uma resposta agora.",
+                        on_segment=on_segment, reason_codes=[exc.code, "LOCAL_FALLBACK"], started=started,
+                    )
                 continue
             except Exception as exc:
                 status = exc.status_code if isinstance(exc, ProviderError) else None

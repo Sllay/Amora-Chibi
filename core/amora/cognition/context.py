@@ -201,6 +201,15 @@ class ContextCompiler:
         profile = configured_profile()
         profile_text(profile)  # integrity and configuration validated before provider work
         shared = visibility != "private"
+        web_scene = None
+        web_recall = None
+        if (remote and not shared and request._web_text_authority is not None
+                and request.metadata.get("cognitive_mode", "reply") == "reply"):
+            from .web_preparation import ordinary_web_scene_intent, recall_preparation
+            web_scene = ordinary_web_scene_intent(request.text)
+            if web_scene is None and request.privacy_scope == PrivacyScope.PERSONAL:
+                web_recall = recall_preparation(request.text)
+        scoped_web = web_scene is not None or web_recall is not None
         # The complete opt-in profile is not an audience-labelled data source.
         # Shared turns use the existing public Core expression projection.
         configured = profile
@@ -356,7 +365,7 @@ class ContextCompiler:
         )
         # A fictional premise isn't a factual recall query. Keep the character's
         # normal voice but don't retrieve real episodic memories for the scene.
-        hits = [] if fiction else (projection.recall(query) if use_projection else self.memory.recall(query))
+        hits = [] if fiction or scoped_web else (projection.recall(query) if use_projection else self.memory.recall(query))
         from amora.memory.behavioral_resolution import resolve_behavioral_guidance
         feedback_candidates = []
         guidance: list[ContextMemory] = []
@@ -410,7 +419,7 @@ class ContextCompiler:
         claims: list[dict[str, Any]] = []
         authorized_relations: set[tuple[str, str, str]] = set()
         yield None
-        for claim in self.world.current_state():
+        for claim in (() if scoped_web else self.world.current_state()):
             if shared and claim.privacy_scope != PrivacyScope.PUBLIC:
                 continue
             if not self.privacy_gate.claim_allowed(claim, remote=remote, recipient_id=request.speaker_id):
@@ -444,6 +453,21 @@ class ContextCompiler:
                            else "CAUSAL_HISTORY_ANCHOR_MISSING")
             if causal_followups:
                 reasons.append("CAUSAL_RELATED_FOLLOWUPS_PROJECTED")
+        web_prep = None
+        if web_scene:
+            web_prep = {"intent": "explain_scene_limit", "requested": web_scene,
+                        "active_scene": None, "surface": "ordinary_web_text"}
+        elif web_recall:
+            from .web_preparation import prepare_recall
+            web_prep = prepare_recall(
+                web_recall, request, persisted_messages, self.memory,
+                allowed_memory=lambda item: self.privacy_gate.memory_allowed(
+                    item, remote=True, recipient_id=request.speaker_id),
+                allowed_message=lambda item: self.privacy_gate.message_allowed(
+                    item, remote=True, recipient_id=request.speaker_id),
+            )
+        if scoped_web:
+            persisted_messages = []  # Lookups may use an authorized anchor without exporting its literal.
         test_turn_ids = {str(message.turn_id) for message in persisted_messages if bool(message.metadata.get("test_mode", False))}
         include_session_tests = bool(request.metadata.get("test_mode", False)) and request.session_id is not None
         if test_turn_ids:
@@ -635,6 +659,7 @@ class ContextCompiler:
         # person/name without leaking the external account identifier.
         if fiction:
             context._fiction_scene = fiction
+        context._web_preparation = web_prep
         if speaker_identity is not None:
             context.dialogue_plan["speaker_identity"] = speaker_identity
         with span("dialogue_initial"):

@@ -89,6 +89,13 @@ class MemoryStore:
             row = self._conn.execute(sql).fetchone()
         return int(row[0]) if row else 0
 
+    def scan_ids(self, after: str, limit: int) -> list[str]:
+        """Read a stable page of canonical IDs without accessing record content."""
+        with trace_lock(self._lock):
+            return [row[0] for row in self._conn.execute(
+                "SELECT id FROM memory_records WHERE id > ? ORDER BY id LIMIT ?", (after, limit)
+            )]
+
     def put(self, record: MemoryRecord, *, reflection_lease: tuple[str, str] | None = None,
             generation_lease: tuple[str, str] | None = None,
             insert_only: bool = False, episode_lease: EpisodeWriteLease | None = None) -> bool | None:

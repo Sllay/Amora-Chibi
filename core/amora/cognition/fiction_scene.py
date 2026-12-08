@@ -24,6 +24,24 @@ _CONTINUE = re.compile(
 )
 
 
+# Recognize an explicit Amora subject at a narration clause boundary. Ordinary
+# mentions, vocatives and dialogue are outside this narrow first-person check.
+_NARRATED_AMORA = re.compile(
+    r"(?:^|[.!?;,]|\b(?:quando|enquanto|assim que|depois que)\b)\s*"
+    r"Amora[^\S\n]+(?=[^\W\d_])",
+    re.IGNORECASE | re.MULTILINE,
+)
+_QUOTED_LINE = re.compile(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|‘[^’\n]*’|(?<!\w)\x27[^\x27\n]*\x27(?!\w)')
+_DASH_DIALOGUE = re.compile(r"^[^\S\n]*[—–][^—–\n]*(?:[—–]|$)", re.MULTILINE)
+
+
+def has_external_amora_narration(paragraph: str) -> bool:
+    # A placeholder keeps an opaque quote from joining the words on either side.
+    narrative = _QUOTED_LINE.sub("…", paragraph)
+    narrative = _DASH_DIALOGUE.sub("", narrative)
+    return bool(_NARRATED_AMORA.search(narrative))
+
+
 def scene_intent(text: str) -> str | None:
     normalized = "".join(c for c in unicodedata.normalize("NFKD", text.casefold())
                          if not unicodedata.combining(c))

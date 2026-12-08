@@ -134,3 +134,29 @@ def test_prompt_keeps_three_sections_without_mutating_compiled_context(context):
     assert MEMORY in prompt.context and MEMORY not in prompt.instructions
     assert all("cópia velha" not in turn.content for turn in prompt.dialogue)
     assert context.model_dump() == before
+
+
+@pytest.mark.parametrize(("adapter", "entrypoint"), [
+    (BaseGroq, "stream"), (GeminiV1, "stream"), (GroqCognitiveProvider, "realize"),
+    (GeminiCognitiveProvider, "realize"), (CloudflareCognitiveProvider, "realize"),
+    (OpenRouterCognitiveProvider, "realize"), (NumesCognitiveProvider, "realize"),
+    (NvidiaMistralLarge4ProductionProvider, "realize"),
+])
+@pytest.mark.parametrize("compact", [False, True])
+async def test_authorized_fiction_evidence_is_data_not_dialogue(adapter, entrypoint, context, capture, compact):
+    evidence = "pista-ficticia-rotulada"
+    context._continuity_evidence = {"evidence": [{"id": "fixture-evidence", "text": evidence}],
+                                    "compact_realization": compact}
+    provider = adapter(Secrets())
+    with pytest.raises(RequestCaptured):
+        if entrypoint == "stream":
+            await anext(provider.stream(context))
+        else:
+            await provider.realize(context)
+    system, dialogue = normalize(capture[0])
+    assert evidence in system
+    assert ("AMORA CORE EVIDENCE" if compact else "fiction_continuity") in system
+    assert all(evidence not in text for _, text in dialogue)
+    if compact:
+        assert len(system) < 1800
+        assert [role for role, _ in dialogue] == ["user"]

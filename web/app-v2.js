@@ -335,6 +335,10 @@ async function streamWebTurn(payload, onProgress) {
     if (event === "progress" && ["reasoning", "writing"].includes(value?.stage)) {
       onProgress(value.stage);
     } else if (event === "completed") {
+      const continuity = value?.continuity_reply;
+      if (typeof continuity?.text === "string" && continuity.text) {
+        renderMessage("amora", continuity.text);
+      }
       const generation = value?.reply_queued?.metadata?.generation;
       if (generation?.fallback_used) {
         addMessage("system", "Resposta local de recuperação: " + (generation.reason_codes || []).join(", "));
@@ -370,6 +374,13 @@ async function streamWebTurn(payload, onProgress) {
   }
 }
 
+function webContinuityScope() {
+  const params = new URLSearchParams(globalThis.location?.search);
+  const campaign = params.get("campaign");
+  const character = params.get("character");
+  return campaign && character ? { continuity_campaign: campaign, continuity_character: character } : {};
+}
+
 async function submitText(text) {
   const clean = text.trim();
   if (!clean || state.textSending) return;
@@ -382,10 +393,13 @@ async function submitText(text) {
       await interruptVoice("web_text_barge_in", null, false);
     }
     state.lastTurnStartedAt = performance.now();
-    addMessage("user", clean);
+    const continuityScope = webContinuityScope();
+    if (continuityScope.continuity_campaign) renderMessage("user", clean);
+    else addMessage("user", clean);
     setMicStatus("Amora processando…");
     await streamWebTurn({
       text: clean,
+      ...continuityScope,
       session_id: conversationSessionId,
       remote_processing_allowed: remoteToggle.checked,
       test_mode: testToggle.checked,

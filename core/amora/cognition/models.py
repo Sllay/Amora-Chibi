@@ -150,6 +150,8 @@ class CognitiveContext(BaseModel):
     _compiler_overflow: bool = PrivateAttr(default=False)
     _detail_section: dict[str, Any] | None = PrivateAttr(default=None)
     _fiction_scene: dict[str, str] | None = PrivateAttr(default=None)
+    _web_preparation: dict[str, Any] | None = PrivateAttr(default=None)
+    _continuity_evidence: dict[str, Any] | None = PrivateAttr(default=None)
     turn_id: UUID
     created_at: datetime
     speaker_id: str
@@ -196,6 +198,7 @@ class CognitiveContext(BaseModel):
 
 
 class CognitiveRequest(BaseModel):
+    _web_text_authority: Literal["web", "local_operator"] | None = PrivateAttr(default=None)
     _fiction_authorized: bool = PrivateAttr(default=False)
     text: str = Field(min_length=1, max_length=12000)
     speaker_id: str

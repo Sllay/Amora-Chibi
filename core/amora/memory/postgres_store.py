@@ -51,6 +51,10 @@ class PostgresMemoryStore(MemoryStore):
             row = self._conn.execute(q.COUNT, (include_archived,)).fetchone()
         return int(row[0]) if row else 0
 
+    def scan_ids(self, after: str, limit: int) -> list[str]:
+        with self._lock:
+            return [row[0] for row in self._conn.execute(q.SCAN_IDS, (after, limit))]
+
     def put(
         self, record: MemoryRecord, *,
         reflection_lease: tuple[str, str] | None = None,
