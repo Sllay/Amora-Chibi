@@ -152,3 +152,26 @@ Para desmontar a instância de ensaio, remova somente o contêiner e o volume de
    reiniciar o Core. Abre as fontes, aceita uma inferência, revisa a evidência
    pelo painel e verifica a invalidação. A fase final repete a consulta com as
    flags desligadas. A realização narrativa usa HTTP simulado.
+
+## Correções do aceite sobre o repasse
+
+- **Histórico e escopo.** A consulta de ação usa o mesmo filtro de personagem,
+  campanha, data de corte, audiência, divulgação e vigência do catálogo. O
+  ciclo de RPG pela API Web também roda com Core e journal PostgreSQL no
+  mesmo ensaio descartável.
+- **Seleção e contexto.** A consulta de ação por pessoa e cena cita a evidência
+  direta mais forte e a mais recente quando há um único escopo plausível.
+  Observação, correção e relato mantêm seus rótulos. Se houver duas pessoas ou
+  cenas plausíveis, o Core pede apenas o dado que desambigua. O seletor remoto
+  não é chamado pela rota de recall, pois seus IDs não contribuíam para a
+  resposta. A exportação comparativa continua disponível no ensaio offline.
+- **RPG e causalidade.** O classificador separa o ato dos adjuntos no início,
+  no meio e no fim da frase. Cita o contexto declarado na fonte sem converter
+  ordem, coação, proteção ou condição em atitude. A entrega livre à proprietária
+  pode sustentar confiança cautelosa. Quando ambas as datas são conhecidas,
+  a ordem das cenas se baseia na ocorrência. Caso contrário, vale a aquisição.
+  A análise segue limitada às construções reconhecidas em português.
+- **Inspeção e aceite.** Após reinício, o painel consulta a cena com fontes,
+  pede esclarecimento quando a cena é ambígua e lê a correção vigente. O
+  recall factual não gera rascunho nem altera o histórico. As flags continuam
+  desligadas por padrão.

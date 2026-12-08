@@ -214,13 +214,13 @@ def test_native_upgrade_backfills_audience_without_widening(journal, core_storag
         core.close()
 
 
-def test_native_web_causal_prose_round_trip(journal, config, monkeypatch):
-    from test_continuity_web_advanced import test_new_portuguese_prose_drives_core_attitude_and_abstains_on_conflict
+def test_native_web_causal_prose_round_trip(journal, config, monkeypatch, core_storage):
+    from test_continuity_web_advanced import exercise_causal_prose
 
     monkeypatch.setenv("AMORA_CONTINUITY_WEB_V1", "1")
     monkeypatch.setenv("AMORA_CONTINUITY_PROVIDER_V1", "1")
     monkeypatch.setenv("AMORA_SECRET_INFERWAY_API_KEY", "offline-synthetic")
-    test_new_portuguese_prose_drives_core_attitude_and_abstains_on_conflict(config, monkeypatch)
+    exercise_causal_prose(monkeypatch, storage=core_storage)
     with journal.connect() as db:
         # The attested story stays in the native journal after revocation;
         # current character projections already withheld the old inference.

@@ -78,6 +78,11 @@ async function turn(page, text) {
     }
     if (phase === 'restart') {
       await scope(page, story, amora);
+      await turn(page, 'O que Iara fez na cena?');
+      assert.match(await page.locator('#play-result').innerText(), /Qual cena/);
+      await turn(page, 'O que Iara fez na cena praça?');
+      assert.match(await page.locator('#play-result').innerText(), /Iara entregou o pingente/);
+      assert.match(await page.locator('#play-result').innerText(), new RegExp(`Fontes: ${returned}`));
       const question = 'Como você reage ao que lembra?';
       await turn(page, question);
       assert.match(await page.locator('#play-result').innerText(), /confiança cautelosa/);
@@ -94,6 +99,10 @@ async function turn(page, text) {
       const url = `${storyRoot}/characters/${amora}`;
       assert.deepEqual(await (await page.request.get(url + '/inferred-attitudes', { headers: auth })).json(), []);
       assert.equal((await page.request.post(url + '/open', { headers: auth, data: { ids: [returned] } })).status(), 404);
+      await turn(page, 'O que Iara fez na cena praça?');
+      const corrected = await page.locator('#play-result').innerText();
+      assert.match(corrected, /Iara restituiu o pingente só depois de ser confrontada/);
+      assert.doesNotMatch(corrected, /entregou|confiança cautelosa/);
       await turn(page, question);
       assert.match(await page.locator('#play-result').innerText(), /^Eu respiro fundo/);
       assert.doesNotMatch(await page.locator('#play-result').innerText(), /confiança cautelosa|Inferência proposta/);

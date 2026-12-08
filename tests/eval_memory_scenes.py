@@ -20,7 +20,7 @@ from amora.app import AmoraCore
 from amora.cognition.fiction_scene import RENDERED_REASON
 from amora.cognition.providers_inferway import InferwayCognitiveProvider
 from amora.continuity.models import Recall
-from amora.continuity.selection import context_for
+from amora.continuity.selection import GroundedReply, context_for
 from amora.identity import BindingTrust, PlatformIdentityBinding, PlatformKind
 from amora.time import SimulatedClock
 
@@ -283,22 +283,26 @@ def model_pair(replay):
         response = replay.post(f"{path}/characters/{actor}/recall", request, replay.admin).json()
         key = f"sample-{index}"
         turn_calls = len(replay.transport.payloads) - cursor
-        if len(ids) == 2:
-            # Export the same wire for independent model comparison. The
-            # product route already knew its answer without this mock call.
-            fiction = replay.client.app.state.continuity_fiction
-            selection = fiction.selector.select(campaign, actor, Recall(**request), remote=True)
-            context = context_for(question, actor, selection, uuid4(), replay.core.clock.now())
-            context._continuity_evidence["compact_realization"] = True
-            context.dialogue_plan["response_moves"] = ["select_evidence"]
-            asyncio.run(replay.core.cognition._providers["inferway"].realize(context))
+        # Export the wire for independent model comparison only.
+        fiction = replay.client.app.state.continuity_fiction
+        selection = fiction.selector.select(campaign, actor, Recall(**request), remote=True)
+        context = context_for(question, actor, selection, uuid4(), replay.core.clock.now())
+        context._continuity_evidence["compact_realization"] = True
+        context.dialogue_plan["response_moves"] = ["select_evidence"]
+        raw = asyncio.run(replay.core.cognition._providers["inferway"].realize(context))
+        try:
+            GroundedReply.source_ids(raw, selection.records)
+        except ValueError:
+            export_invalid_rejected = True
+        else:
+            export_invalid_rejected = False
         sample, = replay.transport.payloads[cursor:]
         messages = sample["messages"]
         replay.turns[key] = {
             "messages": messages, "fixture_model": sample["model"],
             "response_format": sample["response_format"],
             "runtime_provider_calls": turn_calls,
-            "wire_source": "offline_adapter_fixture" if len(ids) == 2 else "route_mock_transport",
+            "wire_source": "offline_adapter_fixture",
             "budget": response["budget"],
             "core_result": {"text": response["reply"], "provider_selection": response["provider_selection"]},
         }
@@ -309,9 +313,8 @@ def model_pair(replay):
         replay.check("wire_" + key, {item["id"] for item in response["catalog"]} == set(ids)
                      and len(messages) == 2 and messages[-1]["role"] == "user"
                      and ("confiança cautelosa" in response["reply"]) == (len(ids) == 2)
-                     and turn_calls == (0 if len(ids) == 2 else 1)
-                     and response["provider_selection"] == (
-                         "not_needed" if len(ids) == 2 else "invalid_or_unavailable"), key)
+                     and turn_calls == 0 and export_invalid_rejected
+                     and response["provider_selection"] == "not_needed", key)
     replay.turns["scoring_key"] = scores
 
 def blocked(*args, **kwargs):

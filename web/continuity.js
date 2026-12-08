@@ -147,6 +147,9 @@ byId('play').addEventListener('submit', operation(async () => {
   const reply = data.continuity_reply;
   if (!reply) throw new Error('O Core não retornou uma cena ou lembrança local.');
   playResult.textContent = reply.text;
+  if (reply.state === 'fiction_local_recall' && reply.sources.length) {
+    playResult.textContent += `\n\nFontes: ${reply.sources.join(", ")}`;
+  }
   if (reply.inference) {
     draft = reply;
     const inference = reply.inference;

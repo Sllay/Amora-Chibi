@@ -8,7 +8,7 @@ from amora.cognition.context_budget import estimate_payload
 from amora.cognition.models import CognitiveContext
 from amora.cognition.provider_prompt import ProviderPrompt
 from amora.events import PrivacyScope
-from .causality import Assessment, assess
+from .causality import KINDS, Assessment, assess, natural_answer, normalize
 from .privacy import safe_metadata, safe_text
 
 from .store import Missing
@@ -16,6 +16,11 @@ from .store import Missing
 EVIDENCE_CHARS = 3600
 SYSTEM_CHARS = 18_000
 STOP_WORDS = frozenset("que qual uma umas uns dos das dos para com voce amora isso aquilo lembra lembranca sobre aconteceu depois onde quem como naquela naquele conte antes agora essa esse pode lembra lembrava".split())
+_ACTION_QUERY = re.compile(
+    r"o que (?:(?P<name>[a-z][a-z -]{0,95}?) fez|aconteceu)"
+    r"(?: (?:na|nesta|nessa) cena(?: (?P<scene>[a-z0-9][a-z0-9 -]{0,95}))?)? *[?]?"
+)
+_SOURCE_LABELS = {"observation": "Observação", "report": "Relato", "correction": "Correção"}
 
 
 def words(text):
@@ -28,16 +33,63 @@ def policy(text, campaign):
     return safe_text(text, campaign)
 
 
+def action_query(query):
+    return _ACTION_QUERY.fullmatch(normalize(query))
+
+
+def _quote(row):
+    return f"{_SOURCE_LABELS[row['kind']]} na cena {row['scene']}: “{row['text']}”"
+
+
 @dataclass(frozen=True)
 class Selection:
     state: str
     records: tuple[dict, ...]
     reasons: tuple[str, ...] = ()
     causal: Assessment = Assessment("insufficient")
+    action_reply: str | None = None
 
     def catalog(self):
         return [{**{key: row[key] for key in ("id", "kind", "subject", "scene", "happened_at", "learned_at", "parents", "effect")},
                  "selection_reason": reason} for row, reason in zip(self.records, self.reasons, strict=True)]
+
+    def reply(self, campaign, character):
+        if self.action_reply is not None:
+            text, sources = self.action_reply, [row["id"] for row in self.records]
+        elif self.causal.qualified_sources:
+            sources = list(self.causal.qualified_sources)
+            evidence = next(row for row in self.records if row["id"] == sources[-1])
+            text = (_quote(evidence) + "\nO contexto está registrado, mas a ação nessas condições "
+                    "não basta para inferir a atitude. Há outra cena que ajude a esclarecer?")
+        else:
+            text = natural_answer(self.causal)
+            sources = self.causal.proof["sources"] if self.causal.proof else []
+        if not safe_text(text, campaign, viewer=character):
+            return "Não encontrei evidência disponível para este ponto de vista.", []
+        return text, sources
+
+
+def _select_action(query, roster, records):
+    name, scene = query["name"], query["scene"]
+    rows = [row for row in records if row["kind"] in KINDS
+            and (not name or normalize(roster.get(row["subject"], "")) == name)
+            and (not scene or normalize(row["scene"]) == scene)]
+    if not rows:
+        return Selection("insufficient_evidence", (), action_reply="Em qual cena devo procurar?")
+    if len({row["subject"] for row in rows}) > 1:
+        return Selection("ambiguous_subject", (), action_reply="Qual pessoa você quer retomar?")
+    if len({normalize(row["scene"]) for row in rows}) > 1:
+        return Selection("ambiguous_scene", (), action_reply="Qual cena você quer retomar?")
+
+    def recency(row):
+        return row["learned_at"], row["id"]
+
+    strongest = max(rows, key=lambda row: (row["kind"] != "report", *recency(row)))
+    recent = max(rows, key=recency)
+    chosen = (strongest,) if strongest["id"] == recent["id"] else (strongest, recent)
+    reply = "\n".join(map(_quote, chosen))
+    return Selection("evidence", chosen, ("STRONGEST_EVIDENCE", "RECENT_EVIDENCE")[:len(chosen)],
+                     action_reply=reply)
 
 
 class Selector:
@@ -51,6 +103,12 @@ class Selector:
                 raise Missing("CHARACTER_NOT_FOUND")
             self.store.viewer_guard(db, campaign, character)
             subject = str(request.subject) if request.subject else None
+            factual = action_query(request.query)
+            if factual:
+                eligible = self.authorized_records(db, campaign, character, subject=subject,
+                                                   before=request.before, remote=remote)
+                visible_names = {id_: name for id_, name in roster.items() if safe_metadata(name)}
+                return _select_action(factual, visible_names, eligible)
             terms = words(request.query)
             aliases = {id_: words(name) for id_, name in roster.items() if safe_metadata(name)}
             named = {id_ for id_, names in aliases.items() if names and names <= terms}
@@ -93,13 +151,14 @@ class Selector:
                 remaining -= cost
 
         scenes = set()
-        if causal.proof:
+        cited = causal.proof["sources"] if causal.proof else list(causal.qualified_sources)
+        if cited:
             # A vague question can reach the old pair even when recent scenes
             # fill the context budget. A pair that does not fit is unavailable.
-            for key in causal.proof["sources"]:
+            for key in cited:
                 take(candidates[key], "CAUSAL_SOURCE")
                 scenes.add(candidates[key]["scene"])
-            if not set(causal.proof["sources"]) <= selected.keys():
+            if not set(cited) <= selected.keys():
                 return Selection("insufficient_evidence", ())
         for score, row in matches:
             if row["scene"] not in scenes and len(scenes) < 4:
@@ -170,7 +229,7 @@ def prompt_for(context):
 
 
 class GroundedReply:
-    """The model chooses IDs only; Core renders the actual evidence."""
+    """Validate the selector wire used by the independent laboratory export."""
 
     @staticmethod
     def source_ids(raw, records):

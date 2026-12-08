@@ -17,11 +17,14 @@ _EVENT = re.compile(
     r"[a-z ]{2,55}))?[.!]?$"
 )
 _QUALIFIER = re.compile(
-    r"(?:,\s*| )(?:a fim de|com (?:o objetivo|a intencao) de|porque|pois|"
-    r"(?:so |somente |apenas )?(?:depois de|apos)|quando|sob (?:ameaca|pressao)|por (?:medo|ordem|pressao)|"
+    r"(?:,\s*| )(?:a fim de|porque|pois|"
+    r"(?:so |somente |apenas )?(?:depois de|apos)|quando|sob|por|em|com|mediante|contra|a mando|a pedido|"
     r"para (?!a (?:dona|proprietaria)\b|o (?:dono|proprietario)\b))\b"
 )
+_FRONT_CONTEXT = re.compile(r"^(?:sob|por|em|com|mediante|contra|apos|quando|para|a mando|a pedido) [^,]+, +")
+_INLINE_CONTEXT = re.compile(r"^(?P<actor>[a-z][a-z ]{1,46}?), [^,]+, +(?P<action>.+)$")
 _OWNER_RECIPIENT = re.compile(r"(?:a|para a) (?:dona|proprietaria)|(?:ao|para o) (?:dono|proprietario)")
+_SPATIAL_TAIL = re.compile(r"^(?:embaixo|atras|perto|diante|junto) ")
 _EFFECTS = {
     "devolveu": "supports_trust", "restituiu": "supports_trust",
     "escondeu": "undermines_trust", "reteve": "undermines_trust",
@@ -38,6 +41,21 @@ def normalize(text):
 class Assessment:
     state: str
     proof: dict | None = None
+    qualified_sources: tuple[str, ...] = ()
+
+
+def _event_clause(text):
+    # A contextual adjunct can qualify the act before, within or after the
+    # action clause. Only the act is parsed; the original remains the source
+    # for the context. We do not classify its motive from the adjunct.
+    front = _FRONT_CONTEXT.match(text)
+    if front:
+        text = text[front.end():]
+    inline = _INLINE_CONTEXT.fullmatch(text)
+    if inline:
+        text = inline["actor"] + " " + inline["action"]
+    tail = _QUALIFIER.search(text)
+    return (text[:tail.start()] if tail else text), bool(front or inline or tail)
 
 
 def _proof(target, sources, effect):
@@ -63,9 +81,7 @@ def assess(records, roster, *, target=None, allowed_sources=None):
         # is insufficient to treat the underlying act as witnessed.
         if row["kind"] == "report":
             continue
-        text = normalize(row["text"])
-        qualification = _QUALIFIER.search(text)
-        clause = text[:qualification.start()] if qualification else text
+        clause, qualification = _event_clause(normalize(row["text"]))
         match = _EVENT.fullmatch(clause)
         subject = row["subject"]
         if not match or match["actor"] != names.get(subject) or counts.get(match["actor"]) != 1:
@@ -77,9 +93,14 @@ def assess(records, roster, *, target=None, allowed_sources=None):
         if _UNCERTAIN.search(clause):
             continue
         effect = _EFFECTS.get(match["verb"], "none")
+        tail = match["tail"] or ""
+        to_owner = bool(_OWNER_RECIPIENT.fullmatch(tail))
         if match["verb"] == "entregou":
-            effect = ("supports_trust" if _OWNER_RECIPIENT.fullmatch(match["tail"] or "")
-                      else "qualified")
+            effect = "supports_trust" if to_owner else "qualified"
+        if effect == "supports_trust" and tail and not to_owner:
+            effect = "qualified"
+        if effect == "undermines_trust" and tail and not _SPATIAL_TAIL.match(tail):
+            effect = "qualified"
         if effect != "none" and (qualification or negation):
             effect = "qualified"
         elif negation:
@@ -88,8 +109,12 @@ def assess(records, roster, *, target=None, allowed_sources=None):
             qualified_subjects.add(subject)
         links.setdefault((subject, match["object"]), []).append((row, effect))
     candidates = {}
+    context_pairs = {}
     for (subject, obj), group in links.items():
         if any(effect == "qualified" for _, effect in group):
+            pairs = [pair for pair, effect in _linked(group, anchored=True) if effect == "qualified"]
+            if pairs:
+                context_pairs[(subject, obj)] = pairs
             continue
         results = _linked(group, anchored=True)
         if results:
@@ -105,6 +130,14 @@ def assess(records, roster, *, target=None, allowed_sources=None):
         if results:
             candidates[(subject, None)] = results
     options = [(key, rows) for key, rows in candidates.items() if target is None or target == key[0]]
+    qualified = [pairs for key, pairs in context_pairs.items() if target is None or target == key[0]]
+    if len(options) + len(qualified) > 1 and qualified:
+        return Assessment("ambiguous")
+    if qualified:
+        pairs = [pair for pair in qualified[0] if allowed_sources is None or set(pair) <= allowed_sources]
+        if pairs:
+            pair = max(pairs, key=lambda ids: tuple(sources[id_]["learned_at"] for id_ in reversed(ids)))
+            return Assessment("insufficient", qualified_sources=pair)
     if not options:
         return Assessment("insufficient")
     if any(len({effect for _, effect in results}) > 1 for _, results in options):
@@ -126,10 +159,15 @@ def _linked(group, *, anchored):
         if effect == "none":
             continue
         for earlier, previous in group:
-            if earlier["scene"] == later["scene"] or earlier["learned_at"] > later["learned_at"]:
+            if earlier["scene"] == later["scene"]:
                 continue
-            if (earlier.get("happened_at") and later.get("happened_at")
-                    and earlier["happened_at"] > later["happened_at"]):
+            # Prefer the order of the acts when both dates were supplied.
+            # With unknown event dates, preserve the order of acquisition.
+            if earlier.get("happened_at") and later.get("happened_at"):
+                ordered = earlier["happened_at"] < later["happened_at"]
+            else:
+                ordered = earlier["learned_at"] <= later["learned_at"]
+            if not ordered:
                 continue
             if previous == "none" or (not anchored and previous == effect):
                 results.append(((earlier["id"], later["id"]), effect))

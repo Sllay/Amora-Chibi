@@ -80,8 +80,7 @@ def register_continuity_routes(app, core, require_auth):
         return store.legacy(str(memory_id))
 
     from .models import OpenEvidence, Recall
-    from .causality import natural_answer
-    from .selection import GroundedReply, Selector, context_for, policy, prompt_for
+    from .selection import Selector, context_for, policy, prompt_for
     import asyncio
     from time import perf_counter
     from uuid import uuid4
@@ -106,11 +105,14 @@ def register_continuity_routes(app, core, require_auth):
         except Missing as exc:
             raise HTTPException(404, str(exc)) from None
         result = {"state": selection.state, "catalog": selection.catalog()}
+        if selection.action_reply is not None:
+            reply, sources = selection.reply(campaign, character)
+            return {**result, "reply": reply, "sources": sources, "provider_selection": "not_needed",
+                    "selection_ms": round((perf_counter() - started) * 1000)}
         if not remote or not selection.records:
             reply = None if not remote else ("Qual pessoa ou situação você quer retomar?"
                     if selection.state == "ambiguous_subject" else "Em qual cena devo procurar?")
             return {**result, "reply": reply, "selection_ms": round((perf_counter() - started) * 1000)}
-        provider = core.cognition._providers.get(payload.provider)
         context = context_for(payload.query, character, selection, uuid4(), core.clock.now())
         context._continuity_evidence["compact_realization"] = True
         context.dialogue_plan["response_moves"] = ["select_evidence"]
@@ -119,25 +121,10 @@ def register_continuity_routes(app, core, require_auth):
         except ValueError:
             raise HTTPException(422, "CONTINUITY_CONTEXT_BUDGET") from None
         selection_ms = round((perf_counter() - started) * 1000)
-        selector_state = "unavailable"
-        if selection.causal.state != "insufficient":
-            selector_state = "not_needed"
-        elif provider is not None and provider.descriptor.available and hasattr(provider, "realize"):
-            try:
-                async with asyncio.timeout(12):
-                    raw = await provider.realize(context)
-                GroundedReply.source_ids(raw, selection.records)
-                selector_state = "valid"
-            except Exception:
-                selector_state = "invalid_or_unavailable"
-        try:
-            latest = await asyncio.to_thread(selector.select, campaign, character, payload, remote=True)
-            if latest != selection:
-                raise HTTPException(409, "CONTINUITY_EVIDENCE_CHANGED")
-        except Missing:
-            raise HTTPException(409, "CONTINUITY_EVIDENCE_CHANGED") from None
-        reply = natural_answer(latest.causal)
-        return {**result, "reply": reply, "provider_selection": selector_state,
+        # The provider's proposed IDs never changed the catalog, proof or
+        # clarification. Use the authorized selection from the single read.
+        reply, sources = selection.reply(campaign, character)
+        return {**result, "reply": reply, "sources": sources, "provider_selection": "not_needed",
                 "budget": metrics, "selection_ms": selection_ms,
                 "total_ms": round((perf_counter() - started) * 1000)}
 

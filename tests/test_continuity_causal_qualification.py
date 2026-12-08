@@ -51,3 +51,10 @@ def test_report_and_inverted_event_dates_are_not_direct_ordered_proof():
     inverted = event(2, "Nara devolveu a pulseira à dona.", happened_at="2026-12-04")
     for second in (indirect, inverted):
         assert assess([first, second], {"npc": "Nara"}).proof is None
+
+
+def test_known_event_order_does_not_depend_on_the_order_the_character_learned_it():
+    found = event(2, "Nara encontrou a pulseira.", happened_at="2026-12-04")
+    returned = event(1, "Nara devolveu a pulseira à dona.", happened_at="2026-12-05")
+    result = assess([returned, found], {"npc": "Nara"})
+    assert result.proof["sources"] == ["2", "1"]

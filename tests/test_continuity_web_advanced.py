@@ -222,11 +222,11 @@ def test_compact_selector_refuses_fabricated_facts_even_with_valid_ids(enabled, 
              "text": "Relato retirado."})
         rejected = post(client, path, payload)
         assert "caixa" not in rejected["reply"] and "outra cena" in rejected["reply"]
-        assert rejected["provider_selection"] == "invalid_or_unavailable"
-        assert len(model.payloads) == 1
+        assert rejected["provider_selection"] == "not_needed"
+        assert not model.payloads
         core.cognition._providers.pop("inferway")
         fallback = post(client, path, payload)
-        assert fallback["reply"] == rejected["reply"] and fallback["provider_selection"] == "unavailable"
+        assert fallback["reply"] == rejected["reply"] and fallback["provider_selection"] == "not_needed"
     finally:
         client.close()
         core.close()
@@ -298,10 +298,14 @@ def test_v4_journal_migrates_audience_without_making_old_facts_world_visible(ena
 
 
 def test_new_portuguese_prose_drives_core_attitude_and_abstains_on_conflict(enabled, monkeypatch):
+    exercise_causal_prose(monkeypatch)
+
+
+def exercise_causal_prose(monkeypatch, *, storage=None):
     model = Model(monkeypatch)
     campaign, amora, visitor, target, first, next_, third, withdraw = (identifier(i) for i in range(231, 239))
     root = f"{PREFIX}/campaigns/{campaign}"
-    core, client = open_core()
+    core, client = open_core(storage=storage)
     prompt = "Como você reage ao que lembra?"
     try:
         post(client, f"{PREFIX}/campaigns", {"id": campaign, "title": "Trilhos", "characters": [
@@ -324,7 +328,7 @@ def test_new_portuguese_prose_drives_core_attitude_and_abstains_on_conflict(enab
         client.close()
         core.close()
 
-    core, client = open_core()
+    core, client = open_core(storage=storage)
     try:
         core.clock.advance(timedelta(days=4))
         model.write("participant", "Eu respiro fundo e recuo antes de avançar.")

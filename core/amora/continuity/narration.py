@@ -16,7 +16,7 @@ from amora.cognition.realization import RealizationFrame
 from .causality import assess
 from .models import Campaign, Character, Input, Line, Recall
 from .privacy import safe_metadata, safe_text
-from .selection import Selection, Selector, context_for, prompt_for
+from .selection import Selection, Selector, action_query, context_for, prompt_for
 from .semantic_voice import validate_voice
 from .store import Conflict, Missing
 
@@ -153,6 +153,13 @@ class FictionTurn:
         mode = scene_intent(query)
         if not campaign and mode is None:
             return None
+        if campaign and mode is None and action_query(query) and safe_metadata(query):
+            selection = await asyncio.to_thread(
+                self.selector.select, campaign, character, Recall(query=query), remote=False,
+            )
+            text, sources = selection.reply(campaign, character)
+            return {"state": "fiction_local_recall", "recall_state": selection.state,
+                    "text": text, "sources": sources}
         if (not safe_metadata(query) or not remote_allowed or os.getenv("AMORA_CONTINUITY_PROVIDER_V1") != "1"):
             return {"text": "Para narrar aqui, é preciso autorizar o processamento da cena.",
                     "state": "fiction_processing_blocked"}

@@ -195,6 +195,22 @@ def test_recall_uses_real_provider_wire_and_limited_open(config, monkeypatch):
         assert all(id_ not in result["reply"] for id_ in (first, second))
         assert "outra cena" in result["reply"]
         assert result["budget"]["tokens_estimated"] <= 8000
+        assert result["provider_selection"] == "not_needed"
+        assert not captured
+        # Inspect the adapter wire offline. The actual recall route has no use
+        # for a provider proposal when it already needs another scene.
+        import asyncio
+        from uuid import uuid4
+        from amora.continuity.models import Recall
+        from amora.continuity.selection import context_for
+
+        selection = client.app.state.continuity_fiction.selector.select(
+            campaign, actor, Recall(**request), remote=True,
+        )
+        context = context_for(query, actor, selection, uuid4(), core.clock.now())
+        context._continuity_evidence["compact_realization"] = True
+        context.dialogue_plan["response_moves"] = ["select_evidence"]
+        asyncio.run(core.cognition._providers["inferway"].realize(context))
         messages = captured[0]["messages"]
         assert [item["role"] for item in messages] == ["system", "user"]
         assert "SINAL_LOCAL" not in json.dumps(messages)
