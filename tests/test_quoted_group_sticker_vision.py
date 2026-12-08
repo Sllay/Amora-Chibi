@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import struct
 import zlib
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
 from amora.app import AmoraCore
@@ -310,6 +312,7 @@ async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallbac
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["quoted", "current"])
+@pytest.mark.parametrize("caption", [None, "Amora ver essa figurinha"], ids=["accented", "infinitive"])
 @pytest.mark.parametrize("actor,remote,flag,allowed", [
     (OWNER, True, "1", True),
     (OWNER, False, "1", False),
@@ -317,7 +320,7 @@ async def test_current_sticker_rejects_provider_refusal_without_retry_or_fallbac
     (OTHER, True, "1", False),
 ])
 async def test_literal_sticker_address_uses_existing_group_floor_and_authorization(
-    core, monkeypatch, kind, actor, remote, flag, allowed,
+    core, monkeypatch, kind, caption, actor, remote, flag, allowed,
 ):
     monkeypatch.setenv("AMORA_DISCORD_QUOTED_STICKER_VISION", flag)
     monkeypatch.setenv("AMORA_DISCORD_CURRENT_STICKER_VISION", flag)
@@ -330,8 +333,8 @@ async def test_literal_sticker_address_uses_existing_group_floor_and_authorizati
     monkeypatch.setattr(core.cognition, "respond_observed", not_dialogue)
     payload = (current_packet(core, actor=actor, remote=remote) if kind == "current"
                else packet(core, actor=actor, remote=remote, image=remote))
-    payload.update(text="Amora, vê essa figurinha?" if kind == "quoted"
-                   else "  Amora qual é a expressão desta figurinha?", mentions_amora=False)
+    payload.update(text=caption or ("Amora, o que tu vê nessa figurinha?" if kind == "quoted"
+                   else "  Amora, o que você vê nesta figurinha?"), mentions_amora=False)
     result = await core.messaging.receive(InboundMessage.model_validate(payload))
     assert result.decision.action == RoutingAction.RESPOND
     assert "GROUP_EXPLICIT_VOCATIVE_AMORA" in result.decision.reason_codes
@@ -348,6 +351,7 @@ async def test_literal_sticker_address_uses_existing_group_floor_and_authorizati
 @pytest.mark.parametrize("override", [
     {"text": "Eu perguntei a Amora qual a expressão da figurinha"},
     {"text": "Amorax vê essa figurinha"},
+    {"text": "ver essa figurinha"},
     {"mentioned_actor_ids": [OTHER]},
     {"conversation_id": GUILD},
 ])
@@ -393,6 +397,51 @@ async def test_owner_dm_uses_real_sticker_pixels_without_enabling_group(core, mo
     assert "olhos arregalados" in result.outbound[0].text
     assert primary.calls[0][0].content_base64 == PNG
     assert primary.calls[0][1] == DM_PROMPT
+
+
+@pytest.mark.parametrize("current", [True, False])
+async def test_dm_sticker_description_follows_pixels_with_same_native_id(core, monkeypatch, current):
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", "1")
+    monkeypatch.setenv("AMORA_DISCORD_IMAGE_VISION", "1")
+
+    class PixelPrimary(Primary):
+        async def analyze(self, image, prompt):
+            result = await super().analyze(image, prompt)
+            with Image.open(io.BytesIO(base64.b64decode(image.content_base64))) as decoded:
+                color = {(255, 0, 0): "vermelho", (0, 0, 255): "azul"}[decoded.getpixel((0, 0))]
+            return result | {"description": f"Um quadrado {color}."}
+
+    primary = PixelPrimary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+    for index, (rgb, color) in enumerate([((255, 0, 0), "vermelho"), ((0, 0, 255), "azul")]):
+        pixels = io.BytesIO()
+        Image.new("RGB", (8, 8), rgb).save(pixels, format="PNG")
+        data = dm_packet(core, current=current)
+        data["message_id"] = str(int(QUESTION) + 10 + 2 * index)
+        asset = data["current_sticker" if current else "quoted_sticker"]
+        if current:
+            asset["source_message_id"] = data["message_id"]
+        else:
+            data["reply_to_message_id"] = str(int(data["message_id"]) - 1)
+            asset["source_message_id"] = data["reply_to_message_id"]
+        asset["image"]["content_base64"] = base64.b64encode(pixels.getvalue()).decode("ascii")
+        result = await core.messaging.receive(InboundMessage.model_validate(data))
+        assert f"Um quadrado {color}." in result.outbound[0].text
+    assert [image.attachment_id for image, _ in primary.calls] == [STICKER, STICKER]
+
+
+@pytest.mark.parametrize("current", [True, False])
+async def test_dm_lottie_without_render_abstains_without_vision(core, monkeypatch, current):
+    monkeypatch.setenv("AMORA_DISCORD_DM_STICKER_VISION", "1")
+    primary = Primary()
+    core.messaging.incoming_vision = SimpleNamespace(primary=primary)
+    data = dm_packet(core, current=current, image=False)
+    data["current_sticker" if current else "quoted_sticker"]["format_type"] = 3
+    if current:
+        data["expressions"][0]["format_type"] = 3
+    result = await core.messaging.receive(InboundMessage.model_validate(data))
+    assert result.outbound[0].text == (NO_VIEW_CURRENT if current else NO_VIEW)
+    assert not primary.calls
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ import logging
 import os
 import re
 
-from amora.cognition.visual_context import visual_context_for_request
+from amora.cognition.visual_context import MAX_STANDARD_VISUAL_DESCRIPTION_CHARS, visual_context_for_request
 from amora.events import PrivacyScope
 
 from .disclosure import audience_text_allowed, public_text_allowed
@@ -31,7 +31,7 @@ _VISUAL = re.compile(
 # Mirror the direct language in workers/discord/quoted-sticker.mjs.
 # It identifies a request, never grants authority without the native envelope.
 _DIRECT_VISUAL = re.compile(
-    r"^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|olha|olhe|o que aparece)"
+    r"^(?:(?:<@!?\d{17,20}>|@?amora)[ ,:]+)*(?:veja|vê|ve|ver|olha|olhe|o que aparece)"
     r" +(?:essa|esta|nessa|nesta|a) +(?:figurinha|sticker|adesivo)[ ?!.]*$",
     re.I,
 )
@@ -106,14 +106,23 @@ def is_quoted_sticker_request(message, decision) -> bool:
         and not message.reply_to_amora and message.reply_to_message_id
     )
 
-def _safe_description(text: object, audience: str) -> str | None:
-    if not isinstance(text, str) or any(ord(c) < 32 or ord(c) == 127 for c in text):
-        return None
+def _checked_description(text: object, audience: str) -> tuple[str | None, str | None]:
+    if not isinstance(text, str):
+        return None, "INVALID_TYPE"
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        return None, "CONTROL_CHARACTER"
     clean = " ".join(text.split())
-    if (not clean or len(clean) > 240 or re.search(r"(?i)https?://|www\.|[@<>]", clean)
-            or not public_text_allowed(clean) or not audience_text_allowed(clean, audience_id=audience)):
-        return None
-    return clean
+    if not clean:
+        return None, "EMPTY"
+    if len(clean) > MAX_STANDARD_VISUAL_DESCRIPTION_CHARS:
+        return None, "TOO_LONG"
+    if re.search(r"(?i)https?://|www\.|[@<>]", clean):
+        return None, "LINK_OR_MENTION"
+    if not public_text_allowed(clean):
+        return None, "PUBLIC_POLICY"
+    if not audience_text_allowed(clean, audience_id=audience):
+        return None, "AUDIENCE_POLICY"
+    return clean, None
 
 
 async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, str | None] | None:
@@ -123,8 +132,9 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
 
     dm = message.channel_type == ChannelType.DM
     kind = "current" if current else "quoted"
-    def unavailable(category: str):
-        _LOG.info("quoted_sticker stage=core kind=%s reason=%s", kind, category)
+    def unavailable(category: str, *, detail: str | None = None):
+        _LOG.info("quoted_sticker stage=core kind=%s reason=%s%s",
+                  kind, category, f" detail={detail}" if detail else "")
         return (NO_VIEW_CURRENT if current else NO_VIEW), "QUOTED_STICKER_UNAVAILABLE", None
 
     asset = message.current_sticker if current else message.quoted_sticker
@@ -195,7 +205,7 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
             and cached.content_fingerprint == cached.last_visual_analysis_content_fingerprint
             and cached.metadata.get("format_type") == asset.format_type
             and (image_hash is None or image_hash == cached.content_fingerprint)):
-        text = _safe_description(cached.semantic_profile.short_description, session)
+        text, _ = _checked_description(cached.semantic_profile.short_description, session)
         if text is not None and still_current():
             _LOG.info("quoted_sticker stage=core kind=%s reason=VERIFIED_CACHE", kind)
             label = "Pela análise dessa figurinha" if current else "Pela análise da figurinha citada"
@@ -223,7 +233,8 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
         )
     token = VISUAL_AUTHORIZATION.set(guard)
     try:
-        value = await asyncio.wait_for(provider.analyze(asset.image, prompt), timeout=12)
+        analyze = getattr(provider, "analyze_sticker", provider.analyze)
+        value = await asyncio.wait_for(analyze(asset.image, prompt), timeout=12)
         result = visual_context_for_request(value, remote=True, private=True, mode="reply")
     except Exception as exc:
         return unavailable("PRIMARY_" + visual_failure_reason(exc).upper())
@@ -233,9 +244,9 @@ async def observe_quoted_sticker(service, message, decision) -> tuple[str, str, 
         return unavailable("SOURCE_STALE")
     if not result or result["status"] != "analyzed" or result["confidence"] < .45:
         return unavailable("NO_RELIABLE_OBSERVATION")
-    text = _safe_description(result["description"], session)
+    text, detail = _checked_description(result["description"], session)
     if text is None:
-        return unavailable("DESCRIPTION_BLOCKED")
+        return unavailable("DESCRIPTION_BLOCKED", detail=detail)
     _LOG.info("quoted_sticker stage=core kind=%s reason=%s",
               kind, "STORYBOARD_OBSERVED" if asset.sampled_frames else "PNG_OBSERVED")
     prefix = "Pelos quadros que consegui ver da figurinha" if asset.sampled_frames else "Pelo desenho da figurinha"

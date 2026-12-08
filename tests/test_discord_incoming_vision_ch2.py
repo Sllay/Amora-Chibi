@@ -66,6 +66,8 @@ async def test_incoming_adapter_sends_bounded_image_and_validates_closed_json(tm
         assert body["response_format"]["json_schema"]["strict"] is True
         assert body["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
         content = body["messages"][0]["content"]
+        assert "Se houver texto legível, transcreva" in content[0]["text"]
+        assert "descrição até 650 caracteres" in content[0]["text"]
         assert content[1]["image_url"]["url"] == "data:image/png;base64," + payload().content_base64
         return httpx.Response(200, json={"choices": [
             {"message": {"content": json.dumps({

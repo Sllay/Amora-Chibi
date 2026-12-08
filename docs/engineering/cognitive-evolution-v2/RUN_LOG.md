@@ -763,6 +763,19 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   reprodução até o fim. Fala clara de outra pessoa captada pelo mesmo microfone
   ainda não é distinguível como identidade. Notas de voz e DMs não mudam.
 
+### Confiabilidade Discord (07/12) — descrição visual de figurinhas
+
+- Fixtures para PNG atual e citado reproduziram a instrução genérica de OCR
+  no sensor e a recusa agregada `DESCRIPTION_BLOCKED`. Os sinais operacionais
+  recebidos não estão correlacionados por turno e a causa exata segue aberta.
+- O pedido interno de figurinha pede uma frase de até 650 caracteres e
+  `visible_text` vazio. Figurinha e visão padrão compartilham o teto existente
+  de 650. Controles, links/menções e as duas políticas de divulgação continuam
+  validados. Respostas rejeitadas mantêm o fallback, sem truncamento ou nova
+  chamada.
+- O campo sanitizado `detail` discrimina a primeira regra que bloqueou a
+  descrição. O motivo agregado e a resposta ao usuário seguem compatíveis.
+
 ### Confiabilidade Discord (06/12) — figurinha nativa na DM
 
 - A admissão visual de fotos na DM não identificava assets `sticker_items`, e
@@ -781,3 +794,22 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   terceiro ou outra sala, flag, consentimento, imagem indisponível e escopo.
   Regressões de grupo e de animação foram rodadas; validação Discord ao vivo
   segue distinta do CI.
+
+### Confiabilidade Discord (07/12) — limite de palavra em pedido visual
+
+- Na base `50b783fdac68a6d82dc1812d979605338f82ed40`, a fixture de servidor
+  reproduziu um pedido dirigido à Amora que o Core interpretava, mas o worker
+  descartava antes do download. O limite de palavra JavaScript não reconhecia
+  o `ê` final de “o que tu vê”.
+- O worker agora reconhece a fronteira Unicode nesse vocabulário. Flags,
+  consentimento, identidade, vínculo nativo e checagens do Core seguem iguais.
+- A regressão falhou antes do ajuste. Depois, passaram 37 testes Node e 93
+  Python, com Gateway, CDN e provedor simulados e FFmpeg local. Revisão em
+  rascunho. A causa do incidente no Discord depende de evidência operacional.
+
+- Complemento no PR #450: o formato coloquial com infinitivo após o vocativo
+  também falhava no worker e no Core, tanto para figurinha atual quanto
+  citada. Os dois reconhecedores agora incluem esse verbo no padrão direto.
+  As fixtures cobrem texto sem vocativo, flag desligada, ausência de
+  consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
+  Python com dados sintéticos.

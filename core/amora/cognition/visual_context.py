@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .visual_spatial import SpatialObservation
 
 
+MAX_STANDARD_VISUAL_DESCRIPTION_CHARS = 650
+
+
 class IncomingVisualObservation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -45,7 +48,7 @@ class IncomingVisualObservation(BaseModel):
             if (self.status != "analyzed" or self.observation_version != 2
                     or not self.provider or not self.model):
                 raise ValueError("incomplete detailed observation provenance")
-        elif (len(self.description) > 650 or len(self.visible_text) > 8
+        elif (len(self.description) > MAX_STANDARD_VISUAL_DESCRIPTION_CHARS or len(self.visible_text) > 8
               or len(self.uncertainties) > 6
               or any(len(item) > 120 for item in self.visible_text + self.uncertainties)
               or any(value is not None for value in (self.observation_version, self.provider, self.model, self.spatial))):
