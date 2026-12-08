@@ -9,7 +9,7 @@ let pollTimer = null;
 // The standalone Shell must not reintroduce a dependency on the host terminal.
 // Reuse the existing Dev master-key flow so an operator can unlock this page
 // directly from the browser when no pairing code can be generated on the host.
-import("./dev-master-key.mjs?v=20261103-1")
+import("./dev-master-key.mjs?v=20261208-bk1")
   .then((module) => module.installDevMasterKey({ OperatorState }))
   .catch(() => {});
 
