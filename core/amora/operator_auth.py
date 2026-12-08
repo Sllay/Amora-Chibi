@@ -6,7 +6,9 @@ import hmac
 import re
 import secrets
 
-from amora.dev_auth import signing_secrets
+import os
+
+from amora.dev_auth import signing_secrets, validate_dev_master_key
 
 
 OPERATOR_TOKEN_TTL_SECONDS = 12 * 60 * 60
@@ -29,18 +31,23 @@ def issue_operator_token(secret: str, clock, *, ttl_seconds: int = OPERATOR_TOKE
     return prefix + payload + "." + signature
 
 
-def operator_token_role(token: str, secret: str, clock) -> str | None:
+def operator_token_role(token: str, secret: str, clock, *, dev_only: bool = False) -> str | None:
     try:
         prefix, version, payload, signature = token.split(".")
         if prefix != "browser" or version != "v3" or len(payload) > 256:
             return None
         signed = ("browser.v3." + payload).encode("utf-8")
+        if dev_only:
+            master = validate_dev_master_key(secret, cloud=os.getenv("AMORA_MODE") == "cloud")
+            candidates = (master,) if master else ()
+        else:
+            candidates = signing_secrets(secret)
         valid_signature = any(
             hmac.compare_digest(
                 hmac.new(candidate.encode("utf-8"), signed, hashlib.sha256).hexdigest().encode("ascii"),
                 signature.encode("ascii"),
             )
-            for candidate in signing_secrets(secret)
+            for candidate in candidates
         )
         if not valid_signature:
             return None
