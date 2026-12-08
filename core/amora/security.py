@@ -16,9 +16,12 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
+from starlette.requests import HTTPConnection
 from starlette.responses import FileResponse, JSONResponse
 
-from amora.dev_auth import signing_secrets, validate_dev_master_key
+from amora.dev_auth import BK_PREVIEW_COOKIE, signing_secrets, validate_dev_master_key
+
+BK_ACCESS_PUBLIC = {"/v1/bk-access/enroll", "/v1/bk-access/unlock", "/v1/bk-access/forget"}
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -241,7 +244,7 @@ def http_processing_deadline_seconds(path: str, method: str, *, worker: bool) ->
 
 class SecurityMiddleware:
     def __init__(
-        self, app, *, settings, clock, authenticate, web_access=None, worker=False
+        self, app, *, settings, clock, authenticate, web_access=None, worker=False, bk_preview_access=None
     ):
         self.app, self.settings, self.clock = app, settings, clock
         self.authenticate, self.web_access, self.worker = (
@@ -249,6 +252,7 @@ class SecurityMiddleware:
             web_access,
             worker,
         )
+        self.bk_preview_access = bk_preview_access
         self.limits = RateLimits(clock)
         self.expensive_running = 0
         self.bodies_running = 0
@@ -386,7 +390,10 @@ class SecurityMiddleware:
             if method not in {"GET", "HEAD"} and not is_issue:
                 return await respond(403, "preview is read only")
             supplied = headers.get(b"authorization", b"")
-            if not prism_link.basic_ok(supplied, password):
+            via_bk = bool(self.bk_preview_access and self.bk_preview_access(
+                HTTPConnection(scope).cookies.get(BK_PREVIEW_COOKIE, "")
+            ))
+            if not via_bk and not prism_link.basic_ok(supplied, password):
                 if not self.limits.allow("auth_fail", peer, 20):
                     return await respond(429, "authentication limit reached")
                 return await JSONResponse(
@@ -405,7 +412,7 @@ class SecurityMiddleware:
                 return await JSONResponse({"path": prism_link.PREFIX+token+"/live-overlay/", "expires_in": prism_link.TTL})(scope, receive, secured_send)
             return await self.app(scope, receive, secured_send)
         public = (
-            path in {"/health", "/ready", "/live", "/v1/pairing/redeem"}
+            path in ({"/health", "/ready", "/live", "/v1/pairing/redeem"} | BK_ACCESS_PUBLIC)
             and not self.worker
         )
         public = public or (path == "/live" and self.worker)

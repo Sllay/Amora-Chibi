@@ -9,6 +9,17 @@ genérico para as rotas administrativas do laboratório.
   (`AMORA_SECRET_INFERWAY_API_KEY`) e o desbloqueio Dev do dono
   (`AMORA_DEV_MASTER_KEY`). Não crie uma chave Inferway nova.
   Nunca copie segredos para issues, URLs ou logs.
+- Opcional: configure `BK_PASSCODE` apenas no Core. São ao menos 6 dígitos
+  ASCII (zeros à esquerda contam). Não use um código conhecido ou reutilizado.
+  Na Web, cadastre seu navegador marcando a caixa ao entrar com a Master Dev.
+  Depois, **Entrar com BK Passcode** em Dev concede a mesma sessão Operator
+  que abre o RPG. O cadastro expira em 30 dias; trocar a Master Dev ou o PIN
+  revoga cadastros e sessões emitidas pelo PIN. Em um aparelho emprestado,
+  não cadastre o navegador. O PIN nunca é aceito sozinho como Bearer, no
+  pareamento temporário nem no login Basic do PRISM; quando habilitado, o
+  preview recebe uma sessão curta pelo botão Web apropriado.
+  A tentativa sem dispositivo não entra na cota; 5 erros com dispositivo
+  cadastrado bloqueiam essa via por 15 minutos, preservando a Master Dev.
 - Entrada: `/web/rpg-pilot` na origem HTTPS existente. O HTML só contém a
   interface. As operações privadas exigem uma credencial Operator assinada
   pela chave Dev do proprietário. Sessões Web comuns, pareamento Operator

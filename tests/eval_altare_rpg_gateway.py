@@ -15,6 +15,7 @@ from amora.time import SystemClock
 ADMIN = "synthetic-core-admin-" + "a" * 32
 DEV = "synthetic-dev-owner-" + "b" * 32
 PILOT = "synthetic-loopback-" + "c" * 32
+PIN = "005127"  # fixture only
 PILOT_PORT = 18765
 ENTRY = "/v1/operator/rpg-pilot/v1/web/utterance"
 
@@ -24,7 +25,7 @@ def launch(home, port, *, gateway):
                AMORA_SECRET_LOCAL_API_TOKEN=ADMIN if gateway else PILOT,
                AMORA_MODE="cloud" if gateway else "local")
     if gateway:
-        env.update(AMORA_DURABLE_FILESYSTEM="true", AMORA_DEV_MASTER_KEY=DEV,
+        env.update(AMORA_DURABLE_FILESYSTEM="true", AMORA_DEV_MASTER_KEY=DEV, BK_PASSCODE=PIN,
                    AMORA_PUBLIC_ORIGINS="https://amora-pilot.example", AMORA_RPG_PILOT_INTERNAL_TOKEN=PILOT)
     else:
         env.update(AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
@@ -88,6 +89,17 @@ if __name__ == "__main__":
                 assert c.get("/web/continuity.html?pilot=1").status_code == 200
                 assert c.post(ENTRY,json=body).status_code == 401
                 assert c.post(ENTRY,headers={"Authorization":"Bearer "+ADMIN},json=body).status_code == 403
+                origin = {"Origin": "https://amora-pilot.example"}
+                assert c.post("/v1/bk-access/unlock", headers=origin,
+                              json={"pin": PIN, "role": "operator"}).status_code == 403
+                enrolled = c.post("/v1/bk-access/enroll", headers=headers | origin, json={})
+                assert enrolled.status_code == 200, enrolled.text
+                # Test fixture connects over loopback HTTP, unlike the deployed HTTPS proxy.
+                device = next(iter(enrolled.cookies.jar))
+                unlocked = c.post("/v1/bk-access/unlock", headers=origin | {
+                    "Cookie": f"{device.name}={device.value}"}, json={"pin": PIN, "role": "operator"})
+                assert unlocked.status_code == 200, unlocked.text
+                headers = {"Authorization": "Bearer " + unlocked.json()["token"]}
                 result=c.post(ENTRY,headers=headers,json=body)
                 assert result.status_code==200, result.text
                 reply=result.json()["continuity_reply"]
@@ -103,7 +115,7 @@ if __name__ == "__main__":
                 assert reply2["state"]=="fiction_draft",reply2
                 assert reply2["campaign"]==reply["campaign"]
                 assert c.get("/ready").status_code==200
-                print("Private HTTP pilot: anonymous/admin denied; Dev narration, separate journal and restart passed.")
+                print("Private HTTP pilot: anonymous/admin denied; BK Passcode narration, separate journal and restart passed.")
         finally:
             stop(pilot)
             if main is not None:

@@ -64,7 +64,7 @@ if (typeof document !== 'undefined') {
   import('./operator-presence-authority.mjs?v=20261031-98')
     .then((module) => module.installPresenceAuthorityControl({ operatorKey: OPERATOR_KEY }))
     .catch(() => {});
-  import('./dev-master-key.mjs?v=20261101-101')
+  import('./dev-master-key.mjs?v=20261208-bk1')
     .then((module) => module.installDevMasterKey({ OperatorState }))
     .catch(() => {});
   import('./operator-recovery-controls.mjs?v=20261115-1')

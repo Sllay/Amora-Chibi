@@ -8,7 +8,7 @@ import secrets
 
 import os
 
-from amora.dev_auth import signing_secrets, validate_dev_master_key
+from amora.dev_auth import bk_session_secret, signing_secrets, validate_dev_master_key
 
 
 OPERATOR_TOKEN_TTL_SECONDS = 12 * 60 * 60
@@ -31,15 +31,16 @@ def issue_operator_token(secret: str, clock, *, ttl_seconds: int = OPERATOR_TOKE
     return prefix + payload + "." + signature
 
 
-def operator_token_role(token: str, secret: str, clock, *, dev_only: bool = False) -> str | None:
+def operator_token_role(token: str, secret: str, clock, *, dev_only: bool = False, master_only: bool = False) -> str | None:
     try:
         prefix, version, payload, signature = token.split(".")
         if prefix != "browser" or version != "v3" or len(payload) > 256:
             return None
         signed = ("browser.v3." + payload).encode("utf-8")
-        if dev_only:
+        if dev_only or master_only:
             master = validate_dev_master_key(secret, cloud=os.getenv("AMORA_MODE") == "cloud")
-            candidates = (master,) if master else ()
+            bk = None if master_only else bk_session_secret(secret)
+            candidates = tuple(value for value in (master, bk) if value is not None)
         else:
             candidates = signing_secrets(secret)
         valid_signature = any(

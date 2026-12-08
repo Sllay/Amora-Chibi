@@ -72,6 +72,7 @@ class BundleTest(unittest.TestCase):
         env = production(
             AMORA_HOME="/data/amora", AMORA_RPG_PILOT_ENABLED="1",
             AMORA_DEV_MASTER_KEY="dev-for-core-only",
+            BK_PASSCODE="synthetic-passcode-not-for-children",
             AMORA_SECRET_LOCAL_API_TOKEN="live-admin",
             AMORA_POSTGRES_DSN="live-database",
             AMORA_SECRET_INFERWAY_API_KEY="existing-model",
@@ -87,7 +88,9 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(bundle.ConfigError, "RPG_PILOT_PROVIDER_NOT_CONFIGURED"):
             bundle.prepare_pilot(env | {"AMORA_SECRET_INFERWAY_API_KEY": ""}, 8765, "internal")
         self.assertEqual(pilot["AMORA_SECRET_LOCAL_API_TOKEN"], "internal")
-        for key in ("AMORA_DEV_MASTER_KEY", "AMORA_POSTGRES_DSN",
+        self.assertIn("BK_PASSCODE", bundle.prepare(env)[1])
+        self.assertNotIn("BK_PASSCODE", bundle.prepare(env)[2])
+        for key in ("AMORA_DEV_MASTER_KEY", "BK_PASSCODE", "AMORA_POSTGRES_DSN",
                     "DISCORD_BOT_TOKEN", "AMORA_MESSAGING_SERVICE_TOKEN"):
             self.assertNotIn(key, pilot)
         for forbidden in ("AMORA_RPG_PILOT_INTERNAL_TOKEN", "AMORA_RPG_PILOT_ENABLED"):

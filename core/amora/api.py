@@ -244,6 +244,8 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
     register_continuity_routes(app, core, require_auth)
     from amora.continuity.pilot_gateway import register_pilot_gateway
     register_pilot_gateway(app, expected_token, core.clock)
+    from amora.bk_access import register_bk_access
+    register_bk_access(app, expected_token, core.clock, core.paths.cache / "bk-passcode.sqlite3")
     register_world_routes(app, core, require_auth)
     register_emotion_routes(app, core, require_auth)
     register_autonomy_routes(app, core, require_auth)
@@ -622,11 +624,13 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
             or token_role(supplied, expected_token(), core.clock)
         )
 
+    from amora.dev_auth import bk_preview_ok
     app.add_middleware(
         SecurityMiddleware,
         settings=settings,
         clock=core.clock,
         authenticate=authenticate,
         web_access=browser_access,
+        bk_preview_access=lambda cookie: bk_preview_ok(cookie, expected_token(), int(core.clock.now().timestamp())),
     )
     return app
