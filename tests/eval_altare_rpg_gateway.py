@@ -1,0 +1,110 @@
+"""Two real Core processes on loopback, one disposable pilot DB, no external provider."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+from tempfile import TemporaryDirectory
+
+import httpx
+
+from amora.operator_auth import issue_operator_token
+from amora.time import SystemClock
+
+ADMIN = "synthetic-core-admin-" + "a" * 32
+DEV = "synthetic-dev-owner-" + "b" * 32
+PILOT = "synthetic-loopback-" + "c" * 32
+PILOT_PORT = 18765
+ENTRY = "/v1/operator/rpg-pilot/v1/web/utterance"
+
+def launch(home, port, *, gateway):
+    env = {k: os.environ[k] for k in ("PATH", "PYTHONPATH") if k in os.environ}
+    env.update(HOME=str(home), AMORA_HOME=str(home), AMORA_WEB_ROOT=str(Path("web").absolute()),
+               AMORA_SECRET_LOCAL_API_TOKEN=ADMIN if gateway else PILOT,
+               AMORA_MODE="cloud" if gateway else "local")
+    if gateway:
+        env.update(AMORA_DURABLE_FILESYSTEM="true", AMORA_DEV_MASTER_KEY=DEV,
+                   AMORA_PUBLIC_ORIGINS="https://amora-pilot.example", AMORA_RPG_PILOT_INTERNAL_TOKEN=PILOT)
+    else:
+        env.update(AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
+                   AMORA_CONTINUITY_PROVIDER_V1="1", AMORA_SECRET_INFERWAY_API_KEY="synthetic-only-never-remote")
+    code = """
+import os, json, httpx, uvicorn
+from amora.app import AmoraCore
+from amora.api import create_api
+if os.getenv('AMORA_MODE') == 'local':
+    from amora.cognition.providers_inferway import InferwayCognitiveProvider
+    client = httpx.AsyncClient
+    def model(request):
+        assert str(request.url) == InferwayCognitiveProvider.API_URL
+        turn = json.loads(request.content)
+        assert 'AMORA CORE EVIDENCE' in turn['messages'][0]['content']
+        out = {'moves': [{'kind':'narrate_scene', 'text':json.dumps({'voice':'participant',
+           'text':('Eu avanço até a porta sem apagar a luz.' if 'Continua.' in turn['messages'][-1]['content'] else 'Eu observo a lanterna no corredor.')})}], 'closing':'statement'}
+        return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
+    httpx.AsyncClient = lambda *a, **k: client(*a, **(k | {'transport':httpx.MockTransport(model)}))
+uvicorn.run(create_api(AmoraCore.bootstrap(),own_core=True),host='127.0.0.1',
+            port=int(os.environ['TEST_PORT']),access_log=False,log_level='warning',proxy_headers=False)
+"""
+    return subprocess.Popen([sys.executable, "-c", code], env=env | {"TEST_PORT": str(port)})
+
+def ready(proc, origin):
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        assert proc.poll() is None
+        try:
+            if httpx.get(origin+"/ready",timeout=.5).status_code == 200:
+                return
+        except httpx.TransportError:
+            pass
+        time.sleep(.1)
+    raise AssertionError("Core did not become ready")
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=15)
+
+if __name__ == "__main__":
+    with socket.socket() as s:
+        s.bind(("127.0.0.1",0))
+        front_port=s.getsockname()[1]
+    base = f"http://127.0.0.1:{front_port}"
+    with TemporaryDirectory(prefix="rpg-gateway-fixture-") as work:
+        prod = Path(work, "main-only")
+        lab = Path(work, "pilot-only")
+        pilot = launch(lab, PILOT_PORT, gateway=False)
+        main = None
+        try:
+            ready(pilot,f"http://127.0.0.1:{PILOT_PORT}")
+            main=launch(prod, front_port, gateway=True)
+            ready(main,base)
+            headers={"Authorization":"Bearer "+issue_operator_token(DEV,SystemClock())}
+            body={"text":"Crie uma cena com uma lanterna num corredor.",
+                  "session_id":"autoteste-campanha","remote_processing_allowed":True}
+            with httpx.Client(base_url=base,timeout=17) as c:
+                assert c.get("/web/rpg-pilot").status_code == 303
+                assert c.get("/web/continuity.html?pilot=1").status_code == 200
+                assert c.post(ENTRY,json=body).status_code == 401
+                assert c.post(ENTRY,headers={"Authorization":"Bearer "+ADMIN},json=body).status_code == 403
+                result=c.post(ENTRY,headers=headers,json=body)
+                assert result.status_code==200, result.text
+                reply=result.json()["continuity_reply"]
+                assert reply["state"]=="fiction_draft", reply
+                assert "lanterna" in reply["text"]
+                assert (lab/"continuity-v1.sqlite3").is_file()
+                assert not (prod/"continuity-v1.sqlite3").exists()
+                stop(pilot)
+                pilot=launch(lab,PILOT_PORT,gateway=False)
+                ready(pilot,f"http://127.0.0.1:{PILOT_PORT}")
+                reply2=c.post(ENTRY,headers=headers,json={"text":"Continua.","session_id":body["session_id"],
+                        "remote_processing_allowed":True}).json()["continuity_reply"]
+                assert reply2["state"]=="fiction_draft",reply2
+                assert reply2["campaign"]==reply["campaign"]
+                assert c.get("/ready").status_code==200
+                print("Private HTTP pilot: anonymous/admin denied; Dev narration, separate journal and restart passed.")
+        finally:
+            stop(pilot)
+            if main is not None:
+                stop(main)

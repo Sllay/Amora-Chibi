@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MessagingCoreClient, workerConfig } from '../common/core-client.mjs';
+import { coreJsonBytes, MessagingCoreClient, workerConfig } from '../common/core-client.mjs';
 import {
   discordAmoraCommandDefinition,
   discordDeferredInteractionResponse,
@@ -21,6 +21,9 @@ import { inspectNativeCurrentSticker, inspectNativeQuotedSticker, nativeQuotedSt
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
 import { collectDiscordVoiceNote } from './incoming-voice.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
+import {
+  fitVisualBody, hasVisualPixels, VISUAL_413_BODY_BYTES, visualBodyBudget, withoutVisualPixels,
+} from './inbound-visual-body.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
 import { messagingTurnId, startTypingProgress } from './typing-progress.mjs';
 import { DiscordVoicePilot, discordVoicePilotConfig } from './voice-call.mjs';
@@ -35,9 +38,6 @@ const READY_POLL_MS = 2_000;
 const IDLE_POLL_MS = 2_500;
 const LOOP_BACKOFF_MAX_MS = 15_000;
 const INBOUND_RETRY_WINDOW_MS = 30_000;
-// 640 KiB WebP yields < 0.9 MiB JSON including Base64 and metadata.
-// Only used after an observed HTTP 413; not a silent quality reduction.
-const IMAGE_RETRY_WIRE_BYTES = 640 * 1024;
 const IMAGE_PIPELINE_VERSION = 'ch2.5';
 const OUTBOUND_CLAIM_LEASE_SECONDS = 120;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,10 +111,12 @@ export class DiscordWorker {
     testGuildId = null,
     rest = null,
     runtime = null,
+    coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
     this.token = token;
     this.core = core;
+    this.coreVisualBodyBytes = coreVisualBodyBytes;
     this.accountScope = accountScope;
     this.remoteProcessingAllowed = remoteProcessingAllowed;
     this.applicationId = applicationId ? String(applicationId) : null;
@@ -814,69 +816,53 @@ export class DiscordWorker {
     try {
       const started = Date.now();
       let attempt = 0;
-      let image413Recovery = 0;
+      const visual = hasVisualPixels(normalized);
+      const transcode = (...args) => this.recompressIncomingImage(...args);
+      let inbound = normalized;
+      let bodyBytes = visual ? coreJsonBytes(inbound) : null;
+      if (visual && bodyBytes > this.coreVisualBodyBytes) {
+        inbound = await fitVisualBody(inbound, this.coreVisualBodyBytes, transcode);
+        if (!inbound) throw Object.assign(new Error('Visual metadata exceeds Core body budget'),
+          { code: 'CORE_VISUAL_BODY_LIMIT' });
+        const preparedBytes = coreJsonBytes(inbound);
+        safeLog('VISUAL_BODY_PREPARED', `before_bytes=${bodyBytes} body_bytes=${preparedBytes}`);
+        bodyBytes = preparedBytes;
+      }
+      let compacted = false;
+      let result;
       while (true) {
         attempt += 1;
         try {
-          const result = await this.core.inbound(normalized);
-          stopTyping('inbound_complete');
-          const action = result?.decision?.action || 'unknown';
-          const outboundCount = Array.isArray(result?.outbound) ? result.outbound.length : 0;
-          const reasons = Array.isArray(result?.decision?.reason_codes)
-            ? result.decision.reason_codes.slice(0, 6).join(',')
-            : 'none';
-          safeLog('CORE_INBOUND_OK', `action=${action} outbound=${outboundCount} duplicate=${Boolean(result?.duplicate)} reasons=${reasons}`);
-          traceDelivery('inbound', result?.outbound?.[0], { normalization_ms: normalizationMs, core_ms: performance.now() - inboundStarted, attempts: attempt });
-          if (outboundCount > 0 && this.ready) await this.flushOutbound();
-          return result;
-        } catch (error) {
-          // A gateway can reject a 4 MiB image after Base64 expands JSON
-          // beyond its request-body cap. Never silently lose the entire turn.
-          // Try one smaller visual derivative, then metadata-only delivery.
-          if (Number(error?.status) === 413 && normalized.incoming_images?.some(item => item.image)) {
-            // One metadata-only retry preserves ordering and caption without
-            // dropping the message or retrying an oversized aggregate body.
-            normalized.incoming_images = normalized.incoming_images.map(item => ({
-              attachment_id:item.attachment_id,
-              ingest_status:item.ingest_status || 'IMAGE_TRANSPORT_TOO_LARGE',
-            }));
-            safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=batch_metadata_only');
-            continue;
+          if (visual && inbound !== normalized) {
+            const state = this.runtime.state?.(normalized.conversation_id, normalized.native_message_id);
+            const cite = inbound.quoted_sticker;
+            const citedState = cite && this.runtime.state?.(normalized.conversation_id, cite.source_message_id);
+            if ((state && (state.deleted || state.revision !== revision))
+                || (citedState && (citedState.deleted || citedState.revision !== 1))) return null;
           }
-          if (Number(error?.status) === 413 && normalized.incoming_image) {
-            if (image413Recovery === 0) {
-              image413Recovery = 1;
-              safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=recompress');
-              try {
-                const source = Buffer.from(normalized.incoming_image.content_base64, 'base64');
-                const reduced = await this.recompressIncomingImage(
-                  source, normalized.incoming_image.content_mime,
-                  { maxBytes: IMAGE_RETRY_WIRE_BYTES },
-                );
-                if (!reduced || reduced.mime !== 'image/webp'
-                    || !Buffer.isBuffer(reduced.bytes)
-                    || reduced.bytes.length > IMAGE_RETRY_WIRE_BYTES
-                    || reduced.bytes.length < 12) {
-                  throw new IncomingImageError('IMAGE_TRANSPORT_RECOMPRESS_INVALID');
-                }
-                normalized.incoming_image = {
-                  ...normalized.incoming_image,
-                  content_mime: reduced.mime,
-                  content_base64: reduced.bytes.toString('base64'),
-                };
-                safeLog('IMAGE_TRANSPORT_RECOVERY', 'action=retry_small_visual');
-              } catch {
-                // Core still receives original native attachment metadata.
-                delete normalized.incoming_image;
-                normalized.incoming_image_status = 'IMAGE_TRANSPORT_TOO_LARGE';
-                safeLog('IMAGE_TRANSPORT_RECOVERY', 'action=metadata_only');
+          result = await this.core.inbound(inbound);
+          break;
+        } catch (error) {
+          if (Number(error?.status) === 413 && visual) {
+            const cap = Math.min(this.coreVisualBodyBytes, VISUAL_413_BODY_BYTES, bodyBytes - 1);
+            let next = null;
+            if (hasVisualPixels(inbound)) {
+              if (!compacted) {
+                next = await fitVisualBody(inbound, Math.min(cap, Math.floor(bodyBytes * 0.75)), transcode);
               }
+              next ??= withoutVisualPixels(inbound);
+            }
+            const nextBytes = next ? coreJsonBytes(next) : Infinity;
+            const retry = nextBytes <= cap;
+            safeLog('VISUAL_CORE_INBOUND_413',
+              `attempt=${attempt} body_bytes=${bodyBytes} action=${!retry ? 'stop' :
+                hasVisualPixels(next) ? 'smaller_visual' : 'metadata_only'}`);
+            if (retry) {
+              inbound = next;
+              bodyBytes = nextBytes;
+              compacted = true;
               continue;
             }
-            delete normalized.incoming_image;
-            normalized.incoming_image_status = 'IMAGE_TRANSPORT_TOO_LARGE';
-            safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=metadata_only');
-            continue;
           }
           const label = errorLabel(error);
           if (!isRetryableCoreError(error)) {
@@ -892,6 +878,16 @@ export class DiscordWorker {
           await sleep(delay);
         }
       }
+      stopTyping('inbound_complete');
+      const action = result?.decision?.action || 'unknown';
+      const outboundCount = Array.isArray(result?.outbound) ? result.outbound.length : 0;
+      const reasons = Array.isArray(result?.decision?.reason_codes)
+        ? result.decision.reason_codes.slice(0, 6).join(',')
+        : 'none';
+      safeLog('CORE_INBOUND_OK', `action=${action} outbound=${outboundCount} duplicate=${Boolean(result?.duplicate)} reasons=${reasons}`);
+      traceDelivery('inbound', result?.outbound?.[0], { normalization_ms: normalizationMs, core_ms: performance.now() - inboundStarted, attempts: attempt });
+      if (outboundCount > 0 && this.ready) await this.flushOutbound();
+      return result;
     } finally {
       stopTyping();
     }

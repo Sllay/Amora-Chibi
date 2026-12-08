@@ -9,6 +9,9 @@ const MIN_PRESENCE_CONTROL_TIMEOUT_MS = 5_000;
 const DEFAULT_OUTBOUND_LEASE_SECONDS = 120;
 const DEFAULT_VISUAL_LEASE_SECONDS = 120;
 
+const coreJson = body => JSON.stringify(body);
+export const coreJsonBytes = body => Buffer.byteLength(coreJson(body), 'utf8');
+
 function cleanBaseUrl(value) {
   const url = new URL(value);
   if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') {
@@ -59,7 +62,7 @@ export class MessagingCoreClient {
           Authorization: `Bearer ${this.token}`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined ? undefined : coreJson(body),
         signal: controller.signal,
       });
       const text = await response.text();
