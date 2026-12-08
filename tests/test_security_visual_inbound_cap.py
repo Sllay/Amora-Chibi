@@ -153,3 +153,54 @@ def test_other_endpoints_retain_original_256_kib_limit(cloud_messaging):
     )
     assert response.status_code == 413
 
+
+
+def test_downstream_vision_413_is_observation_unavailable_not_inbound_http_413(
+    cloud_messaging, monkeypatch,
+):
+    from amora.cognition.models import CognitiveResponsePlan
+    from amora.messaging import ChannelType
+    from amora.messaging.groq_vision import GroqVisionError
+    from amora.messaging.models import AttachmentRef, InboundImageContent
+    from test_platform_messaging_step2 import _bind_bk, _message
+
+    core, client, service = cloud_messaging
+    _bind_bk(core)
+    calls = []
+
+    class RejectingVision:
+        available = True
+
+        async def analyze(self, image, text):
+            calls.append("vision")
+            raise GroqVisionError("INCOMING_VISION_HTTP_413", "fixture", status_code=413)
+
+    async def respond(request, **kwargs):
+        observation = request.metadata["visual_observation"]
+        calls.append((observation["status"], observation["failure_reason"]))
+        return CognitiveResponsePlan(
+            turn_id=request.turn_id, display_text="Imagem indisponível.",
+            speech_text="Imagem indisponível.", provider="fixture", model="fixture",
+        )
+
+    core.messaging.incoming_vision = RejectingVision()
+    monkeypatch.setattr(core.cognition, "respond_observed", respond)
+    message = _message(
+        core, message_id="worker-to-core-413-fixture", actor_id="111111111111111111",
+        channel_type=ChannelType.DM, text="O que aparece na imagem?",
+    ).model_copy(update={
+        "remote_processing_allowed": True,
+        "attachments": [AttachmentRef(attachment_id="987654321098765432", media_type="image/png")],
+        "incoming_image": InboundImageContent(
+            attachment_id="987654321098765432", content_mime="image/png",
+            content_base64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC3sAAAAASUVORK5CYII=",
+        ),
+    })
+    path = "/v1/messaging/worker/inbound"
+    body = message.model_dump(mode="json")
+    first = client.post(path, headers=service, json=body)
+    second = client.post(path, headers=service, json=body)
+    assert first.status_code == second.status_code == 200
+    assert first.json()["decision"]["action"] == "respond"
+    assert second.json()["duplicate"] is True
+    assert calls == ["vision", ("unavailable", "too_large")]
