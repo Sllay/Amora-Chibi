@@ -4,11 +4,12 @@ import pytest
 from amora.continuity.causality import assess
 
 
-def event(id_, text, *, kind="observation", effect="none", happened_at=None):
+def event(id_, text, *, kind="observation", effect="none", happened_at=None, **fields):
     return {
         "id": str(id_), "kind": kind, "effect": effect, "subject": "npc",
         "text": text, "scene": f"scene-{id_}", "happened_at": happened_at,
         "learned_at": f"2026-12-0{id_}",
+        **fields,
     }
 
 
@@ -58,3 +59,41 @@ def test_known_event_order_does_not_depend_on_the_order_the_character_learned_it
     returned = event(1, "Nara devolveu a pulseira à dona.", happened_at="2026-12-05")
     result = assess([returned, found], {"npc": "Nara"})
     assert result.proof["sources"] == ["2", "1"]
+
+
+@pytest.mark.parametrize("threat_changes,linked", [
+    ({}, True),
+    ({"happened_at": "2026-12-01"}, True),
+    ({"happened_at": "2026-12-03"}, False),
+    ({"scene": "outro salão"}, False),
+    ({"campaign_id": "outra campanha"}, False),
+    ({"kind": "report"}, False),
+    ({"text": "Nara recebeu uma ameaça: se não restituísse o broche, seria expulsa."}, True),
+    ({"text": "Nara foi ameaçada: se não devolvesse a pulseira, seria expulsa."}, False),
+    ({"text": "Iara foi ameaçada: se não devolvesse o broche, seria expulsa.", "subject": "other"}, False),
+])
+def test_separate_threat_requires_same_actor_object_campaign_scene_and_compatible_time(threat_changes, linked):
+    found = event(1, "Nara encontrou o broche.", campaign_id="estação", happened_at="2026-12-01")
+    returned = event(2, "Nara devolveu o broche.", campaign_id="estação", happened_at="2026-12-02")
+    threat = event(3, "Nara foi ameaçada: se não devolvesse o broche, seria expulsa.",
+                   scene=returned["scene"], campaign_id="estação") | threat_changes
+    records = [found, returned, threat]
+    roster = {"npc": "Nara", "other": "Iara"}
+
+    result = assess(records, roster)
+    revalidated = assess(records, roster, target="npc", allowed_sources={"1", "2"})
+    if linked:
+        assert result.qualified_sources == ("1", "2", "3")
+        assert result.proof is None and revalidated.proof is None
+    else:
+        assert result.qualified_sources == ()
+        assert result.proof["sources"] == revalidated.proof["sources"] == ["1", "2"]
+    assert assess(records[:2], roster).proof["sources"] == ["1", "2"]
+
+
+def test_a_threat_is_not_a_return_even_if_it_has_a_typed_effect():
+    found = event(1, "Nara encontrou o broche.")
+    threat = event(2, "Nara foi ameaçada: se não devolvesse o broche, seria expulsa.",
+                   effect="supports_trust")
+    result = assess([found, threat], {"npc": "Nara"})
+    assert result.proof is None and result.qualified_sources == ()

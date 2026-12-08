@@ -175,3 +175,87 @@ Para desmontar a instância de ensaio, remova somente o contêiner e o volume de
   pede esclarecimento quando a cena é ambígua e lê a correção vigente. O
   recall factual não gera rascunho nem altera o histórico. As flags continuam
   desligadas por padrão.
+
+## Segunda rodada do aceite
+
+Base local `3b2c139e8271a20f705dd2980ad9b0295a6b6ad5`, árvore
+`b1ce647888dd5ac69ad467caa9c6484ee34516d1`. Os quatro checkpoints continuam
+separados e o aceite independente permanece pendente.
+
+1. **Histórico e escopo.** O seletor recebe apenas registros vigentes da
+   campanha e do ponto de vista autorizado. Core e journal permaneceram no
+   mesmo PostgreSQL 18.7 sintético durante os ensaios nativos. A autorização
+   para processamento remoto continua distinta da leitura local.
+2. **Seleção e contexto.** A pergunta de ação direta, a introdução “você
+   lembra” e a cena antecipada reusam a seleção factual no Core e na Web.
+   As três formas testadas devolvem a observação e o relato com os mesmos IDs.
+   Homônimos e cenas plausíveis pedem esclarecimento específico. Uma cena
+   inacessível recebe a mesma resposta de ausência no Core e na Web.
+   Essas perguntas não chegam ao adapter. Narração e seu envelope de sistema,
+   fala atual e histórico continuam separados.
+3. **RPG e causalidade.** Uma ameaça condicional explícita em outro registro
+   suspende a inferência quando personagem, objeto, campanha e cena coincidem.
+   O Core cita a ação e a ameaça como observações distintas e deixa a leitura
+   em aberto. Uma data conhecida posterior à ação exclui a ligação. Quando
+   uma data falta, a aquisição posterior não basta para excluir a ligação e
+   a ordem fica indeterminada. O Core revalida propostas e atitudes mesmo se
+   os IDs da conclusão anterior continuam vigentes. Retirar ou corrigir a
+   ameaça permite avaliar novamente as fontes restantes.
+4. **Inspeção e reversão.** O navegador local inspecionou a inferência,
+   reiniciou o Core e verificou a suspensão da atitude sem apagar a ação.
+   O ciclo anterior de compactação, correção e desativação continua coberto.
+
+A interpretação está limitada às formas de pergunta e de ameaça explícita
+implementadas. Os testes não demonstram compreensão geral de paráfrases, ligação
+causal irrestrita, qualidade de um modelo real ou comportamento em produção.
+Gateway e provedores reais não participam. A narração usa HTTP simulado.
+
+### Reproduzir a rodada local
+
+Use Python 3.12 com dependências de desenvolvimento, `psycopg[binary]`,
+Uvicorn, Node, Playwright e Chromium. Execute em um shell de laboratório sem
+configuração de produção. Substitua os caminhos de Playwright/Chromium conforme
+a máquina. O usuário e a senha abaixo são exclusivos do banco descartável.
+
+```sh
+docker run --rm -d --name amora-rpg-aceite2-pg \
+  -e POSTGRES_DB=amora_pg_synthetic -e POSTGRES_USER=amora_ci \
+  -e POSTGRES_PASSWORD=synthetic_only -e 'POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8' \
+  -p 127.0.0.1:55439:5432 postgres:18
+docker exec amora-rpg-aceite2-pg pg_isready -h 127.0.0.1 -U amora_ci -d amora_pg_synthetic
+docker exec amora-rpg-aceite2-pg psql -U amora_ci -d amora_pg_synthetic -v ON_ERROR_STOP=1 \
+  -c "ALTER DATABASE amora_pg_synthetic SET amora.continuity_lab = 'journal-v1'"
+
+PYTHONPATH=core:. python -m pytest -p no:cacheprovider -o addopts= \
+  -o asyncio_default_fixture_loop_scope=function -s -m continuity_acceptance \
+  tests/test_continuity_acceptance.py
+
+AMORA_CONTINUITY_PG_TEST_ENDPOINT=postgresql://127.0.0.1:55439/amora_pg_synthetic \
+  PYTHONPATH=core:. python -m pytest -p no:cacheprovider -o addopts= \
+  -o asyncio_default_fixture_loop_scope=function \
+  tests/test_continuity_causal_qualification.py tests/test_continuity_web_advanced.py \
+  tests/test_continuity_local.py tests/test_provider_prompt_contract.py \
+  tests/test_continuity_postgres_lab.py tests/test_memory_v2_timeline_run1.py \
+  tests/test_memory_v2_source_linked_run2.py tests/test_explicit_owner_memory.py \
+  tests/test_persistent_owner_recall.py tests/test_owner_memory_disclosure.py \
+  tests/test_continuity_acceptance.py
+
+NODE_PATH=/caminho/para/node_modules AMORA_EVAL_CHROMIUM=/usr/bin/chromium \
+  PYTHONPATH=core:. python tests/eval_continuity_browser.py
+PYTHONPATH=core:. python tests/eval_memory_scenes.py --report /tmp/aceite2-legado.json
+PYTHONPATH=core:. python tests/eval_memory_scenes.py --model-pair --strict \
+  --report /tmp/aceite2-compacto.json
+docker stop amora-rpg-aceite2-pg
+```
+
+Para repetir o vermelho no commit-base, mantenha os testes novos no checkout
+do candidato e use o Core de outro checkout limpo em `3b2c139e`. As duas
+variantes de frase e as duas parametrizações da ameaça falham no repasse desta
+rodada. A frase direta já passa.
+
+```sh
+git worktree add --detach /tmp/amora-aceite2-base 3b2c139e8271a20f705dd2980ad9b0295a6b6ad5
+PYTHONPATH=/tmp/amora-aceite2-base/core:. python -m pytest -p no:cacheprovider -o addopts= \
+  -o asyncio_default_fixture_loop_scope=function -s -m continuity_acceptance \
+  -k 'paraphrases_recall or later_learned_threat' tests/test_continuity_acceptance.py
+```

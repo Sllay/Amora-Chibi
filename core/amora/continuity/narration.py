@@ -16,7 +16,7 @@ from amora.cognition.realization import RealizationFrame
 from .causality import assess
 from .models import Campaign, Character, Input, Line, Recall
 from .privacy import safe_metadata, safe_text
-from .selection import Selection, Selector, action_query, context_for, prompt_for
+from .selection import Selection, Selector, context_for, is_scoped_recall, prompt_for
 from .semantic_voice import validate_voice
 from .store import Conflict, Missing
 
@@ -153,7 +153,7 @@ class FictionTurn:
         mode = scene_intent(query)
         if not campaign and mode is None:
             return None
-        if campaign and mode is None and action_query(query) and safe_metadata(query):
+        if campaign and mode is None and is_scoped_recall(query) and safe_metadata(query):
             selection = await asyncio.to_thread(
                 self.selector.select, campaign, character, Recall(query=query), remote=False,
             )

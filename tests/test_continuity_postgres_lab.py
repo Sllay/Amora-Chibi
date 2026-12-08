@@ -227,3 +227,15 @@ def test_native_web_causal_prose_round_trip(journal, config, monkeypatch, core_s
         assert db.execute("SELECT count(*) FROM continuity_inference").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM continuity_event").fetchone()[0] == 12
         assert db.execute("SELECT count(*) FROM continuity_narration").fetchone()[0] == 4
+
+
+def test_native_web_separate_threat_and_revision(journal, monkeypatch, core_storage):
+    from test_continuity_acceptance import exercise_separate_threat
+
+    monkeypatch.setenv("AMORA_CONTINUITY_WEB_V1", "1")
+    monkeypatch.setenv("AMORA_CONTINUITY_PROVIDER_V1", "1")
+    monkeypatch.setenv("AMORA_SECRET_INFERWAY_API_KEY", "offline-synthetic")
+    exercise_separate_threat(monkeypatch, "correction", storage=core_storage)
+    with journal.connect() as db:
+        assert db.execute("SELECT count(*) FROM continuity_event").fetchone()[0] == 4
+        assert db.execute("SELECT count(*) FROM continuity_inference").fetchone()[0] == 1

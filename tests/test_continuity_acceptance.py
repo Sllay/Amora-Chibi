@@ -9,25 +9,25 @@ from test_continuity_local import ADMIN, PREFIX, config, identifier, open_core, 
 from test_continuity_web_advanced import Model, enabled, web
 
 
-def campaign(client):
-    root = f"{PREFIX}/campaigns/{identifier(601)}"
+def campaign(client, campaign_id=601, *, other_name="Iara"):
+    root = f"{PREFIX}/campaigns/{identifier(campaign_id)}"
     actor, visitor, person, other = (identifier(i) for i in range(602, 606))
-    post(client, f"{PREFIX}/campaigns", {"id": identifier(601), "title": "Estação",
+    post(client, f"{PREFIX}/campaigns", {"id": identifier(campaign_id), "title": "Estação",
          "characters": [{"id": id_, "name": name} for id_, name in (
-             (actor, "Amora"), (visitor, "Bia"), (person, "Nara"), (other, "Iara"))]})
+             (actor, "Amora"), (visitor, "Bia"), (person, "Nara"), (other, other_name))]})
     return root, actor, visitor, person, other
 
 
-def record(client, root, event, scene, text, subject, audience, *, kind="observation"):
+def record(client, root, event, scene, text, subject, audience, *, kind="observation", **fields):
     return post(client, f"{root}/evidence", {
         "id": identifier(event), "scene": scene, "text": text, "subject": subject,
-        "audience": audience, "kind": kind, "share_with_provider": True,
+        "audience": audience, "kind": kind, "share_with_provider": True, **fields,
     })
 
 
-def recall(client, root, actor, query="O que você lembra?"):
+def recall(client, root, actor, query="O que você lembra?", **fields):
     return post(client, f"{root}/characters/{actor}/recall", {
-        "query": query, "provider": "inferway", "allow_processing": True,
+        "query": query, "provider": "inferway", "allow_processing": True, **fields,
     })
 
 
@@ -118,6 +118,144 @@ def test_one_clue_route_measurement(enabled, monkeypatch):
         assert "outra cena" in result["reply"]
         assert not model.payloads
         assert result["provider_selection"] == "not_needed"
+    finally:
+        client.close()
+        core.close()
+
+
+@pytest.mark.continuity_acceptance
+@pytest.mark.parametrize("question", [
+    "O que Nara fez na cena?",
+    "Você lembra o que Nara fez na cena?",
+    "E na oficina, o que a Nara fez?",
+])
+def test_action_paraphrases_recall_same_authorized_sources(enabled, monkeypatch, question):
+    model = Model(monkeypatch)
+    core, client = open_core()
+    try:
+        root, actor, visitor, person, other = campaign(client)
+        observed = record(client, root, 621, "oficina", "Nara regulou a dobradiça.", person, [actor])
+        core.clock.advance(timedelta(minutes=1))
+        reported = record(client, root, 622, "oficina", "Nara trancou a janela.", person, [actor], kind="report")
+        record(client, root, 623, "pátio", "Nara FONTE-PRIVADA.", person, [visitor])
+        record(client, root, 624, "galeria", "Iara girou o painel.", other, [actor])
+        answer = recall(client, root, actor, question)
+        web_answer = web(client, question, campaign=identifier(601), actor=actor, route="sync")
+        print(f"{question} Core={answer['reply']} Web={web_answer['state']} calls={len(model.payloads)}")
+        sources = [observed["id"], reported["id"]]
+        assert answer.get("sources") == sources
+        assert [row["kind"] for row in answer["catalog"]] == ["observation", "report"]
+        assert answer["reply"].splitlines() == [
+            "Observação na cena oficina: “Nara regulou a dobradiça.”",
+            "Relato na cena oficina: “Nara trancou a janela.”",
+        ]
+        assert web_answer["state"] == "fiction_local_recall"
+        assert web_answer["text"] == answer["reply"] and web_answer["sources"] == sources
+        assert not model.payloads
+    finally:
+        client.close()
+        core.close()
+
+
+@pytest.mark.continuity_acceptance
+@pytest.mark.parametrize("condition", ["correction", "withdrawal"])
+def test_later_learned_threat_suspends_accepted_return_and_can_be_revised(enabled, monkeypatch, condition):
+    exercise_separate_threat(monkeypatch, condition)
+
+
+def exercise_separate_threat(monkeypatch, condition, *, storage=None):
+    model = Model(monkeypatch)
+    core, client = open_core(storage=storage)
+    try:
+        root, actor, visitor, person, _ = campaign(client)
+        first = record(client, root, 631, "ponte", "Nara encontrou o broche.", person, [actor, visitor])
+        core.clock.advance(timedelta(minutes=1))
+        returned = record(client, root, 632, "salão", "Nara devolveu o broche.", person, [actor])
+        free = recall(client, root, actor)
+        assert free["sources"] == [first["id"], returned["id"]] and "confiança cautelosa" in free["reply"]
+        model.write("participant", "Eu respiro fundo por um instante.")
+        proposal = web(client, "Como você reage ao que lembra?", campaign=identifier(601), actor=actor)
+        accept = f"{root}/characters/{actor}/drafts/{proposal['id']}/accept"
+        assert post(client, accept)["relationship"] == "confiança"
+        core.clock.advance(timedelta(minutes=1))
+        threat = record(client, root, 633, "salão",
+                        "Nara foi ameaçada: se não devolvesse o broche, seria expulsa.", person, [actor])
+        calls = len(model.payloads)
+        answer = recall(client, root, actor)
+        restricted = recall(client, root, visitor)
+        web_answer = web(client, "O que você lembra?", campaign=identifier(601), actor=actor, route="sync")
+        web_restricted = web(client, "O que você lembra?", campaign=identifier(601), actor=visitor, route="sync")
+        print(f"separate threat: {answer['reply']} sources={answer['sources']} Web={web_answer['state']}")
+        assert "confiança" not in answer["reply"] and "Nara devolveu o broche." in answer["reply"]
+        assert threat["text"] in answer["reply"] and "leitura em aberto" in answer["reply"]
+        assert answer["sources"] == [first["id"], returned["id"], threat["id"]]
+        as_of_return = recall(client, root, actor, before=returned["learned_at"])
+        assert as_of_return["sources"] == free["sources"] and as_of_return["reply"] == free["reply"]
+        assert web_answer["state"] == "fiction_local_recall" and web_answer["sources"] == answer["sources"]
+        assert threat["text"] not in json.dumps(restricted, ensure_ascii=False)
+        assert [row["id"] for row in restricted["catalog"]] == [first["id"]]
+        assert web_restricted["sources"] == [] and "outra cena" in web_restricted["text"]
+        assert len(model.payloads) == calls
+        attitudes = f"{root}/characters/{actor}/inferred-attitudes"
+        assert client.get(attitudes, headers=ADMIN).json() == []
+        assert client.post(accept, headers=ADMIN).status_code == 409
+        replacement = record(client, root, 634, "salão", "O registro não dizia respeito a Nara.",
+                             person, [actor], kind=condition, parents=[threat["id"]])
+        refreshed = recall(client, root, actor)
+        assert refreshed["sources"] == free["sources"] and refreshed["reply"] == free["reply"]
+        opened = post(client, f"{root}/characters/{actor}/open", {"ids": [returned["id"]]})
+        assert opened[0]["id"] == returned["id"]
+        assert client.post(f"{root}/characters/{actor}/open", headers=ADMIN,
+                           json={"ids": [threat["id"]]}).status_code == 404
+        assert replacement["parents"] == [threat["id"]]
+    finally:
+        client.close()
+        core.close()
+
+
+@pytest.mark.continuity_acceptance
+@pytest.mark.parametrize("case,query,expected", [
+    ("two-scenes", "Você lembra o que Nara fez na cena?", "Qual cena você quer retomar?"),
+    ("homonyms", "E na oficina, o que a Nara fez?", "Qual pessoa você quer retomar?"),
+    ("outside", "E no pátio, o que a Nara fez?", "Em qual cena devo procurar?"),
+])
+def test_action_clarification_matches_in_core_and_web(enabled, monkeypatch, case, query, expected):
+    model = Model(monkeypatch)
+    core, client = open_core()
+    try:
+        root, actor, visitor, person, other = campaign(client, other_name="Nara" if case == "homonyms" else "Iara")
+        record(client, root, 641, "oficina", "Nara regulou a dobradiça.", person, [actor])
+        record(client, root, 642, "pátio", "Nara girou o painel.", person, [actor] if case == "two-scenes" else [visitor])
+        if case == "homonyms":
+            record(client, root, 643, "oficina", "Nara fechou a tampa.", other, [actor])
+        answer = recall(client, root, actor, query)
+        web_answer = web(client, query, campaign=identifier(601), actor=actor)
+        assert answer["reply"] == web_answer["text"] == expected
+        assert web_answer["state"] == "fiction_local_recall"
+        assert answer["sources"] == web_answer["sources"] == []
+        assert not model.payloads
+    finally:
+        client.close()
+        core.close()
+
+
+def test_threat_in_other_campaign_or_outside_audience_cannot_cancel_proof(enabled, monkeypatch):
+    model = Model(monkeypatch)
+    core, client = open_core()
+    try:
+        root, actor, visitor, person, _ = campaign(client)
+        other_root, *_ = campaign(client, 608)
+        first = record(client, root, 651, "ponte", "Nara encontrou o broche.", person, [actor, visitor])
+        core.clock.advance(timedelta(minutes=1))
+        returned = record(client, root, 652, "salão", "Nara devolveu o broche.", person, [actor])
+        text = "Nara foi ameaçada: se não devolvesse o broche, seria expulsa."
+        for dest, audience, id_ in ((other_root, [actor], 653), (root, [visitor], 654)):
+            threat = record(client, dest, id_, "salão", text, person, audience)
+            answer = recall(client, root, actor)
+            assert answer["sources"] == [first["id"], returned["id"]]
+            assert threat["id"] not in json.dumps(answer)
+            assert "confiança cautelosa" in answer["reply"]
+        assert not model.payloads
     finally:
         client.close()
         core.close()

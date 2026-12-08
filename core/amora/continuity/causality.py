@@ -25,6 +25,13 @@ _FRONT_CONTEXT = re.compile(r"^(?:sob|por|em|com|mediante|contra|apos|quando|par
 _INLINE_CONTEXT = re.compile(r"^(?P<actor>[a-z][a-z ]{1,46}?), [^,]+, +(?P<action>.+)$")
 _OWNER_RECIPIENT = re.compile(r"(?:a|para a) (?:dona|proprietaria)|(?:ao|para o) (?:dono|proprietario)")
 _SPATIAL_TAIL = re.compile(r"^(?:embaixo|atras|perto|diante|junto) ")
+# Parse the threat as a separate assertion, not as a second act or a
+# standalone proof of anybody's intent.
+_RETURN_THREAT = re.compile(
+    r"(?P<actor>[a-z][a-z ]{1,46}?) (?:foi ameacad[ao]|recebeu uma ameaca)[:,] +"
+    r"se nao (?:devolvesse|restituisse|entregasse) (?:um |uma |o |a )"
+    r"(?P<object>[a-z ]{2,60}?), +[a-z][a-z ]{2,120}[.!]?"
+)
 _EFFECTS = {
     "devolveu": "supports_trust", "restituiu": "supports_trust",
     "escondeu": "undermines_trust", "reteve": "undermines_trust",
@@ -70,20 +77,47 @@ def _proof(target, sources, effect):
             "relationship": relationship, "emotion": emotion}
 
 
+def _linked_threats(group, threats):
+    contextual = {}
+    for act, effect in group:
+        if effect != "supports_trust":
+            continue
+        eligible = [
+            threat for threat in threats
+            if threat["scene"] == act["scene"]
+            and threat.get("campaign_id") == act.get("campaign_id")
+            # Acquisition time cannot establish when the threat occurred.
+            and not (threat.get("happened_at") and act.get("happened_at")
+                     and threat["happened_at"] > act["happened_at"])
+        ]
+        if eligible:
+            latest = max(eligible, key=lambda row: (row["learned_at"], row["id"]))
+            contextual[act["id"]] = latest["id"]
+    return contextual
+
+
 def assess(records, roster, *, target=None, allowed_sources=None):
     sources = {item["id"]: item for item in records if item["kind"] in KINDS}
     names = {id_: normalize(name) for id_, name in roster.items()}
     counts = {name: sum(value == name for value in names.values()) for name in set(names.values())}
     links = {}
+    threats = {}
+    threat_ids = set()
     qualified_subjects = set()
     for row in sources.values():
         # A report tells the viewer what was said. Untyped prose in a report
         # is insufficient to treat the underlying act as witnessed.
         if row["kind"] == "report":
             continue
-        clause, qualification = _event_clause(normalize(row["text"]))
-        match = _EVENT.fullmatch(clause)
         subject = row["subject"]
+        text = normalize(row["text"])
+        threat = _RETURN_THREAT.fullmatch(text)
+        if threat and threat["actor"] == names.get(subject) and counts.get(threat["actor"]) == 1:
+            threats.setdefault((subject, threat["object"]), []).append(row)
+            threat_ids.add(row["id"])
+            continue
+        clause, qualification = _event_clause(text)
+        match = _EVENT.fullmatch(clause)
         if not match or match["actor"] != names.get(subject) or counts.get(match["actor"]) != 1:
             continue
         negation = match["negation"]
@@ -111,8 +145,15 @@ def assess(records, roster, *, target=None, allowed_sources=None):
     candidates = {}
     context_pairs = {}
     for (subject, obj), group in links.items():
+        contextual = _linked_threats(group, threats.get((subject, obj), ()))
+        if contextual:
+            qualified_subjects.add(subject)
+            group = [(row, "qualified" if row["id"] in contextual else effect) for row, effect in group]
         if any(effect == "qualified" for _, effect in group):
-            pairs = [pair for pair, effect in _linked(group, anchored=True) if effect == "qualified"]
+            pairs = [
+                (*pair, contextual[pair[-1]]) if pair[-1] in contextual else pair
+                for pair, effect in _linked(group, anchored=True) if effect == "qualified"
+            ]
             if pairs:
                 context_pairs[(subject, obj)] = pairs
             continue
@@ -125,7 +166,8 @@ def assess(records, roster, *, target=None, allowed_sources=None):
     for subject in {row["subject"] for row in sources.values()}:
         if subject in qualified_subjects or any(key[0] == subject for key in candidates):
             continue
-        group = [(row, row["effect"]) for row in sources.values() if row["subject"] == subject]
+        group = [(row, row["effect"]) for row in sources.values()
+                 if row["subject"] == subject and row["id"] not in threat_ids]
         results = _linked(group, anchored=False)
         if results:
             candidates[(subject, None)] = results

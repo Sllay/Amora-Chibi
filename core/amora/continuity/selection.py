@@ -17,8 +17,12 @@ EVIDENCE_CHARS = 3600
 SYSTEM_CHARS = 18_000
 STOP_WORDS = frozenset("que qual uma umas uns dos das dos para com voce amora isso aquilo lembra lembranca sobre aconteceu depois onde quem como naquela naquele conte antes agora essa esse pode lembra lembrava".split())
 _ACTION_QUERY = re.compile(
-    r"o que (?:(?P<name>[a-z][a-z -]{0,95}?) fez|aconteceu)"
+    r"(?:(?:voce )?lembra(?: de)? )?o que (?:(?:[ao] )?(?P<name>[a-z][a-z -]{0,95}?) fez|aconteceu)"
     r"(?: (?:na|nesta|nessa) cena(?: (?P<scene>[a-z0-9][a-z0-9 -]{0,95}))?)? *[?]?"
+)
+_LEADING_SCENE = re.compile(
+    r"(?:e )?(?:na|nesta|nessa|no|neste|nesse) (?:cena )?"
+    r"(?P<scene>[a-z0-9][a-z0-9 -]{0,95}), *(?P<query>.+)"
 )
 _SOURCE_LABELS = {"observation": "Observação", "report": "Relato", "correction": "Correção"}
 
@@ -34,7 +38,21 @@ def policy(text, campaign):
 
 
 def action_query(query):
-    return _ACTION_QUERY.fullmatch(normalize(query))
+    text = normalize(query)
+    leading = _LEADING_SCENE.fullmatch(text)
+    action = _ACTION_QUERY.fullmatch(leading["query"] if leading else text)
+    if not action:
+        return None
+    scene = action["scene"]
+    if leading:
+        if scene and scene != leading["scene"]:
+            return None
+        scene = leading["scene"]
+    return action["name"], scene
+
+
+def is_scoped_recall(query):
+    return action_query(query) is not None or normalize(query).rstrip(" ?") == "o que voce lembra"
 
 
 def _quote(row):
@@ -58,9 +76,9 @@ class Selection:
             text, sources = self.action_reply, [row["id"] for row in self.records]
         elif self.causal.qualified_sources:
             sources = list(self.causal.qualified_sources)
-            evidence = next(row for row in self.records if row["id"] == sources[-1])
-            text = (_quote(evidence) + "\nO contexto está registrado, mas a ação nessas condições "
-                    "não basta para inferir a atitude. Há outra cena que ajude a esclarecer?")
+            records = {row["id"]: row for row in self.records}
+            text = "\n".join(_quote(records[id_]) for id_ in sources[1:])
+            text += "\nEssas fontes deixam a leitura em aberto. Há outra cena que ajude a esclarecer?"
         else:
             text = natural_answer(self.causal)
             sources = self.causal.proof["sources"] if self.causal.proof else []
@@ -70,7 +88,7 @@ class Selection:
 
 
 def _select_action(query, roster, records):
-    name, scene = query["name"], query["scene"]
+    name, scene = query
     rows = [row for row in records if row["kind"] in KINDS
             and (not name or normalize(roster.get(row["subject"], "")) == name)
             and (not scene or normalize(row["scene"]) == scene)]

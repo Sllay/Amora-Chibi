@@ -51,4 +51,5 @@ where = ["core"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["continuity_acceptance: offline acceptance of the continuity Core and Web routes"]
 addopts = "-q"

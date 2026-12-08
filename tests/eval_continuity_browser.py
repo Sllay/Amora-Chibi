@@ -18,6 +18,7 @@ from amora.app import AmoraCore
 from amora.cognition.providers_inferway import InferwayCognitiveProvider
 
 TOKEN = "fixture-browser-local-continuity-token"
+provider_calls = []
 
 
 async def run(home, phase):
@@ -55,6 +56,7 @@ async def run(home, phase):
 def provider_fixture(request):
     assert str(request.url) == InferwayCognitiveProvider.API_URL
     payload = json.loads(request.content)
+    provider_calls.append(payload["model"])
     assert "AMORA CORE EVIDENCE" in payload["messages"][0]["content"]
     current = payload["messages"][-1]["content"]
     if "Como você reage" in current or "Como voc\\u00ea reage" in current:
@@ -68,10 +70,15 @@ def provider_fixture(request):
 
 
 async def replay(home):
-    for phase in ("seed", "story", "restart", "disabled"):
+    phases = ("seed", "story", "restart", "action-recall", "threat-seed", "threat-recall",
+              "threat-recovery", "disabled")
+    for phase in phases:
+        previous_calls = len(provider_calls)
         result = await run(home, phase)
         if result:
             return result
+        if phase in {"action-recall", "threat-recall", "threat-recovery", "disabled"}:
+            assert len(provider_calls) == previous_calls, phase
     return 0
 
 
