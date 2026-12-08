@@ -39,6 +39,10 @@ class ProviderPrompt:
         include_history: bool = True,
     ) -> ProviderPrompt:
         continuity = context._continuity_evidence
+        if continuity and continuity.get("surface") == "rpg_table_actor":
+            from amora.continuity.table_actor import provider_prompt_sections
+            instructions, evidence = provider_prompt_sections(continuity)
+            return cls(instructions, evidence, dialogue_input(context, include_history=False))
         if continuity and continuity.get("compact_realization"):
             voice = continuity.get("voice")
             if voice:

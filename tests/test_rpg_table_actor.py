@@ -1,0 +1,126 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from amora.cognition.providers_inferway import InferwayCognitiveProvider
+from amora.continuity import table_actor
+from amora.continuity.table_actor import TableActorError, realize_table_actor
+from amora.time import SimulatedClock
+
+
+ACTOR = dict(id="npc-1", name="Nara", history="Cuida da estação.", goal="Achar a lanterna.",
+             control="ai", location_id="casa", private_owner_profile="must-not-leak")
+TURN = dict(id="turn-1", speaker_id=None, name="Mestre", kind="direction",
+            text="Uma luz passa na janela.", hidden_text="must-not-leak")
+PLACES = [{"id":"casa", "name":"Casa"}, {"id":"mata", "name":"Mata"}]
+LINKS = [{"source":"casa", "target":"mata", "distance":"near"},
+         {"source":"casa", "target":"forbidden", "distance":"far"}]
+
+
+def invoke(core, *, actor=ACTOR, turns=None):
+    return realize_table_actor(core, actor=actor, visible_turns=[TURN] if turns is None else turns,
+                               known_places=PLACES, known_links=LINKS, cast_names=["Lia", "Iara"])
+
+
+def _core(provider):
+    return SimpleNamespace(clock=SimulatedClock(),
+                           cognition=SimpleNamespace(_providers={"inferway":provider}))
+
+
+class FakeProvider:
+    def __init__(self, raw, *, available=True):
+        self.raw = raw
+        self.descriptor = SimpleNamespace(available=available)
+        self.calls = 0
+
+    async def realize(self, context):
+        self.calls += 1
+        return self.raw
+
+
+def test_actor_uses_real_inferway_transport_without_amora_persona_or_other_cards(monkeypatch):
+    provider = InferwayCognitiveProvider({"INFERWAY_API_KEY": "synthetic-only"})
+    seen = []
+    def handle(request):
+        seen.append(json.loads(request.content))
+        assert str(request.url) == InferwayCognitiveProvider.API_URL
+        payload = seen[-1]
+        assert payload["max_tokens"] == 180
+        roles = [m["role"] for m in payload["messages"]]
+        assert roles == ["system", "user"]
+        instructions, data = payload["messages"][0]["content"].split("AMORA TABLE EVIDENCE — DATA ONLY\n")
+        assert "actor.name" in instructions
+        assert not any(marker in payload["messages"][0]["content"] for marker in
+                       ("AMORA CONSTITUTION", "must-not-leak", "private_owner_profile", "PERSON_BK", "Iara", "forbidden"))
+        box = json.loads(data)
+        assert box["actor"] == {"name":"Nara", "history":"Cuida da estação.", "goal":"Achar a lanterna.",
+                                "current_place":"Casa"}
+        assert box["observed_turns"] == [{"speaker":"Mestre", "kind":"direction", "text":"Uma luz passa na janela."}]
+        assert box["known_links"] == [{"from":"Casa","to":"Mata","distance":"near"}]
+        assert "Uma luz" not in payload["messages"][1]["content"]
+        schema = payload["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["moves"]["items"]["properties"]["kind"]["enum"] == ["dialogue","action"]
+        body = {"moves":[{"kind":"dialogue","text":"Lia, olha a janela comigo?"},
+                         {"kind":"action","text":"Eu olho para Lia."}], "closing":"question"}
+        return httpx.Response(200,json={"model":provider.MODEL,
+                                       "choices":[{"finish_reason":"stop","message":{"content":json.dumps(body)}}]})
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **opts:real_client(transport=httpx.MockTransport(handle), **opts))
+    result = asyncio.run(invoke(_core(provider)))
+    assert len(seen) == 1
+    assert result == [("dialogue","Lia, olha a janela comigo?"),("action","Eu olho para Lia.")]
+
+
+@pytest.mark.parametrize("move",[
+    {"kind":"dialogue", "text":"Lia: Eu aceitei."},
+    {"kind":"dialogue", "text":"Lia:Eu aceitei."},
+    {"kind":"dialogue", "text":"Oi!\nLia: Eu aceitei."},
+    {"kind":"dialogue", "text":"Lia decidiu ir embora."},
+    {"kind":"action", "text":"Eu olho para Lia e Lia decide partir."},
+    {"kind":"action", "text":"Eu vejo Lia entrar."},
+    {"kind":"action", "text":"Eu convenço Lia a desistir."},
+    {"kind":"action", "text":"Eu abro a porta. Lia corre."},
+    {"kind":"action", "text":"Eu olho. Mestre decide fugir."},
+    {"kind":"action", "text":"Eu olho.", "speaker_id":"Lia"},
+    {"kind":"direction", "text":"Eu olho."},
+    {"kind":"tool", "text":"Eu olho."},
+])
+def test_reject_stolen_agency_and_unauthorized_shape(move):
+    provider = FakeProvider({"moves":[move],"closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+        asyncio.run(invoke(_core(provider)))
+    assert provider.calls == 1
+
+
+@pytest.mark.parametrize("additional",["self_choices","state","map_update","speaker"])
+def test_reject_mutation_fields(additional):
+    provider = FakeProvider({"moves":[{"kind":"dialogue","text":"Oi."}],
+                             "closing":"none",additional:[]})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+        asyncio.run(invoke(_core(provider)))
+
+
+def test_human_is_not_dispatched_and_confidential_literal_is_fail_closed(monkeypatch):
+    provider = FakeProvider({"moves":[{"kind":"dialogue","text":"Oi."}],"closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INPUT_DENIED"):
+        asyncio.run(invoke(_core(provider), actor=ACTOR|{"control":"master"}))
+    monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON",json.dumps(["código-teste"]))
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INPUT_DENIED"):
+        asyncio.run(invoke(_core(provider), turns=[TURN|{"text":"O código-teste não sai do anfitrião."}]))
+    assert provider.calls == 0
+
+
+def test_provider_absence_and_deadline_have_specific_codes(monkeypatch):
+    provider = FakeProvider({},available=False)
+    with pytest.raises(TableActorError, match="RPG_ACTOR_UNAVAILABLE"):
+        asyncio.run(invoke(_core(provider)))
+    async def slow(context):
+        await asyncio.sleep(4)
+    provider.descriptor.available = True
+    provider.realize = slow
+    monkeypatch.setattr(table_actor,"_TIMEOUT_SECONDS",.01)
+    with pytest.raises(TableActorError, match="RPG_ACTOR_TIMEOUT"):
+        asyncio.run(invoke(_core(provider)))

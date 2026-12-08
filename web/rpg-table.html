@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <title>Mesa da Amora · RPG privado</title>
+  <link rel="stylesheet" href="./rpg-table.css?v=1">
+  <script type="module" src="./rpg-table.mjs?v=1"></script>
+</head>
+<body>
+  <a class="skip" href="#table-main">Pular para a mesa</a>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <a class="wordmark" href="/web/rpg-table.html"><span aria-hidden="true">✦</span> Amora <small>RPG</small></a>
+      <p class="privacy"><span aria-hidden="true"></span> Mesa privada</p>
+      <nav aria-label="Links da Amora"><a href="/web/">Voltar à Amora</a></nav>
+    </div>
+  </header>
+  <main id="table-main" class="frame">
+    <section class="hero" aria-labelledby="campaign-title">
+      <div class="hero-emblem" aria-hidden="true"><span>✧</span><span>✦</span><span>✧</span></div>
+      <p class="eyebrow">CRÔNICAS DA AMORA · MESA DE RPG</p>
+      <h1 id="campaign-title">Dê vida à sua campanha</h1>
+      <p class="lede">Você guia a história. O elenco interpreta, reage e deixa marcas no mundo. A mesa é temporária: expira após 8 horas sem uso ou se o servidor reiniciar.</p>
+    </section>
+
+    <section id="gate" class="panel callout" aria-labelledby="gate-title">
+      <h2 id="gate-title">Desbloqueie sua mesa</h2>
+      <p>Abra o modo Dev na Web da Amora, autentique e volte para esta página.</p>
+      <div class="row"><a class="button primary" href="/web/">Abrir o modo Dev</a><button id="reconnect" type="button">Já desbloqueei</button></div>
+    </section>
+    <div id="feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+
+    <section id="studio" class="studio" aria-label="Mesa de jogo" hidden>
+      <aside class="side-left">
+        <section class="panel" aria-labelledby="campaigns-title">
+          <p class="eyebrow">01 · A MESA</p>
+          <h2 id="campaigns-title">Campanhas</h2>
+          <div id="campaigns" class="cards"></div>
+          <form id="campaign-form" autocomplete="off" class="stack">
+            <label for="new-campaign">Nome da nova campanha</label>
+            <input id="new-campaign" name="name" type="text" maxlength="80" required placeholder="Ex.: As luzes da estação">
+            <button type="submit">Criar campanha</button>
+          </form>
+        </section>
+        <section id="cast-panel" class="panel" aria-labelledby="cast-title" hidden>
+          <p class="eyebrow">02 · PERSONAGENS</p>
+          <h2 id="cast-title">Elenco</h2>
+          <p class="blurb">Abra a ficha ou fale como alguém do elenco. Suas falas pelo mestre continuam à direita.</p>
+          <div id="cast" class="cards"></div>
+          <details id="cast-editor"><summary>Adicionar personagem</summary>
+            <form id="character-form" autocomplete="off" class="stack">
+              <label for="character-template">Modelo da ficha</label>
+              <select id="character-template" name="template"><option value="">Ficha em branco</option><option value="amora">Amora</option><option value="king">King</option></select>
+              <label for="character-name">Nome</label>
+              <input id="character-name" name="name" maxlength="70" required>
+              <label for="character-history">História ou lembrança inicial <small>opcional</small></label>
+              <textarea id="character-history" name="history" maxlength="1300" rows="3" placeholder="O que esta pessoa viveu ou já sabe?"></textarea>
+              <details id="reference-panel">
+                <summary>Consultar referências públicas</summary>
+                <p class="blurb">Busca só registros marcados como públicos, sem enviar ao provedor. Escolha o trecho antes de levar para a ficha.</p>
+                <label for="reference-topic">O que procurar?</label>
+                <div class="row"><input id="reference-topic" maxlength="140" placeholder="Ex.: um lugar ou personagem"><button id="find-references" type="button">Consultar</button></div>
+                <p id="reference-status" class="blurb" role="status" aria-live="polite"></p>
+                <ul id="reference-results" class="reference-list"></ul>
+              </details>
+              <label for="character-goal">Objetivo <small>opcional</small></label>
+              <input id="character-goal" name="goal" maxlength="400" placeholder="O que quer conseguir?">
+              <label for="character-control">Quem interpreta?</label>
+              <select id="character-control" name="control"><option value="ai">Personagem automático</option><option value="master">Mestre ou jogador</option></select>
+              <label for="character-location">Local de início <small>opcional</small></label>
+              <select id="character-location" name="location_id"><option value="">Local indefinido</option></select>
+              <div class="row"><button id="save-character" type="submit">Salvar ficha</button><button id="cancel-character-edit" type="button" hidden>Cancelar edição</button></div>
+            </form>
+          </details>
+        </section>
+      </aside>
+
+      <section id="scene" class="panel scene" aria-labelledby="scene-title" hidden>
+        <header class="scene-head">
+          <div><p class="eyebrow">03 · EM CENA</p><h2 id="scene-title">Crônica</h2></div>
+          <span id="auto-state" class="chip" aria-live="polite">Automático pausado</span>
+        </header>
+        <ol id="transcript" class="transcript" aria-label="Diálogo e ações" aria-live="polite" aria-relevant="additions"></ol>
+        <div id="scene-status" class="scene-status" role="status" aria-live="polite" hidden></div>
+        <form id="turn-form" autocomplete="off" class="composer">
+          <div class="composer-selects">
+            <label for="speaker">Falar como<select id="speaker" name="speaker_id"><option value="">Mestre</option></select></label>
+            <label for="turn-kind">Tipo<select id="turn-kind" name="kind"><option value="direction">Direção de cena</option><option value="dialogue">Diálogo</option><option value="action">Ação</option></select></label>
+          </div>
+          <label for="turn-text" class="screen-reader">Escreva seu turno</label>
+          <textarea id="turn-text" name="text" maxlength="1600" rows="3" required placeholder="Ex.: A casa fica longe do trabalho. Tem uma floresta perto de casa."></textarea>
+          <label class="check"><input id="remote" type="checkbox"> Autorizar o provedor de IA para esta cena até eu desmarcar</label>
+          <p class="blurb consent-note">Sem autorização, você ainda pode registrar o que acontece. Com ela, o provedor recebe só a parte da cena e da ficha que o personagem pode conhecer.</p>
+          <div class="composer-buttons">
+            <button id="send-turn" type="submit" class="primary">Enviar turno</button>
+            <button id="continue-turn" type="button" disabled>Continuar com o elenco</button>
+            <button id="auto-play" type="button" disabled>Rodar automático</button>
+            <button id="auto-pause" type="button" disabled>Pausar</button>
+          </div>
+        </form>
+      </section>
+
+      <aside id="world" class="side-right" hidden>
+        <section class="panel" aria-labelledby="world-title">
+          <p class="eyebrow">04 · O MUNDO</p>
+          <h2 id="world-title">Mapa de cena</h2>
+          <p class="blurb">O mapa conecta os lugares descritos na campanha. As distâncias são aproximadas.</p>
+          <div id="map" class="map"></div>
+          <ul id="map-list" class="map-list" aria-label="Relações entre locais"></ul>
+          <details id="map-editor">
+            <summary>Editar Mapa</summary>
+            <form id="place-form" autocomplete="off" class="stack">
+              <label for="place-name">Nome do local</label>
+              <div class="row"><input id="place-name" name="name" maxlength="70" required placeholder="Ex.: Floresta"><button type="submit">Adicionar</button></div>
+            </form>
+            <form id="link-form" autocomplete="off" class="stack">
+              <label for="source-place">Local de origem</label>
+              <select id="source-place" name="source" required></select>
+              <label for="target-place">Outro local</label>
+              <select id="target-place" name="target" required></select>
+              <label for="link-distance">Distância</label>
+              <select id="link-distance" name="distance"><option value="near">Perto</option><option value="far">Longe</option><option value="unknown">Não informada</option></select>
+              <button id="save-link" type="submit" disabled>Conectar locais</button>
+            </form>
+          </details>
+        </section>
+        <details class="panel tech" id="identifiers">
+          <summary>Identificadores da mesa</summary>
+          <p class="blurb">Para suporte ou integração. Você não precisa digitar um UUID para jogar.</p>
+          <div id="campaign-id"></div>
+          <button id="delete-campaign" type="button">Apagar campanha</button>
+          <div id="delete-confirm" hidden>
+            <p class="blurb">Apaga esta mesa temporária, suas fichas e cenas. Não apaga a memória da Amora.</p>
+            <div class="row"><button id="delete-confirm-button" type="button">Confirmar exclusão</button><button id="delete-cancel" type="button">Cancelar</button></div>
+          </div>
+        </details>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>

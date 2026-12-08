@@ -73,6 +73,7 @@ class BundleTest(unittest.TestCase):
             AMORA_HOME="/data/amora", AMORA_RPG_PILOT_ENABLED="1",
             AMORA_DEV_MASTER_KEY="dev-for-core-only",
             BK_PASSCODE="synthetic-passcode-not-for-children",
+            AMORA_RPG_PILOT_TABLE_CHILD="1",
             AMORA_SECRET_LOCAL_API_TOKEN="live-admin",
             AMORA_POSTGRES_DSN="live-database",
             AMORA_SECRET_INFERWAY_API_KEY="existing-model",
@@ -82,6 +83,7 @@ class BundleTest(unittest.TestCase):
         pilot = bundle.prepare_pilot(env, 8765, "internal")
         self.assertEqual(pilot["AMORA_HOME"], "/data/amora-rpg-pilot-v1")
         self.assertEqual(pilot["AMORA_HOST"], "127.0.0.1")
+        self.assertEqual(pilot["AMORA_RPG_PILOT_TABLE_CHILD"], "1")
         self.assertEqual(pilot["AMORA_STORAGE_BACKEND"], "sqlite")
         self.assertEqual(pilot["AMORA_SECRET_INFERWAY_API_KEY"], "existing-model")
         self.assertNotIn("AMORA_SECRET_GROQ_API_KEY", pilot)
@@ -93,7 +95,7 @@ class BundleTest(unittest.TestCase):
         for key in ("AMORA_DEV_MASTER_KEY", "BK_PASSCODE", "AMORA_POSTGRES_DSN",
                     "DISCORD_BOT_TOKEN", "AMORA_MESSAGING_SERVICE_TOKEN"):
             self.assertNotIn(key, pilot)
-        for forbidden in ("AMORA_RPG_PILOT_INTERNAL_TOKEN", "AMORA_RPG_PILOT_ENABLED"):
+        for forbidden in ("AMORA_RPG_PILOT_INTERNAL_TOKEN", "AMORA_RPG_PILOT_ENABLED", "AMORA_RPG_PILOT_TABLE_CHILD"):
             for process in bundle.prepare(env)[1:]:
                 self.assertNotIn(forbidden, process)
         with self.assertRaises(bundle.ConfigError):
