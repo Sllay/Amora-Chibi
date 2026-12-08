@@ -466,6 +466,9 @@ class PostgresBackendCandidate:
         if not self._statements:
             raise PostgresRuntimeError("PG_RUNTIME_NO_REVIEWED_SQL")
 
+    def matches_target(self, target: PostgresTargetPolicy) -> bool:
+        return self._target == target
+
     def connect(self, _path: Any) -> PostgresRuntimeConnection:
         # The existing storage protocol carries a SQLite file path; a PG
         # connection is selected by the explicit factory, not by that path.

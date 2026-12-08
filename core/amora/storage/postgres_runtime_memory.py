@@ -12,6 +12,7 @@ SCHEMA = "amora_pg_v18_lab"
 READY = "PG_MEMORY_V18_INDEX_READY"
 COUNT = "PG_MEMORY_COUNT"
 GET = "PG_MEMORY_GET"
+SCAN_IDS = "PG_MEMORY_SCAN_IDS"
 PUT = "PG_MEMORY_PUT"
 CREATE = "PG_MEMORY_CREATE"
 VERSION_LOCK = "PG_MEMORY_VERSION_LOCK"
@@ -73,6 +74,7 @@ def memory_statements(*, schema: str = SCHEMA) -> dict[str, ReviewedStatement]:
         WHERE (%s=1 OR archived_at IS NULL)
     """,1,1)
     add(GET, "SELECT * FROM amora_pg_v18_lab.memory_records WHERE id=%s",1,1)
+    add(SCAN_IDS, "SELECT id FROM amora_pg_v18_lab.memory_records WHERE id > %s ORDER BY id LIMIT %s", 2, 101)
 
     cols = """id,kind,content,summary,provenance_kind,provenance_source,
         provenance_confidence,source_event_id,actor_id,session_id,derived_from_json,

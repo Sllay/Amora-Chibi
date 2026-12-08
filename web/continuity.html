@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memória de campanha · Amora</title>
+  <link rel="stylesheet" href="./continuity.css">
+  <script type="module" src="./continuity.js"></script>
+</head>
+<body>
+  <main>
+    <header><h1>Memória de campanha</h1><p>Consulta local da perspectiva de uma personagem.</p></header>
+    <form id="recall">
+      <label>Token admin local <input id="token" type="password" autocomplete="off" required></label>
+      <label>Campanha <input id="campaign" required placeholder="UUID da campanha"></label>
+      <label>Personagem <input id="character" required placeholder="UUID da personagem"></label>
+      <label>Pergunta <input id="query" maxlength="800" value="O que você lembra?" required></label>
+      <button>Buscar evidências</button>
+    </form>
+    <p id="status" role="status"></p>
+    <section>
+      <h2>Cena ou lembrança</h2>
+      <form id="play">
+        <label>Fala atual <textarea id="play-text" maxlength="1600" required></textarea></label>
+        <label class="toggle"><input id="play-scope" type="checkbox"> Usar campanha e personagem selecionadas</label>
+        <label class="toggle"><input id="play-remote" type="checkbox"> Autorizar o provedor para esta cena</label>
+        <button>Enviar turno</button>
+      </form>
+      <pre id="play-result" tabindex="0"></pre>
+      <button type="button" id="accept-inference" disabled>Aceitar inferência</button>
+    </section>
+    <section>
+      <h2>Evidências selecionadas</h2>
+      <ul id="catalog"></ul>
+      <button type="button" id="open" disabled>Abrir selecionadas</button>
+    </section>
+    <section>
+      <h2>Fontes e decisões</h2>
+      <pre id="details" tabindex="0"></pre>
+      <button type="button" id="decisions">Ver decisões vigentes</button>
+      <form id="revision">
+        <label>Fonte aberta <select id="source" required><option value="">Abra uma evidência</option></select></label>
+        <label>Operação <select id="kind"><option value="correction">Registrar correção</option><option value="withdrawal">Retirar evidência</option></select></label>
+        <label>Correção ou motivo <input id="revision-text" maxlength="1200" required></label>
+        <button>Registrar revisão</button>
+      </form>
+    </section>
+    <section>
+      <h2>Compactação</h2>
+      <button type="button" id="compact">Criar resumo</button>
+      <button type="button" id="discard" disabled>Descartar resumo</button>
+      <pre id="summary" tabindex="0"></pre>
+    </section>
+  </main>
+</body>
+</html>

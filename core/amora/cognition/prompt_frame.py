@@ -324,6 +324,11 @@ def turn_frame(context: CognitiveContext) -> dict[str, object]:
     if context._detail_section is not None:
         frame["detail_section"] = {"canonical":False,"scope_is_literal_user_data":True,
                                    "payload":context._detail_section}
+    if context._continuity_evidence is not None:
+        frame["fiction_continuity"] = {
+            "source": "core_campaign_evidence", "audience_bound": True, "may_change_state": False,
+            "payload": context._continuity_evidence,
+        }
     if context.specialist_support:
         # Specialist material is useful evidence, never canonical state. Keeping
         # it outside canonical_state prevents a language model from silently

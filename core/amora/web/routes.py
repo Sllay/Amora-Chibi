@@ -42,6 +42,9 @@ class WebTextTurnRequest(BaseModel):
     privacy_scope: PrivacyScope = PrivacyScope.PERSONAL
     remote_processing_allowed: bool = False
     test_mode: bool = False
+    continuity_campaign: UUID | None = None
+    continuity_character: UUID | None = None
+    continuity_only: bool = False
 
 
 def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *, voice: VoiceBackend | None = None) -> None:
@@ -172,10 +175,61 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
             "core": core.readiness() if os.getenv("AMORA_MODE") == "cloud" else core.health_report(),
         }
 
+    def _continuity_authorized(request, http_request):
+        return (
+            getattr(app.state, "continuity_fiction", None) is not None
+            and os.getenv("AMORA_CONTINUITY_WEB_V1") == "1"
+            and getattr(http_request.state, "security_role", None) == "admin"
+            and http_request.client is not None and http_request.client.host in {"127.0.0.1", "::1"}
+            and request.speaker_id == "PERSON_BK" and request.privacy_scope == PrivacyScope.PERSONAL
+            and not request.test_mode
+        )
+
+    async def _continuity_reply(request: WebTextTurnRequest, http_request: Request):
+        fiction = getattr(app.state, "continuity_fiction", None)
+        explicit = request.continuity_campaign is not None or request.continuity_character is not None
+        allowed = _continuity_authorized(request, http_request)
+        if not allowed:
+            if explicit or request.continuity_only:
+                raise HTTPException(403, "WEB_CONTINUITY_NOT_AVAILABLE")
+            return None
+        if (request.continuity_campaign is None) != (request.continuity_character is None):
+            raise HTTPException(422, "WEB_CONTINUITY_SCOPE_REQUIRED")
+        from amora.cognition.fiction_scene import scene_intent
+        from amora.continuity.personal import answer
+        from amora.continuity.store import Conflict, Missing
+
+        if explicit or scene_intent(request.text):
+            if len(request.text) > 1600 or (not explicit and (
+                    not request.session_id or len(request.session_id) > 128)):
+                raise HTTPException(422, "WEB_CONTINUITY_TURN_LIMIT")
+            try:
+                return await fiction.generate(
+                    request.text, request.session_id, str(request.continuity_campaign) if explicit else None,
+                    str(request.continuity_character) if explicit else None,
+                    remote_allowed=request.remote_processing_allowed,
+                )
+            except (Missing, Conflict):
+                return {"state": "fiction_scope_unavailable", "text": "A perspectiva ou a cena mudou."}
+        text = await asyncio.to_thread(answer, core, request.text)
+        if text is not None:
+            return {"state": "personal_local_recall", "text": text}
+        if request.continuity_only:
+            return {"state": "continuity_intent_unclear",
+                    "text": "Peça para iniciar ou continuar uma cena, selecione uma campanha, ou diga que lembrança procura."}
+        return None
+
     async def _process_web_utterance(
         request: WebTextTurnRequest, http_request: Request, *, stream_mode: bool = False,
     ) -> dict[str, object]:
         request_started = perf_counter()
+        continuity = await _continuity_reply(request, http_request)
+        if continuity is not None:
+            # Private output returns only to this authenticated request. The
+            # shared Safari device queue is never an audience boundary.
+            return {"observation": None, "turn": None, "reply_queued": None,
+                    "continuity_reply": continuity, "test_mode": request.test_mode,
+                    "timing": {"total_ms": round((perf_counter() - request_started) * 1000, 3)}}
         http_request.state.pipeline_stage = "language_social"
         language_started = perf_counter()
         observation = await core.language_social.observe_text(
@@ -244,9 +298,12 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
         }
 
     @app.post("/v1/web/utterance", dependencies=auth)
-    async def web_utterance(request: WebTextTurnRequest, http_request: Request) -> dict[str, object]:
+    async def web_utterance(request: WebTextTurnRequest, http_request: Request, response: Response) -> dict[str, object]:
         # Legacy synchronous endpoint remains available for older clients.
-        return await _process_web_utterance(request, http_request)
+        result = await _process_web_utterance(request, http_request)
+        if "continuity_reply" in result:
+            response.headers["Cache-Control"] = "no-store"
+        return result
 
     web_turn_tasks: set[asyncio.Task] = set()
 
@@ -261,6 +318,10 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
         a dropped browser connection, so it may still complete and enqueue speech.
         Never transparently replay the POST after a disconnect.
         """
+        if (request.continuity_only or request.continuity_campaign is not None or request.continuity_character is not None) \
+                and not _continuity_authorized(request, http_request):
+            raise HTTPException(403, "WEB_CONTINUITY_NOT_AVAILABLE")
+
         async def events():
             updates: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
 

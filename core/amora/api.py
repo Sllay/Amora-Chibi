@@ -240,6 +240,8 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
         return response
 
     register_memory_routes(app, core, require_auth)
+    from amora.continuity.routes import register_continuity_routes
+    register_continuity_routes(app, core, require_auth)
     register_world_routes(app, core, require_auth)
     register_emotion_routes(app, core, require_auth)
     register_autonomy_routes(app, core, require_auth)
