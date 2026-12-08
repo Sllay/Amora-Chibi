@@ -183,7 +183,7 @@ def _model_scope(campaign, actor):
     return visible_turns, places[-10:], links[-12:]
 
 
-async def _turn(campaign, data, core):
+async def _turn(campaign, data, core, actor_errors):
     speaker_id = str(data.speaker_id) if data.speaker_id else None
     speaker = campaign.characters.get(speaker_id) if speaker_id else None
     if speaker_id and not speaker:
@@ -232,8 +232,10 @@ async def _turn(campaign, data, core):
                 _append(campaign, actor, kind, line)
         except TableActorError as err:
             warnings.append(err.code)
+            actor_errors.append({"speaker_id": actor["id"], "code": err.code})
         except TimeoutError:
             warnings.append("RPG_ACTOR_TIMEOUT")
+            actor_errors.append({"speaker_id": actor["id"], "code": "RPG_ACTOR_TIMEOUT"})
     campaign.cursor += len(actors)
     return list(dict.fromkeys(warnings))
 
@@ -316,8 +318,9 @@ def register_rpg_table(app, core):
     async def submit_turn(id: UUID, data: TurnIn):
         async with table.lock:
             r = table.campaign(id)
-            warnings = await _turn(r, data, core)
+            actor_errors = []
+            warnings = await _turn(r, data, core, actor_errors)
             logging.getLogger(__name__).info("RPG_TABLE_TURN", extra={
                 "mode": "auto" if data.auto else "manual", "result": ",".join(warnings) or "ok",
             })
-            return {"campaign": r.view(), "warnings": warnings}
+            return {"campaign": r.view(), "warnings": warnings, "actor_errors": actor_errors}

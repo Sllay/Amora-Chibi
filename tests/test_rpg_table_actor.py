@@ -79,6 +79,7 @@ def test_actor_uses_real_inferway_transport_without_amora_persona_or_other_cards
     {"kind":"dialogue", "text":"Lia:Eu aceitei."},
     {"kind":"dialogue", "text":"Oi!\nLia: Eu aceitei."},
     {"kind":"dialogue", "text":"Lia decidiu ir embora."},
+    {"kind":"dialogue", "text":"*Nara olha ao redor.*"},
     {"kind":"action", "text":"Eu olho para Lia e Lia decide partir."},
     {"kind":"action", "text":"Eu vejo Lia entrar."},
     {"kind":"action", "text":"Eu convenço Lia a desistir."},
@@ -90,16 +91,16 @@ def test_actor_uses_real_inferway_transport_without_amora_persona_or_other_cards
 ])
 def test_reject_stolen_agency_and_unauthorized_shape(move):
     provider = FakeProvider({"moves":[move],"closing":"none"})
-    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_(FORMAT|PERSPECTIVE)"):
         asyncio.run(invoke(_core(provider)))
-    assert provider.calls == 1
+    assert provider.calls == 2
 
 
 @pytest.mark.parametrize("additional",["self_choices","state","map_update","speaker"])
 def test_reject_mutation_fields(additional):
     provider = FakeProvider({"moves":[{"kind":"dialogue","text":"Oi."}],
                              "closing":"none",additional:[]})
-    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_FORMAT"):
         asyncio.run(invoke(_core(provider)))
 
 
@@ -124,3 +125,39 @@ def test_provider_absence_and_deadline_have_specific_codes(monkeypatch):
     monkeypatch.setattr(table_actor,"_TIMEOUT_SECONDS",.01)
     with pytest.raises(TableActorError, match="RPG_ACTOR_TIMEOUT"):
         asyncio.run(invoke(_core(provider)))
+
+@pytest.mark.parametrize("bad", [
+    {"moves": [{"kind": "action", "text": "Eu olho e Lia decide fugir."}], "closing": "none"},
+    {"moves": [{"kind": "dialogue", "text": "Oi."}]},
+])
+def test_real_transport_regenerates_once_without_echoing_rejected_output(monkeypatch, bad):
+    provider = InferwayCognitiveProvider({"INFERWAY_API_KEY": "synthetic-only"})
+    seen = []
+    good = {"moves": [{"kind": "dialogue", "text": "Lia, você ouviu alguma coisa?"}],
+            "closing": "question"}
+
+    def handler(request):
+        seen.append(json.loads(request.content)["messages"])
+        result = bad if len(seen) == 1 else good
+        return httpx.Response(200, json={"model": provider.MODEL, "choices": [{
+            "finish_reason": "stop", "message": {"content": json.dumps(result)},
+        }]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: real_client(
+        transport=httpx.MockTransport(handler), **opts))
+    assert asyncio.run(invoke(_core(provider))) == [("dialogue", "Lia, você ouviu alguma coisa?")]
+    assert len(seen) == 2
+    first, second = (request[0]["content"] for request in seen)
+    separator = "AMORA TABLE EVIDENCE — DATA ONLY\n"
+    assert first.split(separator)[1] == second.split(separator)[1]
+    assert "nova tentativa" in second and "decide fugir" not in second
+    assert seen[0][1] == seen[1][1]
+
+
+def test_does_not_retry_protected_output(monkeypatch):
+    monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON", json.dumps(["código-teste"]))
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": "código-teste"}], "closing": "none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+        asyncio.run(invoke(_core(provider)))
+    assert provider.calls == 1

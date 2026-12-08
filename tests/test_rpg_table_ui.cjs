@@ -75,7 +75,8 @@ const server = createServer(async (req, res) => {
       const line = campaign.characters.find(row => row.control === 'ai' && row.id !== input.speaker_id);
       if (input.auto && input.remote_processing_allowed && line && !input.text) {
         if (campaign.transcript.some(row => row.text === 'Eu avanço.')) {
-          reply(200, { campaign, warnings: ['RPG_ACTOR_UNAVAILABLE'] });
+          reply(200, { campaign, warnings: ['RPG_ACTOR_INVALID_PERSPECTIVE'],
+            actor_errors: [{ speaker_id: line.id, code: 'RPG_ACTOR_INVALID_PERSPECTIVE' }] });
           return;
         }
         campaign.transcript.push({ id: randomUUID(), speaker_id: line.id, name: line.name, kind: 'action', text: 'Eu avanço.' });
@@ -149,7 +150,7 @@ async function run() {
     await continued.click();
     await page.getByText('Eu avanço.', { exact: true }).waitFor();
     await continued.click();
-    await page.getByText('O provedor de um personagem está indisponível.', { exact: true }).waitFor();
+    await page.getByText('Amora: A resposta saiu da perspectiva do personagem e não entrou na crônica.', { exact: true }).waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

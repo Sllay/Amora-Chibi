@@ -27,7 +27,11 @@ comum e tokens administrativos externos não abrem o gateway do piloto.
    humanos. Quando a direção vem de uma personagem localizada, a rodada
    só chama atores da mesma localização. O mapa compartilhado é passado
    ao ator de forma estruturada e limitado ao entorno quando há local.
-   Falha do provedor aparece como aviso, sem texto fictício de compensação.
+   Se a resposta não passar na validação de formato ou perspectiva, o
+   mesmo provedor pode refazer a saída uma vez, no mesmo prazo. A saída
+   rejeitada não é reaproveitada nem gravada. Se falhar de novo, a mesa
+   identifica o personagem e separa o aviso dos registros que foram salvos,
+   incluindo a direção do mestre e as falas válidas dos demais atores.
 6. A consulta de referências pré-visualiza apenas memórias públicas
    elegíveis do dono, de forma somente leitura. Nada vai ao provedor
    automaticamente; o dono escolhe se transforma uma referência em

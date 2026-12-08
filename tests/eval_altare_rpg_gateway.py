@@ -42,12 +42,18 @@ if os.getenv('AMORA_MODE') == 'local':
         assert str(request.url) == InferwayCognitiveProvider.API_URL
         turn = json.loads(request.content)
         if "AMORA TABLE EVIDENCE — DATA ONLY" in turn['messages'][0]['content']:
-            evidence = json.loads(turn['messages'][0]['content'].split("AMORA TABLE EVIDENCE — DATA ONLY\n",1)[1])
+            instructions, body = turn["messages"][0]["content"].split("AMORA TABLE EVIDENCE — DATA ONLY\n", 1)
+            evidence = json.loads(body)
             name = evidence["actor"]["name"]
             assert name in {"Amora", "Nara"}
             assert any(link["distance"] == "near" for link in evidence["known_links"])
             out = {"moves":[{"kind":"dialogue","text":"Eu vejo as árvores do caminho."},
                             {"kind":"action","text":"Eu observo a trilha."}], "closing":"statement"}
+            scenario = [row["text"] for row in evidence["observed_turns"] if row["kind"] == "direction"]
+            if name == "Amora" and ("A janela continua fechada." in scenario
+                    or ("Tem uma floresta perto de casa." in scenario and "nova tentativa" not in instructions)):
+                out["moves"].append({"kind":"action","text":"Eu olho e Nara decide fugir."})
+            assert "decide fugir" not in body
             return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
         assert 'AMORA CORE EVIDENCE' in turn['messages'][0]['content']
         out = {'moves': [{'kind':'narrate_scene', 'text':json.dumps({'voice':'participant',
@@ -143,6 +149,16 @@ if __name__ == "__main__":
                 assert not turn["warnings"], turn["warnings"]
                 assert [e["name"] for e in turn["campaign"]["transcript"]] == ["Mestre", "Amora", "Amora", "Nara", "Nara"]
                 assert turn["campaign"]["links"][0]["distance"] == "near"
+                amora = turn["campaign"]["characters"][0]
+                next_turn = data("POST", route + "/turn", {"text":"A janela continua fechada.",
+                            "kind":"direction", "auto":True, "remote_processing_allowed":True})
+                assert next_turn["warnings"] == ["RPG_ACTOR_INVALID_PERSPECTIVE"]
+                assert next_turn["actor_errors"] == [{"speaker_id":amora["id"], "code":"RPG_ACTOR_INVALID_PERSPECTIVE"}]
+                trail = data("GET", route)["campaign"]["transcript"]
+                assert trail == next_turn["campaign"]["transcript"]
+                assert [e["name"] for e in trail] == ["Mestre", "Amora", "Amora", "Nara", "Nara",
+                                                       "Mestre", "Nara", "Nara"]
+                assert all("decide fugir" not in e["text"] for e in trail)
                 assert not (prod/"continuity-v1.sqlite3").exists()
                 print("Private RPG table: BK auth, scoped per-actor calls, map and isolated transcript passed.")
                 print("Private HTTP pilot: anonymous/admin denied; BK Passcode narration, separate journal and restart passed.")

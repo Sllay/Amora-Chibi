@@ -30,7 +30,9 @@ const FEEDBACK_CODES = {
   RPG_TABLE_NO_AI_ACTOR: 'Nenhum personagem automático está disponível nesta parte da cena.',
   RPG_TABLE_REMOTE_CONSENT_REQUIRED: 'Autorize o provedor para o elenco responder.',
   RPG_ACTOR_INPUT_DENIED: 'Uma ficha ou turno não pôde ser utilizado com o provedor.',
-  RPG_ACTOR_INVALID_OUTPUT: 'A resposta de um personagem não respeitou a perspectiva dele e não entrou na crônica.',
+  RPG_ACTOR_INVALID_OUTPUT: 'A resposta não pôde ser registrada.',
+  RPG_ACTOR_INVALID_FORMAT: 'A resposta veio num formato inválido e não entrou na crônica.',
+  RPG_ACTOR_INVALID_PERSPECTIVE: 'A resposta saiu da perspectiva do personagem e não entrou na crônica.',
   RPG_ACTOR_TIMEOUT: 'Um personagem demorou demais e não falou nesta rodada.',
   RPG_ACTOR_UNAVAILABLE: 'O provedor de um personagem está indisponível.',
 
@@ -585,9 +587,26 @@ function init() {
     renderCampaign(result.campaign);
     if (form && formVal(form, 'text') === content) $('turn-text').value = '';
     const lines = array(active.transcript).filter(line => !before.has(line.id) && safe(line.text).trim());
-    const warnings = [...new Set(array(result.warnings).filter(item => typeof item === 'string' && item.trim()).slice(0, 6)
-      .map(code => Object.hasOwn(FEEDBACK_CODES, code) ? FEEDBACK_CODES[code] : 'Uma etapa da rodada não foi concluída.'))];
-    if (warnings.length) message('scene-status', warnings.join(' '));
+    const explain = code => Object.hasOwn(FEEDBACK_CODES, code) ? FEEDBACK_CODES[code] : 'Uma etapa da rodada não foi concluída.';
+    const failedActors = new Set();
+    const handled = new Set();
+    const actors = new Map(array(active.characters).map(actor => [actor.id, actor.name]));
+    const warnings = [];
+    for (const item of array(result.actor_errors).slice(0, 2)) {
+      const name = actors.get(item?.speaker_id);
+      if (!name || typeof item.code !== 'string' || failedActors.has(item.speaker_id)) continue;
+      failedActors.add(item.speaker_id);
+      handled.add(item.code);
+      warnings.push(`${name}: ${explain(item.code)}`);
+    }
+    for (const code of new Set(array(result.warnings).slice(0, 6))) {
+      if (typeof code === 'string' && code.trim() && !handled.has(code)) warnings.push(explain(code));
+    }
+    if (warnings.length) {
+      const saved = lines.length === 1 ? '1 registro novo na crônica. ' :
+        lines.length ? `${lines.length} registros novos na crônica. ` : '';
+      message('scene-status', saved + warnings.join(' '));
+    }
     else if (!lines.length) message('scene-status', 'O turno não trouxe fala ou ação nova. Confira a cena antes de repetir.');
     else if (!remote) message('scene-status', 'Turno registrado. O elenco automático está desligado sem consentimento.', 'ok');
     else message('scene-status', `${lines.length} registro(s) novo(s) na crônica.`, 'ok');
