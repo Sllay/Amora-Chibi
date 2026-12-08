@@ -32,6 +32,10 @@ comum e tokens administrativos externos não abrem o gateway do piloto.
    rejeitada não é reaproveitada nem gravada. Se falhar de novo, a mesa
    identifica o personagem e separa o aviso dos registros que foram salvos,
    incluindo a direção do mestre e as falas válidas dos demais atores.
+   **Continuar com o elenco** pede um movimento novo sem inventar uma fala
+   do mestre. A mesa filtra repetições longas do próprio personagem mesmo
+   com pontuação diferente. Se só houver repetição, tenta gerar uma
+   continuação uma vez; se ainda repetir, avisa sem duplicar a crônica.
 6. A consulta de referências pré-visualiza apenas memórias públicas
    elegíveis do dono, de forma somente leitura. Nada vai ao provedor
    automaticamente; o dono escolhe se transforma uma referência em

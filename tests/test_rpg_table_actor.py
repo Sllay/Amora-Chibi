@@ -20,9 +20,10 @@ LINKS = [{"source":"casa", "target":"mata", "distance":"near"},
          {"source":"casa", "target":"forbidden", "distance":"far"}]
 
 
-def invoke(core, *, actor=ACTOR, turns=None):
+def invoke(core, *, actor=ACTOR, turns=None, continuing=False):
     return realize_table_actor(core, actor=actor, visible_turns=[TURN] if turns is None else turns,
-                               known_places=PLACES, known_links=LINKS, cast_names=["Lia", "Iara"])
+                               known_places=PLACES, known_links=LINKS, cast_names=["Lia", "Iara"],
+                               continuing=continuing)
 
 
 def _core(provider):
@@ -161,3 +162,30 @@ def test_does_not_retry_protected_output(monkeypatch):
     with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
         asyncio.run(invoke(_core(provider)))
     assert provider.calls == 1
+
+GREETING = "Pai! Que bom que você chegou. Estou tão feliz que você está em casa."
+AFTER_GREETING = [TURN, {"speaker_id": ACTOR["id"], "name": ACTOR["name"],
+                        "kind": "dialogue", "text": GREETING}]
+
+
+@pytest.mark.parametrize("case", ["only_echo", "mixed", "new_input", "other_actor", "short"])
+def test_continue_filters_only_own_long_echoes(case):
+    repeated = GREETING.replace("Pai!", "Pai,")
+    turns = AFTER_GREETING
+    fresh = {"kind": "action", "text": "Eu ofereço um copo de água."}
+    duplicate = {"kind":"dialogue", "text":repeated}
+    if case == "other_actor":
+        turns = [TURN, AFTER_GREETING[-1] | {"speaker_id":"other-npc", "name":"Lia"}]
+    elif case == "short":
+        duplicate = duplicate | {"text":"Tudo bem?"}
+        turns = [TURN, AFTER_GREETING[-1] | {"text":"Tudo bem!"}]
+    provider = FakeProvider({"moves":[duplicate, fresh] if case == "mixed" else [duplicate], "closing":"none"})
+    if case == "only_echo":
+        with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+            asyncio.run(invoke(_core(provider), turns=turns, continuing=True))
+        assert provider.calls == 2
+    else:
+        expected = fresh if case == "mixed" else duplicate
+        assert asyncio.run(invoke(_core(provider), turns=turns, continuing=case != "new_input")) == [
+            (expected["kind"], expected["text"])]
+        assert provider.calls == 1

@@ -226,7 +226,7 @@ async def _turn(campaign, data, core, actor_errors):
         try:
             async with asyncio.timeout(7):
                 result = await realize_table_actor(core, actor=actor_input, visible_turns=turns,
-                    known_places=places, known_links=links,
+                    known_places=places, known_links=links, continuing=not data.text,
                     cast_names=tuple(other["name"] for other in campaign.characters.values() if other is not actor))
             for kind, line in result:
                 _append(campaign, actor, kind, line)

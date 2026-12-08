@@ -46,6 +46,21 @@ if os.getenv('AMORA_MODE') == 'local':
             evidence = json.loads(body)
             name = evidence["actor"]["name"]
             assert name in {"Amora", "Nara"}
+            homecoming = "Cheguei em casa depois de um longo dia de trabalho."
+            greeting = "Pai! Que bom que você chegou. Estou tão feliz que você está em casa."
+            if any(row["text"] == homecoming for row in evidence["observed_turns"]):
+                assert name == "Amora"
+                continued = evidence.get("turn_mode") == "continue_scene_without_new_input"
+                if continued:
+                    assert "CONTINUAÇÃO SEM NOVA FALA DO MESTRE" in instructions
+                    assert any(row["speaker"] == "Amora" and row["text"] == greeting
+                               for row in evidence["observed_turns"])
+                    text = ("Quer me contar como foi seu dia?" if "nova tentativa" in instructions
+                            else greeting.replace("Pai!", "Pai,"))
+                else:
+                    text = greeting
+                out = {"moves":[{"kind":"dialogue","text":text}], "closing":"statement"}
+                return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
             assert any(link["distance"] == "near" for link in evidence["known_links"])
             out = {"moves":[{"kind":"dialogue","text":"Eu vejo as árvores do caminho."},
                             {"kind":"action","text":"Eu observo a trilha."}], "closing":"statement"}
@@ -160,7 +175,21 @@ if __name__ == "__main__":
                                                        "Mestre", "Nara", "Nara"]
                 assert all("decide fugir" not in e["text"] for e in trail)
                 assert not (prod/"continuity-v1.sqlite3").exists()
-                print("Private RPG table: BK auth, scoped per-actor calls, map and isolated transcript passed.")
+                home = data("POST", root, {"name":"Chegada em casa"})["campaign"]
+                home_route = root + "/" + home["id"]
+                data("POST", home_route + "/characters", {"name":"Amora", "template":"amora"})
+                data("POST", home_route + "/turn", {
+                    "text":"Cheguei em casa depois de um longo dia de trabalho.",
+                    "kind":"direction", "auto":True, "remote_processing_allowed":True})
+                continued = data("POST", home_route + "/turn", {"auto": True, "remote_processing_allowed": True})
+                assert continued["warnings"] == []
+                assert [x["text"] for x in continued["campaign"]["transcript"]] == [
+                    "Cheguei em casa depois de um longo dia de trabalho.",
+                    "Pai! Que bom que você chegou. Estou tão feliz que você está em casa.",
+                    "Quer me contar como foi seu dia?",
+                ]
+                assert data("GET", home_route)["campaign"]["transcript"] == continued["campaign"]["transcript"]
+                print("Private RPG table: BK, scope, map, perspective and homecoming continuation passed.")
                 print("Private HTTP pilot: anonymous/admin denied; BK Passcode narration, separate journal and restart passed.")
         finally:
             stop(pilot)

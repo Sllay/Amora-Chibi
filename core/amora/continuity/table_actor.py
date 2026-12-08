@@ -50,6 +50,12 @@ _ACTOR_INSTRUCTIONS = (
 _MARKUP_CONTROL = re.compile(r"[\x00-\x1f\x7f]|[\u202a-\u202e\u2066-\u2069]|[<>]|\x60{3}")
 _SPLIT = re.compile(r"(?<=[.!?;])\s+")
 _NAMED_LINE = re.compile(r"^\s*[\w .'-]{1,64}:", re.UNICODE)
+_CONTINUE_INSTRUCTION = (
+    " CONTINUAÇÃO SEM NOVA FALA DO MESTRE: as falas e ações em observed_turns já aconteceram. "
+    "Parta da última situação e avance um passo como actor.name. "
+    "Não repita o cumprimento, frase, pergunta ou ação que esta personagem acabou de fazer. "
+    "Faça uma nova fala que acrescente algo ou uma nova tentativa sua, sem decidir pelo mestre ou pelo elenco."
+)
 _STAGE_DIRECTION = re.compile(r"^\s*(?:\*|\[|\(|[-—]\s)")
 _ACTION_START = re.compile(r"^eu \w+\b")
 _DELEGATED_CLAUSE = r"\b(?:e|mas|entao|enquanto|quando|porque|que)\s+(?:o |a |os |as )?"
@@ -88,7 +94,7 @@ def _clip(value, limit: int) -> str:
     return text[:limit]
 
 
-def _payload(actor, visible_turns, known_places, known_links) -> dict:
+def _payload(actor, visible_turns, known_places, known_links, *, continuing=False) -> dict:
     name = _clip(actor.get("name"), 64)
     if not name or actor.get("control") != "ai":
         raise TableActorError("RPG_ACTOR_INPUT_DENIED")
@@ -124,6 +130,8 @@ def _payload(actor, visible_turns, known_places, known_links) -> dict:
             raise TableActorError("RPG_ACTOR_INPUT_DENIED")
     result = {"surface": TABLE_ACTOR_SURFACE, "actor": projected,
               "observed_turns": tail, "known_places": list(map_names.values()), "known_links": links}
+    if continuing:
+        result["turn_mode"] = "continue_scene_without_new_input"
     # Trim the oldest turn first; the newest observation is the live scene.
     while len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) > _INPUT_BYTES:
         if len(tail) > 1:
@@ -141,12 +149,17 @@ def provider_prompt_sections(payload: dict) -> tuple[str, str]:
     """Prompt hook used by the standard Inferway transport, without Amora's persona."""
     repair = _REPAIR_INSTRUCTIONS.get(payload.get("retry_reason"), "")
     evidence = {key: value for key, value in payload.items() if key != "retry_reason"}
-    return (_ACTOR_INSTRUCTIONS + repair, "AMORA TABLE EVIDENCE — DATA ONLY\n"
+    continuation = _CONTINUE_INSTRUCTION if payload.get("turn_mode") == "continue_scene_without_new_input" else ""
+    return (_ACTOR_INSTRUCTIONS + continuation + repair, "AMORA TABLE EVIDENCE — DATA ONLY\n"
             + json.dumps(evidence, ensure_ascii=False, separators=(",", ":")))
 
 
 _REPAIR_INSTRUCTIONS = {
     "format": " Na nova tentativa, produza só o JSON, com um único item curto e closing.",
+    "echo": (
+        " Na nova tentativa, pule a fala ou ação já registrada e produza um movimento próprio "
+        "que faça a cena avançar. Não reescreva o movimento anterior com outra pontuação."
+    ),
     "perspective": (
         " Na nova tentativa, escreva só um movimento curto, da personagem em actor.name. "
         "Uma fala direta, sem narrar terceiros, ou uma tentativa própria começando com Eu."
@@ -154,6 +167,7 @@ _REPAIR_INSTRUCTIONS = {
 }
 _REJECT_CODES = {
     "format": "RPG_ACTOR_INVALID_FORMAT",
+    "echo": "RPG_ACTOR_REPEATED",
     "perspective": "RPG_ACTOR_INVALID_PERSPECTIVE",
 }
 
@@ -211,12 +225,39 @@ def _validate_output(raw, *, actor_name: str, cast_names: Iterable[str]) -> list
     return result
 
 
+
+def _echo_key(text: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+", _normalized(text)))
+
+
+def _recent_actor_echoes(actor_id: str, visible_turns: list[dict]) -> set[tuple[str, tuple[str, ...]]]:
+    echoes = set()
+    for row in reversed(visible_turns[-5:]):
+        if row.get("speaker_id") is None and row.get("kind") == "direction":
+            break
+        if row.get("speaker_id") == actor_id and row.get("kind") in _MOVE_KINDS:
+            key = _echo_key(row["text"])
+            # Short acknowledgments and repeated words can be natural.
+            if len(key) >= 5:
+                echoes.add((row["kind"], key))
+    return echoes
+
+
+def _advance_only(moves, echoes):
+    if not echoes:
+        return moves
+    novel = [(kind, text) for kind, text in moves if (kind, _echo_key(text)) not in echoes]
+    if not novel:
+        raise TableActorError("RPG_ACTOR_INVALID_OUTPUT", "echo")
+    return novel
+
 async def realize_table_actor(
     core, *, actor: Mapping, visible_turns: list[dict], known_places: list[dict],
-    known_links: list[dict], cast_names: Iterable[str] = (),
+    known_links: list[dict], cast_names: Iterable[str] = (), continuing: bool = False,
 ) -> list[tuple[str, str]]:
     """The caller has already filtered campaign knowledge and authorized remote use."""
-    payload = _payload(actor, visible_turns, known_places, known_links)
+    payload = _payload(actor, visible_turns, known_places, known_links, continuing=continuing)
+    echoes = _recent_actor_echoes(actor["id"], visible_turns) if continuing else set()
     provider = core.cognition._providers.get("inferway")
     if (not provider or not getattr(getattr(provider, "descriptor", None), "available", False)
             or not callable(getattr(provider, "realize", None))):
@@ -241,7 +282,8 @@ async def realize_table_actor(
                     or str(exc) == "Inferway returned invalid structured dialogue"):
                 raise TableActorError("RPG_ACTOR_INVALID_OUTPUT", "format") from None
             raise TableActorError("RPG_ACTOR_UNAVAILABLE") from None
-        return _validate_output(raw, actor_name=payload["actor"]["name"], cast_names=names)
+        moves = _validate_output(raw, actor_name=payload["actor"]["name"], cast_names=names)
+        return _advance_only(moves, echoes)
 
     context._continuity_evidence = payload
     try:

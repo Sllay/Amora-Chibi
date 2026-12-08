@@ -31,6 +31,7 @@ const FEEDBACK_CODES = {
   RPG_TABLE_REMOTE_CONSENT_REQUIRED: 'Autorize o provedor para o elenco responder.',
   RPG_ACTOR_INPUT_DENIED: 'Uma ficha ou turno não pôde ser utilizado com o provedor.',
   RPG_ACTOR_INVALID_OUTPUT: 'A resposta não pôde ser registrada.',
+  RPG_ACTOR_REPEATED: 'Repetiu o turno anterior e não avançou. A repetição não entrou na crônica.',
   RPG_ACTOR_INVALID_FORMAT: 'A resposta veio num formato inválido e não entrou na crônica.',
   RPG_ACTOR_INVALID_PERSPECTIVE: 'A resposta saiu da perspectiva do personagem e não entrou na crônica.',
   RPG_ACTOR_TIMEOUT: 'Um personagem demorou demais e não falou nesta rodada.',
