@@ -27,10 +27,13 @@ _OWNER_RECIPIENT = re.compile(r"(?:a|para a) (?:dona|proprietaria)|(?:ao|para o)
 _SPATIAL_TAIL = re.compile(r"^(?:embaixo|atras|perto|diante|junto) ")
 # Parse the threat as a separate assertion, not as a second act or a
 # standalone proof of anybody's intent.
+_THREAT_ASSERTION = r"(?P<actor>[a-z][a-z ]{1,46}?) (?:foi ameacad[ao]|recebeu uma ameaca)"
+_NEGATED_RETURN = r"nao (?:devolvesse|restituisse|entregasse) (?:um |uma |o |a )(?P<object>[a-z ]{2,60}?)"
 _RETURN_THREAT = re.compile(
-    r"(?P<actor>[a-z][a-z ]{1,46}?) (?:foi ameacad[ao]|recebeu uma ameaca)[:,] +"
-    r"se nao (?:devolvesse|restituisse|entregasse) (?:um |uma |o |a )"
-    r"(?P<object>[a-z ]{2,60}?), +[a-z][a-z ]{2,120}[.!]?"
+    _THREAT_ASSERTION + r"[:,] +se " + _NEGATED_RETURN + r", +[a-z][a-z ]{2,120}[.!]?"
+)
+_RETURN_THREAT_WITH_CONSEQUENCE_FIRST = re.compile(
+    _THREAT_ASSERTION + r" de [a-z][a-z ]{2,120}? caso " + _NEGATED_RETURN + r"[.!]?"
 )
 _EFFECTS = {
     "devolveu": "supports_trust", "restituiu": "supports_trust",
@@ -111,7 +114,8 @@ def assess(records, roster, *, target=None, allowed_sources=None):
             continue
         subject = row["subject"]
         text = normalize(row["text"])
-        threat = _RETURN_THREAT.fullmatch(text)
+        threat = (_RETURN_THREAT.fullmatch(text)
+                  or _RETURN_THREAT_WITH_CONSEQUENCE_FIRST.fullmatch(text))
         if threat and threat["actor"] == names.get(subject) and counts.get(threat["actor"]) == 1:
             threats.setdefault((subject, threat["object"]), []).append(row)
             threat_ids.add(row["id"])

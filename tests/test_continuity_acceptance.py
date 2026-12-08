@@ -9,12 +9,12 @@ from test_continuity_local import ADMIN, PREFIX, config, identifier, open_core, 
 from test_continuity_web_advanced import Model, enabled, web
 
 
-def campaign(client, campaign_id=601, *, other_name="Iara"):
+def campaign(client, campaign_id=601, *, person_name="Nara", other_name="Iara"):
     root = f"{PREFIX}/campaigns/{identifier(campaign_id)}"
     actor, visitor, person, other = (identifier(i) for i in range(602, 606))
     post(client, f"{PREFIX}/campaigns", {"id": identifier(campaign_id), "title": "Estação",
          "characters": [{"id": id_, "name": name} for id_, name in (
-             (actor, "Amora"), (visitor, "Bia"), (person, "Nara"), (other, other_name))]})
+             (actor, "Amora"), (visitor, "Bia"), (person, person_name), (other, other_name))]})
     return root, actor, visitor, person, other
 
 
@@ -158,12 +158,51 @@ def test_action_paraphrases_recall_same_authorized_sources(enabled, monkeypatch,
 
 
 @pytest.mark.continuity_acceptance
+@pytest.mark.parametrize("surface", ["core", "web"])
+def test_threat_with_consequence_before_condition_leaves_attitude_open(enabled, monkeypatch, surface):
+    model = Model(monkeypatch)
+    core, client = open_core()
+    try:
+        root, actor, _, iara, _ = campaign(client, person_name="Iara", other_name="Nara")
+        found = record(client, root, 661, "escadaria", "Iara encontrou a pulseira.", iara, [actor])
+        core.clock.advance(timedelta(minutes=1))
+        returned = record(client, root, 662, "refúgio", "Iara devolveu a pulseira.", iara, [actor])
+        core.clock.advance(timedelta(minutes=1))
+        threat = record(client, root, 663, "refúgio",
+                        "Iara foi ameaçada de expulsão caso não devolvesse a pulseira.", iara, [actor])
+
+        if surface == "core":
+            answer = recall(client, root, actor)
+            assert answer["provider_selection"] == "not_needed"
+            text = answer["reply"]
+        else:
+            answer = web(client, "O que você lembra?", campaign=identifier(601), actor=actor, route="sync")
+            assert answer["state"] == "fiction_local_recall"
+            text = answer["text"]
+
+        assert "leitura em aberto" in text and "confiança" not in text
+        assert returned["text"] in text and threat["text"] in text
+        assert answer["sources"] == [found["id"], returned["id"], threat["id"]]
+        assert model.payloads == []
+    finally:
+        client.close()
+        core.close()
+
+
+THREAT_FORMS = (
+    "Nara foi ameaçada: se não devolvesse o broche, seria expulsa.",
+    "Nara foi ameaçada de expulsão caso não devolvesse o broche.",
+)
+
+
+@pytest.mark.continuity_acceptance
 @pytest.mark.parametrize("condition", ["correction", "withdrawal"])
-def test_later_learned_threat_suspends_accepted_return_and_can_be_revised(enabled, monkeypatch, condition):
-    exercise_separate_threat(monkeypatch, condition)
+@pytest.mark.parametrize("threat_text", THREAT_FORMS, ids=["condition-first", "consequence-first"])
+def test_later_learned_threat_suspends_accepted_return_and_can_be_revised(enabled, monkeypatch, condition, threat_text):
+    exercise_separate_threat(monkeypatch, condition, threat_text)
 
 
-def exercise_separate_threat(monkeypatch, condition, *, storage=None):
+def exercise_separate_threat(monkeypatch, condition, threat_text, *, storage=None):
     model = Model(monkeypatch)
     core, client = open_core(storage=storage)
     try:
@@ -178,8 +217,7 @@ def exercise_separate_threat(monkeypatch, condition, *, storage=None):
         accept = f"{root}/characters/{actor}/drafts/{proposal['id']}/accept"
         assert post(client, accept)["relationship"] == "confiança"
         core.clock.advance(timedelta(minutes=1))
-        threat = record(client, root, 633, "salão",
-                        "Nara foi ameaçada: se não devolvesse o broche, seria expulsa.", person, [actor])
+        threat = record(client, root, 633, "salão", threat_text, person, [actor])
         calls = len(model.payloads)
         answer = recall(client, root, actor)
         restricted = recall(client, root, visitor)

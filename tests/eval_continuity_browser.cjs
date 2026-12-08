@@ -119,11 +119,11 @@ async function addEvidence(page, campaignId, number, scene, text, fields = {}) {
       await scope(page, coercion, stationActor);
       await turn(page, question);
       assert.match(await page.locator('#play-result').innerText(), /confiança cautelosa/);
-      await addEvidence(page, coercion, 123, 'salão', 'Nara foi ameaçada: se não devolvesse o broche, seria expulsa.');
+      await addEvidence(page, coercion, 123, 'salão', 'Nara foi ameaçada de expulsão caso não devolvesse o broche.');
       await turn(page, question);
       const answer = await page.locator('#play-result').innerText();
       assert.match(answer, /Nara devolveu o broche/);
-      assert.match(answer, /ameaçada.*leitura em aberto/s);
+      assert.match(answer, /ameaçada de expulsão caso não devolvesse o broche.*leitura em aberto/s);
       assert.ok(answer.includes(`Fontes: ${id(121)}, ${id(122)}, ${id(123)}`));
       assert.doesNotMatch(answer, /confiança/);
       assert.deepEqual(await (await page.request.get(actorPath + '/inferred-attitudes', { headers: auth })).json(), []);
