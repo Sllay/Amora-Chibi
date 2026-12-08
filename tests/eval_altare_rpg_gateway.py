@@ -29,8 +29,9 @@ def launch(home, port, *, gateway):
                    AMORA_PUBLIC_ORIGINS="https://amora-pilot.example", AMORA_RPG_PILOT_INTERNAL_TOKEN=PILOT)
     else:
         env.update(AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
+                   AMORA_RPG_PILOT_TABLE_CHILD="1",
                    AMORA_CONTINUITY_PROVIDER_V1="1", AMORA_SECRET_INFERWAY_API_KEY="synthetic-only-never-remote")
-    code = """
+    code = r"""
 import os, json, httpx, uvicorn
 from amora.app import AmoraCore
 from amora.api import create_api
@@ -40,6 +41,14 @@ if os.getenv('AMORA_MODE') == 'local':
     def model(request):
         assert str(request.url) == InferwayCognitiveProvider.API_URL
         turn = json.loads(request.content)
+        if "AMORA TABLE EVIDENCE — DATA ONLY" in turn['messages'][0]['content']:
+            evidence = json.loads(turn['messages'][0]['content'].split("AMORA TABLE EVIDENCE — DATA ONLY\n",1)[1])
+            name = evidence["actor"]["name"]
+            assert name in {"Amora", "Nara"}
+            assert any(link["distance"] == "near" for link in evidence["known_links"])
+            out = {"moves":[{"kind":"dialogue","text":"Eu vejo as árvores do caminho."},
+                            {"kind":"action","text":"Eu observo a trilha."}], "closing":"statement"}
+            return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
         assert 'AMORA CORE EVIDENCE' in turn['messages'][0]['content']
         out = {'moves': [{'kind':'narrate_scene', 'text':json.dumps({'voice':'participant',
            'text':('Eu toco na maçaneta e recuo um passo.' if any('Eu avanço até a porta sem apagar a luz.' in message['content'] for message in turn['messages']) else 'Eu avanço até a porta sem apagar a luz.' if 'Continua.' in turn['messages'][-1]['content'] else 'Eu observo a lanterna no corredor.')})}], 'closing':'statement'}
@@ -115,6 +124,27 @@ if __name__ == "__main__":
                 assert reply2["state"]=="fiction_draft",reply2
                 assert reply2["campaign"]==reply["campaign"]
                 assert c.get("/ready").status_code==200
+
+                assert c.get("/web/rpg-table").status_code == 303
+                root = "/v1/operator/rpg-pilot/v1/table/campaigns"
+                assert c.get(root).status_code == 401
+                assert c.get(root, headers={"Authorization":"Bearer " + ADMIN}).status_code == 403
+                def data(method, url, payload=None):
+                    response = c.request(method, url, headers=headers, json=payload)
+                    assert response.status_code == 200, response.text
+                    return response.json()
+                campaign = data("POST", root, {"name":"Entre árvores"})["campaign"]
+                route = root + "/" + campaign["id"]
+                data("POST", route + "/characters", {"name":"Amora", "template":"amora"})
+                data("POST", route + "/characters", {"name":"Nara", "history":"Cuida da mata."})
+                data("POST", route + "/characters", {"name":"King", "template":"king"})
+                turn = data("POST", route + "/turn", {"text":"Tem uma floresta perto de casa.",
+                            "kind":"direction", "auto":True, "remote_processing_allowed":True})
+                assert not turn["warnings"], turn["warnings"]
+                assert [e["name"] for e in turn["campaign"]["transcript"]] == ["Mestre", "Amora", "Amora", "Nara", "Nara"]
+                assert turn["campaign"]["links"][0]["distance"] == "near"
+                assert not (prod/"continuity-v1.sqlite3").exists()
+                print("Private RPG table: BK auth, scoped per-actor calls, map and isolated transcript passed.")
                 print("Private HTTP pilot: anonymous/admin denied; BK Passcode narration, separate journal and restart passed.")
         finally:
             stop(pilot)

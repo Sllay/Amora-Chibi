@@ -243,7 +243,32 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
     from amora.continuity.routes import register_continuity_routes
     register_continuity_routes(app, core, require_auth)
     from amora.continuity.pilot_gateway import register_pilot_gateway
-    register_pilot_gateway(app, expected_token, core.clock)
+    from amora.continuity.privacy import safe_metadata
+    def table_reference(template):
+        entity_id = "PERSON_BK" if template == "king" else "ENTITY_AMORA"
+        entity = core.identities.get(entity_id)
+        profile = core.profiles.store.get_person_profile(entity_id) if template == "king" else None
+        fallback = "King" if template == "king" else "Amora"
+        name = entity.canonical_name if entity and safe_metadata(entity.canonical_name) else fallback
+        biography = profile.short_description if profile else None
+        if template == "amora" and entity:
+            from amora.world.models import SelfLayer
+            direction = core.self_model.get(SelfLayer.TRAITS, "social_persona")
+            biography = direction.value if direction and isinstance(direction.value, str) else None
+        return name[:70], biography[:600] if biography and safe_metadata(biography) else ""
+    def table_public_recall(topic):
+        records, complete = core.memory.store.recall_owner_records("PERSON_BK", topic, public_only=True, limit=3)
+        found = []
+        for row in records:
+            text = (row.summary or row.content).strip()
+            if row.privacy_scope.value == "PUBLIC" and text and safe_metadata(text):
+                found.append({"text": text[:450]})
+        return found, complete
+    register_pilot_gateway(app, expected_token, core.clock, table_reference=table_reference,
+                           public_recall=table_public_recall)
+    if os.getenv("AMORA_RPG_PILOT_TABLE_CHILD") == "1":
+        from amora.continuity.table import register_rpg_table
+        register_rpg_table(app, core)
     from amora.bk_access import register_bk_access
     register_bk_access(app, expected_token, core.clock, core.paths.cache / "bk-passcode.sqlite3")
     register_world_routes(app, core, require_auth)

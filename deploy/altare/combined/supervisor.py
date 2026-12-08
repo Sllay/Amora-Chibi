@@ -104,6 +104,7 @@ def prepare_pilot(environment: Mapping[str, str], port: int, token: str) -> dict
     # browser session, or remote memory settings. Reuse only the configured
     # Inferway credential, never any other production provider credential.
     pilot.update(HOME=str(home), AMORA_HOME=str(home), AMORA_MODE="local",
+                 AMORA_RPG_PILOT_TABLE_CHILD="1",
                  AMORA_STORAGE_BACKEND="sqlite", AMORA_ASSET_STORAGE="files",
                  AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
                  AMORA_CONTINUITY_PROVIDER_V1="1", AMORA_CONTINUITY_WEB_PROVIDER="inferway",
