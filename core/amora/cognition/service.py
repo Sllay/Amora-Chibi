@@ -511,6 +511,10 @@ class CognitiveEngine:
                 and request.privacy_scope not in {PrivacyScope.AUTH, PrivacyScope.SECRET})
 
     def _input_message(self, request, dedupe):
+        metadata = dict(request.metadata)
+        metadata.pop("web_recall_anchor", None)
+        if request._web_text_authority == "local_operator":
+            metadata["web_recall_anchor"] = True
         return ConversationMessage(
             turn_id=request.turn_id,
             speaker_id=request.speaker_id,
@@ -525,7 +529,7 @@ class CognitiveEngine:
             session_id=request.session_id,
             started_at=self.clock.now(),
             status=MessageStatus.RECEIVED,
-            metadata=request.metadata,
+            metadata=metadata,
             dedupe_key=dedupe,
         )
 

@@ -269,6 +269,24 @@ class DialogueOrchestrator:
                 reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "AUTONOMOUS_INTENTION_OWNS_ACT"],
             )
 
+        if context._web_preparation is not None:
+            intent = context._web_preparation["intent"]
+            clarify = intent == "clarify_recall"
+            objectives = {
+                "clarify_recall": "ask for the indicated cue without implying other memories exist",
+                "use_scoped_recall": "answer from the scoped report and preserve its attribution and time scope",
+                "explain_scene_limit": "acknowledge the request and explain the ordinary Web scene limit",
+            }
+            return DialoguePlan(
+                act=DialogueAct.ANSWER_QUESTION,
+                objective=objectives[intent],
+                depth=DialogueDepth.SHORT,
+                response_moves=["ask_followup"] if clarify else ["answer_question"],
+                ask_followup=clarify, closing_mode="natural" if clarify else "statement",
+                style_register=style, tone_tags=tone, relational_attitude=attitude,
+                reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "WEB_TURN_PREPARED"],
+            )
+
         self_fact = self._self_fact_request(addressed_raw)
         if self_fact is not None:
             status, value = self._resolve_self_fact(context, self_fact)

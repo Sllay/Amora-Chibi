@@ -241,6 +241,10 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
             privacy_scope=request.privacy_scope,
         )
         language_social_ms = (perf_counter() - language_started) * 1000.0
+        local_operator = (
+            getattr(http_request.state, "security_role", None) == "admin"
+            and http_request.client is not None and http_request.client.host in {"127.0.0.1", "::1"}
+        )
         metadata: dict[str, object] = {
             "speech_device_id": "WEB_SAFARI",
             "explicit_surface_target": "ENTITY_AMORA",
@@ -276,6 +280,7 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
             remote_processing_allowed=request.remote_processing_allowed,
             session_id=request.session_id,
             metadata=metadata,
+            web_text_authority="local_operator" if local_operator else "web",
         )
         conversation_ms = (perf_counter() - conversation_started) * 1000.0
         cognition_ms = cognitive_duration_ms(reply)

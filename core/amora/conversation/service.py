@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from amora.emotion import EmotionEngine
@@ -122,6 +122,7 @@ class ConversationEngine:
         session_id: str | None = None,
         stt_confidence: float | None = None,
         metadata: dict[str, object] | None = None,
+        web_text_authority: Literal["web", "local_operator"] | None = None,
     ) -> tuple[TurnDecision, SpeechUtterance | None]:
         turn_metadata = dict(metadata or {})
         # Platform is transport, not identity. Callers may explicitly target a
@@ -166,6 +167,7 @@ class ConversationEngine:
                     "turn_reason_codes": decision.reason_codes,
                 },
             )
+            cognitive_request._web_text_authority = web_text_authority
             self.cognition.observe_input(cognitive_request)
             self.cognition.record_turn_decision(cognitive_request, decision.state.value, decision.reason_codes, decision.score)
 

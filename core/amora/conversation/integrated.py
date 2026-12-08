@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from amora.latency_trace import trace_stage
 
 import os
@@ -51,6 +53,7 @@ class ConversationEngine(BaseConversationEngine):
         session_id: str | None = None,
         stt_confidence: float | None = None,
         metadata: dict[str, object] | None = None,
+        web_text_authority: Literal["web", "local_operator"] | None = None,
     ) -> tuple[TurnDecision, SpeechUtterance | None]:
         turn_metadata = dict(metadata or {})
         if (
@@ -87,6 +90,7 @@ class ConversationEngine(BaseConversationEngine):
             session_id=session_id,
             stt_confidence=stt_confidence,
             metadata=turn_metadata,
+            web_text_authority=web_text_authority,
         )
         if (
             self.cognition is None
