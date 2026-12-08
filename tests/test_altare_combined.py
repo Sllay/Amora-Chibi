@@ -68,6 +68,34 @@ class BundleTest(unittest.TestCase):
                     "AMORA_POSTGRES_DSN", "AMORA_SECRET_LOCAL_API_TOKEN", "GROQ_API_KEY"):
             self.assertNotIn(key, worker)
 
+    def test_pilot_uses_separate_data_and_minimal_env(self):
+        env = production(
+            AMORA_HOME="/data/amora", AMORA_RPG_PILOT_ENABLED="1",
+            AMORA_DEV_MASTER_KEY="dev-for-core-only",
+            AMORA_SECRET_LOCAL_API_TOKEN="live-admin",
+            AMORA_POSTGRES_DSN="live-database",
+            AMORA_SECRET_INFERWAY_API_KEY="existing-model",
+            AMORA_SECRET_GROQ_API_KEY="unrelated-model",
+        )
+        self.assertIsNone(bundle.prepare_pilot(env | {"AMORA_RPG_PILOT_ENABLED": "0"}, 8765, "internal"))
+        pilot = bundle.prepare_pilot(env, 8765, "internal")
+        self.assertEqual(pilot["AMORA_HOME"], "/data/amora-rpg-pilot-v1")
+        self.assertEqual(pilot["AMORA_HOST"], "127.0.0.1")
+        self.assertEqual(pilot["AMORA_STORAGE_BACKEND"], "sqlite")
+        self.assertEqual(pilot["AMORA_SECRET_INFERWAY_API_KEY"], "existing-model")
+        self.assertNotIn("AMORA_SECRET_GROQ_API_KEY", pilot)
+        with self.assertRaisesRegex(bundle.ConfigError, "RPG_PILOT_PROVIDER_NOT_CONFIGURED"):
+            bundle.prepare_pilot(env | {"AMORA_SECRET_INFERWAY_API_KEY": ""}, 8765, "internal")
+        self.assertEqual(pilot["AMORA_SECRET_LOCAL_API_TOKEN"], "internal")
+        for key in ("AMORA_DEV_MASTER_KEY", "AMORA_POSTGRES_DSN",
+                    "DISCORD_BOT_TOKEN", "AMORA_MESSAGING_SERVICE_TOKEN"):
+            self.assertNotIn(key, pilot)
+        for forbidden in ("AMORA_RPG_PILOT_INTERNAL_TOKEN", "AMORA_RPG_PILOT_ENABLED"):
+            for process in bundle.prepare(env)[1:]:
+                self.assertNotIn(forbidden, process)
+        with self.assertRaises(bundle.ConfigError):
+            bundle.prepare_pilot(env, bundle.RPG_PILOT_PORT, "internal")
+
     def test_ready_requires_success_and_structured_state(self):
         class Handler(http.server.BaseHTTPRequestHandler):
             status, result = 200, b'{"status":"ready","local_extra":true}'

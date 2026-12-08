@@ -6,6 +6,19 @@ const summary = byId('summary');
 let snapshot;
 let openSources = [];
 let generation = 0;
+const altarePilot = new URLSearchParams(location.search).get('pilot') === '1';
+let pilotOperator;
+if (altarePilot) {
+  const { OperatorState } = await import('./operator-state.mjs');
+  pilotOperator = new OperatorState(globalThis.localStorage);
+  const description = document.querySelector('header p');
+  const unlock = document.createElement('a');
+  unlock.href = '/web/';
+  unlock.textContent = 'Abra a Web da Amora e desbloqueie o modo Dev.';
+  description.replaceChildren('Piloto privado. A campanha não usa a memória do Discord. ', unlock);
+  byId('token').required = false;
+  byId('token').parentElement.hidden = true;
+}
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
@@ -18,9 +31,9 @@ function scope() {
 
 async function request(path, method = 'GET', body) {
   const current = generation;
-  const token = byId('token').value;
-  if (!token) throw new Error('Informe o token admin local.');
-  const res = await fetch(path, {
+  const token = altarePilot ? pilotOperator.get() : byId('token').value;
+  if (!token) throw new Error(altarePilot ? 'Desbloqueie o modo Dev e volte a esta página.' : 'Informe o token admin local.');
+  const res = await fetch(altarePilot ? '/v1/operator/rpg-pilot' + path : path, {
     method,
     redirect: 'error',
     cache: 'no-store',
