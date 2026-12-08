@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -19,6 +21,42 @@ def response_semantic_filter_enabled() -> bool:
     return os.getenv("AMORA_RESPONSE_SEMANTIC_FILTER_ENABLED", "0").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+_LITERAL_ECHO_EXEMPT_REQUEST = re.compile(
+    r"^(?:por favor[, ]+)?(?:(?:voce |vc |tu )?pode |quero que (?:voce|vc|tu) |so )?"
+    r"(?:repet[ei]r?|repita|recit[ea]r?|cit[ea]r?|copi[ea]r?|transcrev[ae]r?|transcrever|"
+    r"traduz(?:a|e|ir)?|(?:diga|escreva) (?:exatamente|literalmente))\b"
+)
+_ECHO_IGNORED_END = " .!?…"
+
+
+def ordinary_web_literal_echo(context: CognitiveContext, reply: str) -> bool:
+    """Detect full-turn echoes before Web display or speech is queued."""
+    def comparison_key(text: str) -> str:
+        # Preserve accents, quotation marks, word order and internal punctuation.
+        return " ".join(unicodedata.normalize("NFC", text).casefold().split()).rstrip(_ECHO_IGNORED_END)
+
+    literal = context.user_text
+    key = comparison_key(literal)
+    if (len(key) < 24 or len(re.findall(r"[^\W_]+", key)) < 5 or comparison_key(reply) != key
+            or context._fiction_scene or context._continuity_evidence or context._detail_section
+            or context.temporal_opportunity or context.visual_observation or context.web_research
+            or "SCHEDULED_REMINDER" in context.reason_codes):
+        return False
+
+    from amora.memory.recall_intent import normalize_memory_request, parse_recall_intent
+    from amora.memory.temporal_recall import parse_temporal_recall
+    from amora.messaging.explicit_memory import parse_explicit_memory
+    from amora.messaging.memory_disclosure import parse_disclosure_intent
+    from .fiction_scene import scene_intent
+
+    command = normalize_memory_request(literal)
+    return bool(command and not (
+        _LITERAL_ECHO_EXEMPT_REQUEST.match(command) or scene_intent(literal)
+        or parse_explicit_memory(literal) or parse_disclosure_intent(literal)
+        or parse_recall_intent(literal) or parse_temporal_recall(literal, context.created_at)
+    ))
 
 
 class RealizationClosing(StrEnum):
@@ -94,7 +132,7 @@ class RealizationValidator:
                 return ValidatedRealization(frame, "", ("TEMPORAL_SILENCE_CHOSEN",))
             return cls.validate(context, frame)
         if getattr(context, "_fiction_scene", None) is not None:
-            from .fiction_scene import RENDERED_REASON
+            from .fiction_scene import RENDERED_REASON, has_external_amora_narration
             kinds = [move.kind for move in frame.moves]
             if frame.self_choices or frame.closing == RealizationClosing.QUESTION:
                 raise RealizationError("FICTION_SCENE_SCHEMA", "scene cannot commit choices or close with a prompt")
@@ -107,6 +145,8 @@ class RealizationValidator:
             if (kinds != ["narrate_scene"] * len(kinds) or not 3 <= len(kinds) <= 5
                     or any(len(p) < 45 for p in paragraphs) or not 420 <= sum(map(len, paragraphs)) <= 3500):
                 raise RealizationError("FICTION_SCENE_TOO_THIN_OR_INVALID", "scene requires 3–5 developed paragraphs")
+            if any(has_external_amora_narration(paragraph) for paragraph in paragraphs):
+                raise RealizationError("FICTION_SCENE_EXTERNAL_AMORA", "Amora must narrate her actions in first person")
             return ValidatedRealization(frame, "\n\n".join(paragraphs), (RENDERED_REASON,))
         if not enforce_dialogue_plan:
             return cls.accept_without_semantic_filter(context, frame)
