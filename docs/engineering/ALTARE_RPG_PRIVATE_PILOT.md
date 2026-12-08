@@ -5,9 +5,10 @@ independente do Core principal e do Discord. O piloto escuta apenas em
 loopback na porta 18765. Não expor essa porta, nem configurar um proxy
 genérico para as rotas administrativas do laboratório.
 
-- Runtime: `AMORA_RPG_PILOT_ENABLED=1`, chave **separada** em
-  `AMORA_RPG_PILOT_INFERWAY_KEY` e desbloqueio Dev já configurado
-  (`AMORA_DEV_MASTER_KEY`). Nunca copie segredos para issues, URLs ou logs.
+- Runtime: `AMORA_RPG_PILOT_ENABLED=1`, a chave Inferway existente no Core
+  (`AMORA_SECRET_INFERWAY_API_KEY`) e o desbloqueio Dev do dono
+  (`AMORA_DEV_MASTER_KEY`). Não crie uma chave Inferway nova.
+  Nunca copie segredos para issues, URLs ou logs.
 - Entrada: `/web/rpg-pilot` na origem HTTPS existente. O HTML só contém a
   interface. As operações privadas exigem uma credencial Operator assinada
   pela chave Dev do proprietário. Sessões Web comuns, pareamento Operator
@@ -16,7 +17,8 @@ genérico para as rotas administrativas do laboratório.
   headers, credenciais do usuário, parâmetros de URL, memória legado ou
   ações comuns do Core. A fala obriga o modo exclusivo de continuidade.
 - O processo tem SQLite próprio em `/data/amora-rpg-pilot-v1` e recebe só
-  a chave de modelo do piloto. Não herda DSN, sessão Web, credenciais do
+  a chave Inferway existente. O piloto e o Core compartilham a cota do
+  provedor, mas não compartilham memória. Não herda DSN, sessão Web, credenciais do
   Discord nem segredos da API de produção. O UID/contêiner não é uma
   fronteira de sandbox; a separação é de dados e de configuração.
 - Deixe o consentimento remoto desmarcado quando estiver só verificando

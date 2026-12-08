@@ -95,13 +95,14 @@ def prepare_pilot(environment: Mapping[str, str], port: int, token: str) -> dict
         raise ConfigError("RPG_PILOT_CONFIG_DENIED")
     if not environment.get("AMORA_DEV_MASTER_KEY", "").strip():
         raise ConfigError("RPG_PILOT_DEV_UNLOCK_NOT_CONFIGURED")
-    key = environment.get("AMORA_RPG_PILOT_INFERWAY_KEY", "").strip()
+    key = environment.get("AMORA_SECRET_INFERWAY_API_KEY", "").strip()
     if not key:
         raise ConfigError("RPG_PILOT_PROVIDER_NOT_CONFIGURED")
     pilot = {k: environment[k] for k in ("PATH", "LANG", "TZ", "AMORA_BUILD_SHA")
              if k in environment}
     # No inheritance of the production database, media, messaging credentials,
-    # browser session, or remote memory settings. Only the pilot model key.
+    # browser session, or remote memory settings. Reuse only the configured
+    # Inferway credential, never any other production provider credential.
     pilot.update(HOME=str(home), AMORA_HOME=str(home), AMORA_MODE="local",
                  AMORA_STORAGE_BACKEND="sqlite", AMORA_ASSET_STORAGE="files",
                  AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
