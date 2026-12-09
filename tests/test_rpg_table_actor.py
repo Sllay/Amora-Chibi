@@ -180,8 +180,9 @@ def test_continue_filters_only_own_long_echoes(case):
         duplicate = duplicate | {"text":"Tudo bem?"}
         turns = [TURN, AFTER_GREETING[-1] | {"text":"Tudo bem!"}]
     provider = FakeProvider({"moves":[duplicate, fresh] if case == "mixed" else [duplicate], "closing":"none"})
-    if case == "only_echo":
-        with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+    if case in ("only_echo", "other_actor"):
+        expected_code = "RPG_ACTOR_REPEATED" if case == "only_echo" else "RPG_ACTOR_INVALID_PERSPECTIVE"
+        with pytest.raises(TableActorError, match=expected_code):
             asyncio.run(invoke(_core(provider), turns=turns, continuing=True))
         assert provider.calls == 2
     else:
@@ -260,3 +261,89 @@ def test_echo_filter_does_not_confuse_changed_quantities_or_signs():
     past = "Eu ajusto o relógio da parede para -5."
     new = "Eu ajusto o relógio da parede para +5."
     assert table_actor._echo_key(past) != table_actor._echo_key(new)
+
+LUCAS = ACTOR | {"name": "Lucas"}
+
+
+@pytest.mark.parametrize("text", [
+    "Lucas, para de fazer o engraçadinho! Você me assustou e ainda desligou a luz da casa inteira.",
+    "Ei, Lucas, para de fazer o engraçadinho!",
+    "Para de fazer o engraçadinho, Lucas!",
+])
+def test_rejects_actor_addressing_self_as_interlocutor(text):
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": text}], "closing": "none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_PERSPECTIVE"):
+        asyncio.run(invoke(_core(provider), actor=LUCAS))
+    assert provider.calls == 2
+
+
+@pytest.mark.parametrize("text", ["Lia, segura a lanterna pra mim?", "Eu sou Lucas, prazer!"])
+def test_preserves_direct_address_to_other_and_self_introduction(text):
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": text}], "closing": "none"})
+    assert asyncio.run(invoke(_core(provider), actor=LUCAS)) == [("dialogue", text)]
+    assert provider.calls == 1
+
+
+def test_retries_copied_dialogue_of_other_actor_without_wrong_perspective():
+    original = "Lucas, você me assustou e ainda desligou a luz da casa inteira!"
+    altered = "Puxa! Cê me assustou e ainda desligou a luz da casa inteira."
+    rightful = "Lia, deixa eu procurar a lanterna da sala?"
+
+    class RecoveringProvider(FakeProvider):
+        async def realize(self, context):
+            self.calls += 1
+            if self.calls == 2:
+                assert context._continuity_evidence["retry_reason"] == "perspective"
+            return {"moves": [{"kind": "dialogue", "text": altered if self.calls == 1 else rightful}],
+                    "closing": "none"}
+
+    turns = [TURN, {"speaker_id": "lia", "name": "Lia", "kind": "dialogue", "text": original}]
+    provider = RecoveringProvider({})
+    assert asyncio.run(invoke(_core(provider), actor=LUCAS, turns=turns)) == [("dialogue", rightful)]
+    assert provider.calls == 2
+
+
+def test_latest_long_direction_has_late_clue_and_observations_have_viewpoint():
+    direction = "Uma casa isolada perto da mata. " + "O vento bate nas árvores. " * 42 + "A lanterna fica na despensa."
+    payload = table_actor._payload(LUCAS, [TURN | {"text": direction},
+        {"speaker_id": "lia", "name": "Lia", "kind": "dialogue", "text": "O que foi?"},
+        {"speaker_id": LUCAS["id"], "name": "Lucas", "kind": "action", "text": "Eu olho entre as caixas."}],
+        PLACES, LINKS)
+    scene, other, own = payload["observed_turns"]
+    assert scene["text"].startswith("Uma casa isolada") and scene["text"].endswith("A lanterna fica na despensa.")
+    assert "[…]" in scene["text"] and len(scene["text"]) <= 1050
+    assert other["relation"] == "other" and own["relation"] == "self"
+
+
+def test_504_is_upstream_not_a_local_deadline_and_diagnostics_are_sanitized(caplog):
+    from amora.cognition.providers import ProviderError
+
+    class TimeoutProvider(FakeProvider):
+        async def realize(self, context):
+            self.calls += 1
+            raise ProviderError("do-not-log-raw", status_code=504)
+
+    provider = TimeoutProvider({})
+    with caplog.at_level("INFO", logger=table_actor.__name__):
+        with pytest.raises(TableActorError, match="RPG_ACTOR_UPSTREAM_TIMEOUT"):
+            asyncio.run(invoke(_core(provider)))
+    [record] = [r for r in caplog.records if r.message == "RPG_ACTOR_REALIZATION"]
+    assert record.outcome == "RPG_ACTOR_UPSTREAM_TIMEOUT" and record.attempt_count == 1
+    assert provider.calls == 1 and "do-not-log-raw" not in caplog.text
+
+
+def test_actor_repair_cannot_extend_the_shared_deadline(monkeypatch, caplog):
+    class SlowRepair(FakeProvider):
+        async def realize(self, context):
+            self.calls += 1
+            if self.calls == 1:
+                return {}
+            await asyncio.sleep(.1)
+
+    provider = SlowRepair({})
+    monkeypatch.setattr(table_actor, "_TIMEOUT_SECONDS", .01)
+    with caplog.at_level("INFO", logger=table_actor.__name__):
+        with pytest.raises(TableActorError, match="RPG_ACTOR_TIMEOUT"):
+            asyncio.run(invoke(_core(provider)))
+    [record] = [r for r in caplog.records if r.message == "RPG_ACTOR_REALIZATION"]
+    assert record.outcome == "local_deadline" and record.attempt_count == 2

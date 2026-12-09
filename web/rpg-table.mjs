@@ -40,7 +40,9 @@ const FEEDBACK_CODES = {
   RPG_DIRECTOR_REPEATED: 'O mestre automático repetiu um acontecimento. A rodada parou sem duplicar a crônica.',
   RPG_DIRECTOR_TIMEOUT: 'O mestre automático demorou demais. A rodada parou sem mexer na cena.',
   RPG_DIRECTOR_UNAVAILABLE: 'O provedor do mestre automático está indisponível.',
-  RPG_ACTOR_TIMEOUT: 'Um personagem demorou demais e não falou nesta rodada.',
+  RPG_ACTOR_TIMEOUT: 'Não concluiu o turno no prazo.',
+  RPG_ACTOR_UPSTREAM_TIMEOUT: 'O provedor não respondeu a tempo para este personagem.',
+  RPG_TABLE_GATEWAY_TIMEOUT: 'A conexão com a mesa expirou. Atualize a crônica antes de repetir o turno.',
   RPG_ACTOR_UNAVAILABLE: 'O provedor de um personagem está indisponível.',
 
 };
@@ -230,7 +232,8 @@ function renderTranscript(items, actors, forceScroll) {
     const body = dom('div', undefined, 'message-body');
     const heading = dom('p', undefined, 'message-heading');
     heading.append(dom('strong', name), dom('small',
-      li.dataset.origin === 'director' ? 'Narração automática' : KIND[li.dataset.kind]));
+      li.dataset.origin === 'director' ? 'Narração automática' :
+        side === 'master' && item.origin === 'human' ? 'Direção manual' : KIND[li.dataset.kind]));
     body.append(heading, dom('p', item.text));
     li.append(avatar(name, item.speaker_id, side === 'master'), body);
     return li;
@@ -602,6 +605,11 @@ function init() {
     const handled = new Set();
     const actors = new Map(array(active.characters).map(actor => [actor.id, actor.name]));
     const warnings = [];
+    const castStatus = { human: 'controle humano', played_by_owner: 'já jogou pelo dono',
+      queued: 'aguarda a próxima rodada', out_of_scene: 'fora da cena atual' };
+    const skipped = array(result.round_cast).slice(0, 32)
+      .filter(item => actors.has(item?.speaker_id) && Object.hasOwn(castStatus, item.status))
+      .map(item => `${actors.get(item.speaker_id)}: ${castStatus[item.status]}`);
     for (const item of array(result.actor_errors).slice(0, 2)) {
       const name = actors.get(item?.speaker_id);
       if (!name || typeof item.code !== 'string' || failedActors.has(item.speaker_id)) continue;
@@ -615,11 +623,15 @@ function init() {
     if (warnings.length) {
       const saved = lines.length === 1 ? '1 registro novo na crônica. ' :
         lines.length ? `${lines.length} registros novos na crônica. ` : '';
-      message('scene-status', saved + warnings.join(' '));
+      message('scene-status', saved + warnings.join(' ') +
+        (skipped.length ? ` ${skipped.join('; ')}.` : ''));
     }
     else if (!lines.length) message('scene-status', 'O turno não trouxe fala ou ação nova. Confira a cena antes de repetir.');
     else if (!remote) message('scene-status', 'Turno registrado. O elenco automático está desligado sem consentimento.', 'ok');
-    else message('scene-status', `${lines.length} registro(s) novo(s) na crônica.`, 'ok');
+    else {
+      const saved = lines.length === 1 ? '1 registro novo na crônica.' : `${lines.length} registros novos na crônica.`;
+      message('scene-status', saved + (skipped.length ? ` ${skipped.join('; ')}.` : ''), 'ok');
+    }
     return { lines, warnings };
   }
 
