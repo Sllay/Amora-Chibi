@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping
 CORE_CMD = ("amora", "serve")
 DISCORD_CMD = ("node", "workers/discord/entrypoint.mjs")
 ACTIVATE = "NORTHFLANK_DISCORD_STOPPED"
-WORKER_ONLY_DISCORD_KEYS = {"DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID"}
+WORKER_ONLY_DISCORD_KEYS = {
+    "DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID", "AMORA_DISCORD_CLEANUP_RECEIPTS_PATH",
+}
 # The Core uses the same test-guild ID as the Gateway to enforce voice scope.
 # This ID is not a credential; the Discord bot token remains worker-only.
 WORKER_KEYS = WORKER_ONLY_DISCORD_KEYS | {
