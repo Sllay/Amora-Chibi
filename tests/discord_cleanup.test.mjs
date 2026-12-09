@@ -336,3 +336,75 @@ test('closed result counts permission loss, definite request failure and uncerta
   assert.match(l.view(), /aceitas=0 ausentes=0 permissão=1 falhas=1 incertas=1 não_tentadas=1/);
   assert.match(l.view(), /permissão removida/);
 });
+
+for (const [gatewayType, count, reason] of [
+  ['MESSAGE_DELETE', 1, 'DISCORD_MESSAGE_DELETED'],
+  ['MESSAGE_DELETE_BULK', 2, 'DISCORD_MESSAGE_BULK_DELETED'],
+]) {
+  test(`cleanup isolation boundary: ${gatewayType} without a receipt reaches the existing Core invalidation client`, async () => {
+    const active = lab();
+    const messages = Array.from({ length: count }, (_, index) => active.message(ROOM, DAY, index + 1));
+    active.history.set(ROOM, messages);
+    await active.invoke('delete');
+    await active.press('confirm');
+    const ids = active.deletes[0].ids;
+    assert.equal(ids.length, count);
+    assert.equal(active.deletes[0].bulk, count > 1);
+    const event = { channel_id: ROOM, guild_id: G, ...(count > 1 ? { ids } : { id: ids[0] }) };
+
+    // A fresh worker is used directly. No Gateway replay behavior is assumed.
+    const receiver = lab();
+    assert.equal(receiver.worker.runtime.state(ROOM, ids[0]), null);
+    await receiver.send(gatewayType, event);
+    await receiver.send(gatewayType, event);
+    assert.deepEqual(receiver.unrelated, ids.map(id => ({
+      conversationId: ROOM, nativeMessageId: id, reason, transportRevision: 1,
+    })));
+    assert.deepEqual(receiver.worker.runtime.validateOutbound({
+      conversation_id: ROOM, source_message_id: ids[0], metadata: { transport_revision: 1 },
+    }), { ok: false, reason: 'SOURCE_DELETED' });
+
+    // This worker still has its process-local runtime, but never saw this
+    // event within the correlation window.
+    active.advance(15 * 60_000 + 1);
+    await active.send(gatewayType, event);
+    assert.deepEqual(active.unrelated, receiver.unrelated);
+  });
+}
+
+test('a timed-out cleanup request suppresses its Gateway event while the receipt is live', async () => {
+  const l = lab();
+  const message = l.message(ROOM, DAY, 1);
+  l.history.set(ROOM, [message]);
+  let earlyEvent;
+  l.controls.onDelete = ({ ids }) => {
+    earlyEvent = l.send('MESSAGE_DELETE', { channel_id: ROOM, guild_id: G, id: ids[0] });
+    throw new DOMException('synthetic timeout', 'AbortError');
+  };
+  await l.invoke('delete');
+  await l.press('confirm');
+  await earlyEvent;
+  assert.match(l.view(), /incertas=1/);
+  assert.equal(l.deletes.length, 1);
+  assert.deepEqual(l.unrelated, []);
+  assert.equal(l.worker.runtime.state(ROOM, message.id).deleted, true);
+});
+
+test('wipe confirmation rechecks a child against its current parent overwrite and reports partial coverage', async () => {
+  const l = lab();
+  const allowed = l.message(SECOND, DAY, 1);
+  const revoked = l.message(POST, DAY, 2);
+  l.history.set(SECOND, [allowed]);
+  l.history.set(POST, [revoked]);
+  await l.invoke('wipe');
+  assert.match(l.view(), /2 mensagem\(ns\) em 2 canal\(is\)/);
+  const confirmationStart = l.req.length;
+  l.rooms.get(FORUM).permission_overwrites.push({ id: BOT, type: 1, allow: '0', deny: String(flags.manage) });
+  await l.press('confirm');
+
+  assert.deepEqual(l.deletes, [{ channelId: SECOND, ids: [allowed.id], bulk: false }]);
+  for (const id of [SECOND, POST, FORUM]) {
+    assert.ok(l.req.slice(confirmationStart).some(([method, path]) => method === 'GET' && path === `/channels/${id}`));
+  }
+  assert.match(l.view(), /aceitas=1.*não_tentadas=1.*Cobertura parcial/);
+});

@@ -474,12 +474,38 @@ no limite de espera de 8 segundos. Respostas ambíguas ficam como incertas.
 O endpoint de histórico do Discord retorna objetos completos. O worker
 seleciona apenas pelos metadados de autoria, tipo, vínculo e snowflake.
 Retém a lista de IDs só em memória, e as confirmações pendentes se perdem
-num reinício. Os eventos Gateway das exclusões são correlacionados por
-canal e ID ao pedido REST no mesmo processo por até 15 minutos. O Discord
-não informa o autor da exclusão nesses eventos, então uma exclusão
-concorrente do mesmo ID e uma resposta REST ambígua limitam a atribuição.
-A auditoria do worker tem apenas códigos e contagens. O fluxo da limpeza
-não chama o Core nem a IA.
+num reinício. A auditoria do worker contém apenas códigos e contagens.
+
+### Limite de isolamento e aceite de produção
+
+A invocação, o cancelamento e a confirmação da limpeza não chamam o Core
+nem a IA. O worker correlaciona as exclusões por canal e ID com o pedido
+REST no mesmo processo por até 15 minutos. Enquanto o comprovante estiver
+válido, o evento de exclusão não chega ao Core, inclusive se chegar antes
+da resposta REST ou se a requisição terminar com timeout. O runtime local
+ainda deixa de entregar respostas a uma mensagem já removida.
+
+Se outro processo receber o evento, ou se ele chegar após a perda ou
+expiração do comprovante, `MESSAGE_DELETE` e `MESSAGE_DELETE_BULK`
+seguem o fluxo normal de invalidação. Os eventos Gateway só trazem
+canal, servidor quando aplicável e ID(s) das mensagens. Eles não
+identificam o autor da exclusão, o motivo ou a requisição REST. O audit
+log do Discord pode agregar exclusões, portanto não dá uma ligação
+confiável entre cada mensagem e sua requisição. O journal de entrega
+Realtime do repositório usa o Core e só cobre aquela entrega. No
+worker não há um registro compartilhado confiável para exclusões.
+
+O endpoint existente `POST /v1/messaging/worker/invalidate` pode
+cancelar reflexões e respostas pendentes, retirar uma fonte da seleção
+de contexto e arquivar memórias derivadas dela. A rota não inicia uma
+geração de IA. O teste com um segundo worker demonstra o encaminhamento
+quando o evento chega a um processo sem registro. Ele não afirma que o
+Discord reproduz eventos num novo login.
+
+**Aceite de produção bloqueado.** O isolamento da memória através de
+reinício, failover e atraso além dos 15 minutos exige atribuição confiável
+disponível na instância que recebe o evento. A implementação preserva o
+efeito de exclusões normais e não descarta eventos sem comprovante.
 
 Para testar localmente com Discord simulado:
 
