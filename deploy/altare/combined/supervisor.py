@@ -69,7 +69,7 @@ def prepare(environment: Mapping[str, str]) -> tuple[int, dict[str, str], dict[s
         raise ConfigError("BUNDLE_PRODUCTION_REQUIRES_CLOUD")
 
     core = {key: value for key, value in environment.items()
-            if key not in WORKER_ONLY_DISCORD_KEYS and not key.startswith("AMORA_BUNDLE_")
+            if key not in WORKER_ONLY_DISCORD_KEYS and not key.startswith(("AMORA_BUNDLE_", "AMORA_DISCORD_POLLINATIONS_"))
             and key != "AMORA_IMAGE_ENV_PRIVATE_KEY"
             and not key.startswith("AMORA_RPG_PILOT_")}
     core["PORT"] = str(port)

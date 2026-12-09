@@ -10,6 +10,8 @@ import {
 import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
 import { CleanupReceipts } from './cleanup-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
+import { DiscordImageGeneration } from './image-generation.mjs';
+import { pollinationsConfig } from './pollinations.mjs';
 import {
   DISCORD_INTENTS,
   discordEditMessageId,
@@ -113,6 +115,10 @@ export class DiscordWorker {
     testGuildId = null,
     rest = null,
     runtime = null,
+    imageGenerationConfig = pollinationsConfig(),
+    imageOwnerId = process.env.AMORA_DISCORD_POLLINATIONS_OWNER_ID,
+    imageFetcher = fetch,
+    imageTimeoutMs,
     cleanupOwnerId = process.env.AMORA_DISCORD_CLEANUP_OWNER_ID,
     cleanupReceiptsPath = process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH,
     coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
@@ -157,6 +163,10 @@ export class DiscordWorker {
       report: safeLog,
     });
     this.rest = rest || new DiscordRestClient({ token });
+    this.imageGeneration = new DiscordImageGeneration({
+      rest: this.rest, config: imageGenerationConfig, ownerId: imageOwnerId, fetchImpl: imageFetcher,
+      timeoutMs: imageTimeoutMs, report: safeLog,
+    });
     this.cleanup = new DiscordCleanup({
       rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
       journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
@@ -244,6 +254,7 @@ export class DiscordWorker {
   }
 
   stop() {
+    this.imageGeneration.stop();
     this.voicePilot.resetGateway();
     this.stopped = true;
   }
@@ -365,6 +376,7 @@ export class DiscordWorker {
       this.ready = true;
       this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
+      await this.imageGeneration.register(this.applicationId).catch(() => safeLog('POLLINATIONS_REGISTER_FAILED'));
       await this.ensureCleanupCommands().catch((error) => safeLog('CLEANUP_REGISTER_FAILED', errorLabel(error)));
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
@@ -571,6 +583,8 @@ export class DiscordWorker {
   }
 
   async handleInteraction(interaction) {
+    const live = () => this.ready && !this.stopped;
+    if (await this.imageGeneration.handle(interaction, this.applicationId, live)) return;
     if (await this.cleanup.handle(interaction, this.applicationId, this.botUserId)) return;
     const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;

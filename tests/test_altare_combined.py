@@ -56,10 +56,13 @@ class BundleTest(unittest.TestCase):
             AMORA_DISCORD_VOICE_PILOT_LIVE_ENABLED="1",
             DISCORD_APPLICATION_ID="111111111111111111",
             AMORA_DISCORD_CLEANUP_RECEIPTS_PATH="/data/synthetic/receipts.sqlite",
+            AMORA_DISCORD_POLLINATIONS_KEY="sk_synthetic_worker_only",
+            AMORA_DISCORD_POLLINATIONS_OWNER_ID="333333333333333333",
             DISCORD_TEST_GUILD_ID="222222222222222222",
         ))
         for key in ("DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID",
-                    "AMORA_DISCORD_CLEANUP_RECEIPTS_PATH"):
+                    "AMORA_DISCORD_CLEANUP_RECEIPTS_PATH",
+                    "AMORA_DISCORD_POLLINATIONS_KEY", "AMORA_DISCORD_POLLINATIONS_OWNER_ID"):
             self.assertNotIn(key, core)
             self.assertIn(key, worker)
         self.assertEqual(core["DISCORD_TEST_GUILD_ID"], "222222222222222222")

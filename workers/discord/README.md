@@ -435,6 +435,77 @@ pessoas. Não envia voz, áudio, histórico ou transcrição para nenhum
 provedor. A conversa com voz e Groq continua como opt-in separado, no
 canal privado, sem terceiros.
 
+## Geração de imagem com Pollinations (MVP desativado)
+
+`/imagem prompt:...` funciona somente na DM direta do bot instalada via
+servidor e só aceita o ID pessoal do proprietário verificado no Discord.
+O argumento deve ser uma descrição fictícia. O worker apresenta
+um aviso efêmero de privacidade e possível cobrança antes de qualquer
+envio ao Pollinations. A confirmação vale 60 segundos e está vinculada ao
+solicitante, DM e mensagem efêmera. O anexo é entregue pela própria
+interação, sem passar pelo Core, conversa, visão de entrada ou memória.
+
+A configuração fica vazia por padrão. Manter desativado até revisão de
+privacidade, custo e permissões da chave. Só para uma instalação futura
+autorizada:
+
+| Variável do worker | Valor |
+| --- | --- |
+| `AMORA_DISCORD_POLLINATIONS_ENABLED` | `1` após as revisões. |
+| `AMORA_DISCORD_POLLINATIONS_OWNER_ID` | Snowflake pessoal verificado do proprietário. Sem ele o comando não é registrado. |
+| `AMORA_DISCORD_POLLINATIONS_KEY` | Segredo `sk_` com permissão de modelo e orçamento definido no provedor. |
+| `AMORA_DISCORD_POLLINATIONS_MODEL` | Padrão `black-forest-labs/flux.1-schnell`. Alternativa explícita `black-forest-labs/flux.2-klein-4b`. |
+
+O worker exige a chave mesmo quando a flag está ativa e nunca envia a chave
+por URL. Usa apenas o destino fixo
+`POST https://gen.pollinations.ai/v1/images/generations`, com Bearer,
+JSON, sem redirects, uma saída `b64_json` e verificações de entrada
+`privacy,secrets,sexual,violence,shield`. Não usa o endpoint GET de
+geração, outros modelos em fallback, URLs de referência, catálogo de
+galeria, tags ou uploads do provedor. O schema é publicado pela própria
+interface de documentação em [OpenAPI](https://gen.pollinations.ai/docs/open-api/generate-schema).
+A [receita oficial](https://github.com/pollinations/pollinations/blob/main/gen.pollinations.ai/src/docs/apidocs-recipes.md)
+documenta o uso de Bearer secreto. A rota `/docs?format=json` ofereceu
+HTML neste ensaio, por isso o contrato foi lido do schema referenciado nela.
+
+**Privacidade e custo.** O provedor pode armazenar a mídia e manter um
+link público por posse, inclusive com resposta Base64 e sem galeria. O
+worker ignora esse link. O Pollinations documenta expiração em 30 dias
+com possível renovação por leitura e informa que retirar uma geração do
+acervo não revoga seu link. A entrega efêmera no Discord não altera o
+armazenamento do provedor. Os filtros do Pollinations examinam a entrada
+e não certificam a segurança visual da saída. A barreira local rejeita
+links e padrões óbvios de dados pessoais ou credenciais. Ela não consegue
+certificar que texto livre está livre de dados sensíveis. Nenhum nome,
+histórico, ID de usuário, anexo ou referência é acrescentado ao pedido.
+Não há garantia de gratuidade nem de cancelamento da geração/cobrança
+remota depois do envio. [Documentação de armazenamento e segurança](https://gen.pollinations.ai/docs/llm.txt).
+
+O limite local é de 400 unidades UTF-16 e 1.200 bytes UTF-8 de descrição,
+uma imagem solicitada em 1024 × 1024, até 2.500.000 bytes decodificados e
+25 s de espera pela geração. Uma verificação local que já começou pode
+levar até 7 s adicionais antes de encerrar. O adaptador confere tipo MIME,
+Base64, assinatura e decodificação real de PNG, JPEG ou WebP, com dimensão final
+de até 1024 px por lado, usando o verificador raster local do worker.
+Há até 16 confirmações pendentes, uma geração ativa por worker, no
+máximo três pedidos por minuto por worker e um por minuto por
+solicitante. Esses controles locais reiniciam com o processo. O
+orçamento da chave do provedor é a proteção entre instâncias ou
+reinícios. Uma falha do provedor ou recusa não provoca nova tentativa.
+Os logs registram apenas códigos fixos.
+
+Validação local sem chamadas ao Discord ou ao provedor de geração:
+
+```bash
+node --test tests/discord_image_generation.test.mjs
+node --test tests/discord_*.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs
+```
+
+A próxima verificação depois da revisão de privacidade/custo é um aceite
+autorizado numa aplicação de teste, com prompt sintético, chave de
+orçamento restrito e sem dados pessoais. Confirmar a DM efêmera e o
+anexo no Discord, a entrada de segurança no provedor e a cobrança
+observada. O ensaio simulado não confirma esses comportamentos remotos.
 ## Limpeza de mensagens pelo proprietário
 
 Configure `AMORA_DISCORD_CLEANUP_OWNER_ID` com o snowflake pessoal verificado
