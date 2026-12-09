@@ -70,7 +70,7 @@ const server = createServer(async (req, res) => {
         campaign.links.push({ source: home.id, target: forest.id, distance: 'near' }, { source: home.id, target: work.id, distance: 'far' });
       }
       if (input.text) campaign.transcript.push({
-        id: randomUUID(), speaker_id: input.speaker_id, kind: input.kind, text: input.text,
+        id: randomUUID(), speaker_id: input.speaker_id, kind: input.kind, text: input.text, origin: "human",
       });
       const line = campaign.characters.find(row => row.control === 'ai' && row.id !== input.speaker_id);
       if (input.auto && input.remote_processing_allowed && line && !input.text) {
@@ -138,6 +138,7 @@ async function run() {
     await page.getByRole('button', { name: 'Enviar turno' }).click();
     const master = page.locator('.message.master');
     await master.getByText(sample, { exact: true }).waitFor();
+    await master.getByText("Direção manual", { exact: true }).waitFor();
     await page.getByText('Casa · perto · Floresta').waitFor();
     await page.getByText('Casa · longe · Trabalho').waitFor();
     const map = page.getByRole('img', {name: /Mapa ilustrativo/ });

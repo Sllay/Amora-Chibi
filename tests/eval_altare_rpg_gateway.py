@@ -32,7 +32,7 @@ def launch(home, port, *, gateway):
                    AMORA_RPG_PILOT_TABLE_CHILD="1",
                    AMORA_CONTINUITY_PROVIDER_V1="1", AMORA_SECRET_INFERWAY_API_KEY="synthetic-only-never-remote")
     code = r"""
-import os, json, httpx, uvicorn
+import asyncio, os, json, httpx, uvicorn
 from amora.app import AmoraCore
 from amora.api import create_api
 if os.getenv('AMORA_MODE') == 'local':
@@ -99,7 +99,15 @@ if os.getenv('AMORA_MODE') == 'local':
         out = {'moves': [{'kind':'narrate_scene', 'text':json.dumps({'voice':'participant',
            'text':('Eu toco na maçaneta e recuo um passo.' if any('Eu avanço até a porta sem apagar a luz.' in message['content'] for message in turn['messages']) else 'Eu avanço até a porta sem apagar a luz.' if 'Continua.' in turn['messages'][-1]['content'] else 'Eu observo a lanterna no corredor.')})}], 'closing':'statement'}
         return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
-    httpx.AsyncClient = lambda *a, **k: client(*a, **(k | {'transport':httpx.MockTransport(model)}))
+    async def timing_fixture(request):
+        system = json.loads(request.content)["messages"][0]["content"]
+        if "A cozinha está escura" in system:
+            if "TABLE DIRECTOR EVIDENCE" in system and "A luz de emergência acende" not in system:
+                await asyncio.sleep(4.8)  # above the old 4.5 s deadline
+            elif '"name":"King"' in system and "turn_mode" not in system:
+                await asyncio.sleep(6.3)  # above the old 6 s deadline
+        return model(request)
+    httpx.AsyncClient = lambda *a, **k: client(*a, **(k | {'transport':httpx.MockTransport(timing_fixture)}))
 uvicorn.run(create_api(AmoraCore.bootstrap(),own_core=True),host='127.0.0.1',
             port=int(os.environ['TEST_PORT']),access_log=False,log_level='warning',proxy_headers=False)
 """
@@ -139,7 +147,7 @@ if __name__ == "__main__":
             headers={"Authorization":"Bearer "+issue_operator_token(DEV,SystemClock())}
             body={"text":"Crie uma cena com uma lanterna num corredor.",
                   "session_id":"autoteste-campanha","remote_processing_allowed":True}
-            with httpx.Client(base_url=base,timeout=17) as c:
+            with httpx.Client(base_url=base,timeout=32) as c:
                 assert c.get("/web/rpg-pilot").status_code == 303
                 assert c.get("/web/continuity.html?pilot=1").status_code == 200
                 assert c.post(ENTRY,json=body).status_code == 401
@@ -236,7 +244,7 @@ if __name__ == "__main__":
                         "auto":True, "scene_director":True, "remote_processing_allowed":True})
                     assert later["warnings"] == []
                 entries = later["campaign"]["transcript"]
-                assert [x["name"] for x in entries] == ["Mestre", "Amora", "King"] * 3
+                assert [x["name"] for x in entries] == ["Mestre", "Amora", "King", "Mestre", "King", "Amora", "Mestre", "Amora", "King"]
                 assert [x["origin"] for x in entries if x["name"] == "Mestre"] == ["human", "director", "director"]
                 assert "balde" in entries[-2]["text"]
                 assert not any(x["text"].startswith("Ah, eu não consigo") for x in entries)

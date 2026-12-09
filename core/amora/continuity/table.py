@@ -27,6 +27,10 @@ from .table_map import extract_relations, normalize_name
 
 ROOT = "/v1/table/campaigns"
 IDLE_SECONDS = 8 * 3600
+# The per-role model budgets are 7.5s and 8.5s inside their adapters.
+# These orchestration guards leave overhead while keeping a round below the 29s gateway limit.
+DIRECTOR_STAGE_SECONDS = 8.0
+ACTOR_STAGE_SECONDS = 9.0
 DISTANCE = Literal["near", "far", "unknown"]
 
 
@@ -196,7 +200,7 @@ def _model_scope(campaign, actor):
     return visible_turns, places[-10:], links[-12:]
 
 
-async def _turn(campaign, data, core, actor_errors):
+async def _turn(campaign, data, core, actor_errors, round_cast):
     speaker_id = str(data.speaker_id) if data.speaker_id else None
     speaker = campaign.characters.get(speaker_id) if speaker_id else None
     if speaker_id and not speaker:
@@ -236,19 +240,42 @@ async def _turn(campaign, data, core, actor_errors):
         if campaign.latest_direction and campaign.latest_direction not in director_turns:
             director_turns = [campaign.latest_direction, *director_turns[-7:]]
         try:
-            direction = await realize_table_director(
-                core, premise=campaign.premise, turns=director_turns,
-                cast_names=tuple(actor["name"] for actor in campaign.characters.values()),
-                known_places=tuple(place["name"] for place in campaign.places.values()),
-                remote_processing_allowed=True,
-            )
+            async with asyncio.timeout(DIRECTOR_STAGE_SECONDS):
+                direction = await realize_table_director(
+                    core, premise=campaign.premise, turns=director_turns,
+                    cast_names=tuple(actor["name"] for actor in campaign.characters.values()),
+                    known_places=tuple(place["name"] for place in campaign.places.values()),
+                    remote_processing_allowed=True,
+                )
         except TableDirectorError as err:
             return warnings + [err.code]
+        except TimeoutError:
+            return warnings + ["RPG_DIRECTOR_TIMEOUT"]
         # The narrator advances the scene, but cannot edit actor cards or the map.
         _append(campaign, None, "direction", direction, origin="director")
     start = campaign.cursor % len(actors)
-    actors = (actors[start:] + actors[:start])[:2]
-    for actor in actors:
+    scheduled = (actors[start:] + actors[:start])[:2]
+    if len(actors) <= 2 and len(scheduled) == 2:
+        # Both still get an independent window, and neither always goes second.
+        campaign.cursor += 1
+    else:
+        campaign.cursor += len(scheduled)
+    selected = {actor["id"] for actor in scheduled}
+    eligible = {actor["id"] for actor in actors}
+    for character in campaign.characters.values():
+        identity = character["id"]
+        if identity == speaker_id:
+            state = "played_by_owner"
+        elif character["control"] != "ai":
+            state = "human"
+        elif identity not in eligible:
+            state = "out_of_scene"
+        elif identity not in selected:
+            state = "queued"
+        else:
+            continue
+        round_cast.append({"speaker_id": identity, "status": state})
+    for actor in scheduled:
         turns, places, links = _model_scope(campaign, actor)
         # Avoid crossing autobiographical memory. References are owner-only UI
         # fields; actors get only their fictional table card and scoped context.
@@ -261,20 +288,19 @@ async def _turn(campaign, data, core, actor_errors):
                 if len(own_recent) >= 12 or previous["speaker_id"] is None:
                     break
         try:
-            async with asyncio.timeout(7):
+            async with asyncio.timeout(ACTOR_STAGE_SECONDS):
                 result = await realize_table_actor(core, actor=actor_input, visible_turns=turns,
                     known_places=places, known_links=links, continuing=not data.text,
                     actor_echo_turns=list(reversed(own_recent)),
                     cast_names=tuple(other["name"] for other in campaign.characters.values() if other is not actor))
             for kind, line in result:
                 _append(campaign, actor, kind, line, origin="actor")
-        except TableActorError as err:
-            warnings.append(err.code)
-            actor_errors.append({"speaker_id": actor["id"], "code": err.code})
-        except TimeoutError:
-            warnings.append("RPG_ACTOR_TIMEOUT")
-            actor_errors.append({"speaker_id": actor["id"], "code": "RPG_ACTOR_TIMEOUT"})
-    campaign.cursor += len(actors)
+            round_cast.append({"speaker_id": actor["id"], "status": "recorded"})
+        except (TableActorError, TimeoutError) as err:
+            code = err.code if isinstance(err, TableActorError) else "RPG_ACTOR_TIMEOUT"
+            warnings.append(code)
+            actor_errors.append({"speaker_id": actor["id"], "code": code})
+            round_cast.append({"speaker_id": actor["id"], "status": "failed"})
     return list(dict.fromkeys(warnings))
 
 
@@ -356,9 +382,14 @@ def register_rpg_table(app, core):
     async def submit_turn(id: UUID, data: TurnIn):
         async with table.lock:
             r = table.campaign(id)
-            actor_errors = []
-            warnings = await _turn(r, data, core, actor_errors)
-            logging.getLogger(__name__).info("RPG_TABLE_TURN", extra={
-                "mode": "auto" if data.auto else "manual", "result": ",".join(warnings) or "ok",
-            })
-            return {"campaign": r.view(), "warnings": warnings, "actor_errors": actor_errors}
+            actor_errors, round_cast = [], []
+            started = time.monotonic()
+            warnings = await _turn(r, data, core, actor_errors, round_cast)
+            logging.getLogger(__name__).info(
+                "RPG_TABLE_TURN mode=%s result=%s elapsed_ms=%d actors_saved=%d actors_failed=%d",
+                "auto" if data.auto else "manual", ",".join(warnings) or "ok",
+                round((time.monotonic() - started) * 1000),
+                sum(entry["status"] == "recorded" for entry in round_cast), len(actor_errors),
+            )
+            return {"campaign": r.view(), "warnings": warnings, "actor_errors": actor_errors,
+                    "round_cast": round_cast}

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from itertools import chain, islice
+from time import perf_counter
 from uuid import uuid4
 
 import httpx
@@ -21,7 +23,8 @@ from .privacy import safe_metadata
 
 
 TABLE_ACTOR_SURFACE = "rpg_table_actor"
-_TIMEOUT_SECONDS = 6.0
+_TIMEOUT_SECONDS = 8.5
+_LOG = logging.getLogger(__name__)
 _INPUT_BYTES = 6900
 _MOVE_KINDS = ("dialogue", "action")
 _ACTOR_INSTRUCTIONS = (
@@ -31,6 +34,8 @@ _ACTOR_INSTRUCTIONS = (
     "Continue o momento atual a partir do que essa personagem sabe; não recapitule. "
     "O campo speaker identifica quem falou antes; 'Mestre' apresenta a cena, não é seu papel. "
     "Nas falas anteriores, 'eu' pertence a quem falou, não necessariamente à sua personagem. "
+    "relation=other é outra pessoa: não copie suas falas nem assuma seu ponto de vista. "
+    "Não trate sua própria personagem pelo nome como se ela fosse seu interlocutor. "
     "Se faltar informação, faça uma observação, tentativa ou pergunta da própria personagem. "
     "Em dialogue, escreva somente as palavras que ela fala, sem prefixo de nome, "
     "sem narrar o que os outros fizeram e sem responder como mestre. Pode se dirigir a outra personagem. "
@@ -95,6 +100,17 @@ def _clip(value, limit: int) -> str:
     return text[:limit]
 
 
+def _latest_direction(value) -> str:
+    if not isinstance(value, str) or not safe_metadata(value):
+        return ""
+    text = " ".join(value.split())
+    if len(text) <= 1050:
+        return text
+    # The most recent clue/constraint is often at the end of the direction.
+    # Preserve the premise and the final instructions, with the gap explicit.
+    return text[:420] + " […] " + text[-620:]
+
+
 def _payload(actor, visible_turns, known_places, known_links, *, continuing=False) -> dict:
     name = _clip(actor.get("name"), 64)
     if not name or actor.get("control") != "ai":
@@ -121,12 +137,20 @@ def _payload(actor, visible_turns, known_places, known_links, *, continuing=Fals
 
     tail = []
     recent = visible_turns[-8:]
+    latest_direction = next((i for i in range(len(recent) - 1, -1, -1)
+                             if recent[i].get("kind") == "direction"), -1)
+    priority = None
     for index, item in enumerate(recent):
         kind = item.get("kind")
-        text = _clip(item.get("text"), 300)
+        text = _latest_direction(item.get("text")) if index == latest_direction else _clip(item.get("text"), 300)
         speaker = _clip(item.get("name"), 64)
         if kind in ("dialogue", "action", "direction") and text and speaker:
-            tail.append({"speaker": speaker, "kind": kind, "text": text})
+            observation = {"speaker": speaker, "kind": kind, "text": text}
+            if item.get("speaker_id") is not None:
+                observation["relation"] = "self" if item["speaker_id"] == actor.get("id") else "other"
+            tail.append(observation)
+            if index == latest_direction:
+                priority = observation
         elif index == len(recent) - 1:
             raise TableActorError("RPG_ACTOR_INPUT_DENIED")
     result = {"surface": TABLE_ACTOR_SURFACE, "actor": projected,
@@ -135,8 +159,9 @@ def _payload(actor, visible_turns, known_places, known_links, *, continuing=Fals
         result["turn_mode"] = "continue_scene_without_new_input"
     # Trim the oldest turn first; the newest observation is the live scene.
     while len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()) > _INPUT_BYTES:
-        if len(tail) > 1:
-            tail.pop(0)
+        drop = next((i for i, row in enumerate(tail[:-1]) if row is not priority), None)
+        if drop is not None:
+            tail.pop(drop)
         elif links:
             links.pop()
         elif result["known_places"]:
@@ -163,6 +188,7 @@ _REPAIR_INSTRUCTIONS = {
     ),
     "perspective": (
         " Na nova tentativa, escreva só um movimento curto, da personagem em actor.name. "
+        "Não use como sua a fala de outro personagem nem chame sua própria personagem pelo nome. "
         "Uma fala direta, sem narrar terceiros, ou uma tentativa própria começando com Eu."
     ),
 }
@@ -191,6 +217,13 @@ def _validate_output(raw, *, actor_name: str, cast_names: Iterable[str]) -> list
         if len(other) >= 32:
             break
     names = "|".join(re.escape(name) for name in sorted(other, key=len, reverse=True))
+    # Addressing another actor is ordinary dialogue; the active actor's own
+    # name as an unquoted vocative signals the speaker's viewpoint slipped.
+    own_name = re.escape(name_key)
+    self_vocative = re.compile(
+        r"(?:^|[.!?;]\s+)(?:(?:ei|oi|ola|ah|oh|psiu)[,!]\s*)?"
+        + own_name + r"\s*[,!?:](?:\s|$)|,\s*" + own_name + r"\s*[.!?]?(?:$|[,;])"
+    )
     result = []
     for move in moves:
         if not isinstance(move, dict) or set(move) != {"kind", "text"}:
@@ -217,8 +250,9 @@ def _validate_output(raw, *, actor_name: str, cast_names: Iterable[str]) -> list
                 raise perspective
         # Dialogue can address someone directly; reject scripted turn-taking or
         # a named third-person state/action presented by the model as current.
-        elif any(re.search(r"\b(?:" + names + r")\s*$", norm[:match.start()].rstrip())
-                 for match in _FOREIGN_EVENT.finditer(norm)):
+        elif (self_vocative.search(norm)
+              or any(re.search(r"\b(?:" + names + r")\s*$", norm[:match.start()].rstrip())
+                     for match in _FOREIGN_EVENT.finditer(norm))):
             raise perspective
         result.append((kind, text))
     if sum(len(text) for _, text in result) > 460:
@@ -287,6 +321,33 @@ def _advance_only(moves, echoes):
     return novel
 
 
+def _other_actor_copies(actor_id: str, visible_turns: list[dict]) -> set[tuple[str, EchoKey]]:
+    copied = set()
+    for row in visible_turns[-8:]:
+        if (row.get("speaker_id") in (None, actor_id) or row.get("kind") not in _MOVE_KINDS
+                or not isinstance(row.get("text"), str)):
+            continue
+        for segment in (row["text"], *_SPLIT.split(row["text"])):
+            key = _copy_key(segment)
+            if key:
+                copied.add((row["kind"], key))
+    return copied
+
+
+def _copy_key(text: str) -> EchoKey | None:
+    # Changing or adding a short vocative does not transfer ownership. Leave
+    # dates, negation, questions, action verbs and other content intact.
+    text = re.sub(r"^[A-ZÀ-ÖØ-Þ][\w'-]{1,31}\s*[,!]\s+", "", text, count=1)
+    key = _echo_key(text)
+    return key if key and len(key[0]) >= 7 else None
+
+
+def _reject_other_actor_copy(moves, copied):
+    for kind, text in moves:
+        if any((kind, _copy_key(segment)) in copied for segment in (text, *_SPLIT.split(text))):
+            raise TableActorError("RPG_ACTOR_INVALID_OUTPUT", "perspective")
+
+
 async def realize_table_actor(
     core, *, actor: Mapping, visible_turns: list[dict], known_places: list[dict],
     known_links: list[dict], cast_names: Iterable[str] = (), continuing: bool = False,
@@ -310,38 +371,64 @@ async def realize_table_actor(
     )
     names = tuple(islice(chain((item["speaker"] for item in payload["observed_turns"]), cast_names), 32))
 
+    other_copies = _other_actor_copies(actor["id"], visible_turns)
+    attempts = 0
+    outcome = "cancelled"
+    last_retry = "none"
+    started = perf_counter()
+
     async def attempt():
+        nonlocal attempts
+        attempts += 1
         try:
             raw = await provider.realize(context)
         except ProviderError as exc:
             category = exc.diagnostics.get("provider_error_category")
             if exc.status_code == 504:
-                raise TableActorError("RPG_ACTOR_TIMEOUT") from None
+                raise TableActorError("RPG_ACTOR_UPSTREAM_TIMEOUT") from None
             if (category in ("output_token_limit", "incomplete_output")
                     or str(exc) == "Inferway returned invalid structured dialogue"):
                 raise TableActorError("RPG_ACTOR_INVALID_OUTPUT", "format") from None
             raise TableActorError("RPG_ACTOR_UNAVAILABLE") from None
         moves = _validate_output(raw, actor_name=payload["actor"]["name"], cast_names=names)
+        _reject_other_actor_copy(moves, other_copies)
         return _advance_only(moves, echoes)
 
     context._continuity_evidence = payload
     try:
         async with asyncio.timeout(_TIMEOUT_SECONDS):
             try:
-                return await attempt()
+                result = await attempt()
             except TableActorError as first:
                 if first.repair not in _REPAIR_INSTRUCTIONS:
                     raise
                 # Same consent, same bounded fictional context, no rejected text echoed.
+                last_retry = first.repair
                 context._continuity_evidence = {**payload, "retry_reason": first.repair}
                 try:
-                    return await attempt()
+                    result = await attempt()
                 except TableActorError as second:
                     code = _REJECT_CODES.get(second.repair, second.code)
                     raise TableActorError(code) from None
-    except (TimeoutError, httpx.TimeoutException):
+        outcome = "ok"
+        return result
+    except httpx.TimeoutException:
+        outcome = "transport_timeout"
+        raise TableActorError("RPG_ACTOR_TIMEOUT") from None
+    except TimeoutError:
+        outcome = "local_deadline"
         raise TableActorError("RPG_ACTOR_TIMEOUT") from None
     except ContextBudgetExceeded:
-        raise TableActorError("RPG_ACTOR_INPUT_DENIED") from None
+        outcome = "RPG_ACTOR_INPUT_DENIED"
+        raise TableActorError(outcome) from None
     except httpx.HTTPError:
-        raise TableActorError("RPG_ACTOR_UNAVAILABLE") from None
+        outcome = "RPG_ACTOR_UNAVAILABLE"
+        raise TableActorError(outcome) from None
+    except TableActorError as exc:
+        outcome = exc.code
+        raise
+    finally:
+        _LOG.info("RPG_ACTOR_REALIZATION", extra={
+            "outcome": outcome, "retry_reason": last_retry,
+            "attempt_count": attempts, "elapsed_ms": round((perf_counter() - started) * 1000),
+        })

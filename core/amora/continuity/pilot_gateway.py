@@ -120,13 +120,20 @@ def register_pilot_gateway(app, expected_token, clock, *, table_reference=None, 
             body = json.dumps(posted).encode("utf-8")
         if busy.locked():
             return denied(429, "RPG_PILOT_BUSY")
+        table_turn = request.method == "POST" and re.fullmatch(
+            _TABLE_CAMPAIGN + r"/turn", path
+        )
+        # Narrator plus two sequential actors; retain the existing timeout for unrelated routes.
+        timeout = 29 if table_turn else 20
         try:
-            async with busy, httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
+            async with busy, httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
                 result = await client.request(
                     request.method, f"http://127.0.0.1:{_PILOT_PORT}{path}",
                     content=body,
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 )
+        except httpx.TimeoutException:
+            return denied(504, "RPG_TABLE_GATEWAY_TIMEOUT") if table_turn else denied(503, "RPG_PILOT_OFFLINE")
         except httpx.RequestError:
             return denied(503, "RPG_PILOT_OFFLINE")
         if "application/json" not in result.headers.get("content-type", "") or result.is_redirect:
