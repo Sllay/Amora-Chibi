@@ -8,6 +8,8 @@ import {
   parseOwnerCallText,
 } from './commands.mjs';
 import { DiscordRestClient } from './http.mjs';
+import { DiscordImageGeneration } from './image-generation.mjs';
+import { pollinationsConfig } from './pollinations.mjs';
 import {
   DISCORD_INTENTS,
   discordEditMessageId,
@@ -111,6 +113,9 @@ export class DiscordWorker {
     testGuildId = null,
     rest = null,
     runtime = null,
+    imageGenerationConfig = pollinationsConfig(),
+    imageFetcher = fetch,
+    imageTimeoutMs,
     coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
@@ -153,6 +158,10 @@ export class DiscordWorker {
       report: safeLog,
     });
     this.rest = rest || new DiscordRestClient({ token });
+    this.imageGeneration = new DiscordImageGeneration({
+      rest: this.rest, config: imageGenerationConfig, fetchImpl: imageFetcher,
+      timeoutMs: imageTimeoutMs, report: safeLog,
+    });
     this.runtime = runtime || new DiscordSocialRuntime();
     this.webScreenshots = new WebScreenshotService({
       enabled: enabled('AMORA_WEB_SCREENSHOTS_ENABLED', true),
@@ -233,6 +242,7 @@ export class DiscordWorker {
   }
 
   stop() {
+    this.imageGeneration.stop();
     this.voicePilot.resetGateway();
     this.stopped = true;
   }
@@ -350,6 +360,7 @@ export class DiscordWorker {
       this.ready = true;
       this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
+      await this.imageGeneration.register(this.applicationId).catch(() => safeLog('POLLINATIONS_REGISTER_FAILED'));
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
         .then((presence) => presence?.check_requested ? this.completeRequestedCheck(presence) : null)
@@ -546,6 +557,8 @@ export class DiscordWorker {
   }
 
   async handleInteraction(interaction) {
+    const live = () => this.ready && !this.stopped;
+    if (await this.imageGeneration.handle(interaction, this.applicationId, live)) return;
     const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;
     const botId = this.botUserId;
