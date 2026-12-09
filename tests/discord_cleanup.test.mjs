@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { DiscordWorker } from '../workers/discord/worker.mjs';
 import { DiscordRestClient } from '../workers/discord/http.mjs';
 
@@ -17,7 +20,16 @@ const everyone = String(flags.view | flags.history);
 const editId = idAt(BASE, 900);
 const fakeContent = 'synthetic message content must never leave Discord';
 
-function lab({ ownerId = K } = {}) {
+const fixtureDir = mkdtempSync(join(tmpdir(), 'amora-cleanup-test-'));
+const workers = [];
+let fixtureSequence = 0;
+after(() => {
+  for (const worker of workers) worker.cleanup.journal?.close();
+  rmSync(fixtureDir, { recursive: true, force: true });
+});
+
+function lab({ ownerId = K, receiptFile = join(fixtureDir, String(++fixtureSequence) + '.sqlite'),
+  applicationId = APP, accountScope = 'primary' } = {}) {
   let now = BASE, seq = 0;
   const req = [], history = new Map(), deletes = [], edits = [], callbacks = [], rate = [];
   const unrelated = [];
@@ -81,7 +93,9 @@ function lab({ ownerId = K } = {}) {
     if (prop === 'invalidateSource') return async data => { unrelated.push(data); };
     assert.fail(`cleanup must not access Core.${String(prop)}`);
   } });
-  const worker = new DiscordWorker({ token: 'synthetic', applicationId: APP, cleanupOwnerId: ownerId, rest, core });
+  const worker = new DiscordWorker({ token: 'synthetic', applicationId, accountScope, cleanupOwnerId: ownerId,
+    cleanupReceiptsPath: receiptFile, rest, core });
+  workers.push(worker);
   worker.ready = true;
   worker.botUserId = BOT;
   worker.cleanup.now = () => now;
@@ -111,7 +125,7 @@ function lab({ ownerId = K } = {}) {
     type, content: fakeContent, ...extra,
   });
   return { worker, req, history, rooms, controls, deletes, edits, callbacks, rate, unrelated, invoke, press, send, message,
-    view: () => edits.at(-1)?.content, advance: ms => { now += ms; } };
+    receiptFile, view: () => edits.at(-1)?.content, advance: ms => { now += ms; } };
 }
 
 test('registers only guild installation; DM and guild contexts are separate, no toggle', async () => {
@@ -341,7 +355,7 @@ for (const [gatewayType, count, reason] of [
   ['MESSAGE_DELETE', 1, 'DISCORD_MESSAGE_DELETED'],
   ['MESSAGE_DELETE_BULK', 2, 'DISCORD_MESSAGE_BULK_DELETED'],
 ]) {
-  test(`cleanup isolation boundary: ${gatewayType} without a receipt reaches the existing Core invalidation client`, async () => {
+  test(`cleanup receipt survives worker replacement and late ${gatewayType}; untracked IDs still invalidate`, async () => {
     const active = lab();
     const messages = Array.from({ length: count }, (_, index) => active.message(ROOM, DAY, index + 1));
     active.history.set(ROOM, messages);
@@ -352,23 +366,34 @@ for (const [gatewayType, count, reason] of [
     assert.equal(active.deletes[0].bulk, count > 1);
     const event = { channel_id: ROOM, guild_id: G, ...(count > 1 ? { ids } : { id: ids[0] }) };
 
-    // A fresh worker is used directly. No Gateway replay behavior is assumed.
-    const receiver = lab();
+    // After restart the in-memory message state is empty. Feed the event
+    // directly; this does not assume Discord replays everything on login.
+    active.worker.cleanup.journal.close();
+    const receiver = lab({ receiptFile: active.receiptFile });
     assert.equal(receiver.worker.runtime.state(ROOM, ids[0]), null);
+    receiver.advance(24 * 60 * 60_000);
     await receiver.send(gatewayType, event);
     await receiver.send(gatewayType, event);
-    assert.deepEqual(receiver.unrelated, ids.map(id => ({
-      conversationId: ROOM, nativeMessageId: id, reason, transportRevision: 1,
-    })));
+    assert.deepEqual(receiver.unrelated, []);
+    assert.equal(receiver.worker.runtime.state(ROOM, ids[0]).deleted, true);
     assert.deepEqual(receiver.worker.runtime.validateOutbound({
       conversation_id: ROOM, source_message_id: ids[0], metadata: { transport_revision: 1 },
     }), { ok: false, reason: 'SOURCE_DELETED' });
 
-    // This worker still has its process-local runtime, but never saw this
-    // event within the correlation window.
-    active.advance(15 * 60_000 + 1);
-    await active.send(gatewayType, event);
-    assert.deepEqual(active.unrelated, receiver.unrelated);
+    const external = active.message(ROOM, DAY, 81).id;
+    const third = lab({ receiptFile: active.receiptFile });
+    await third.send(gatewayType, { channel_id: ROOM, guild_id: G,
+      ...(count > 1 ? { ids: [ids[0], external] } : { id: external }) });
+    assert.deepEqual(third.unrelated, [{ conversationId: ROOM, nativeMessageId: external,
+      reason, transportRevision: 1 }]);
+
+    const otherAccount = lab({ receiptFile: active.receiptFile, accountScope: 'alternate' });
+    await otherAccount.send(gatewayType, event);
+    assert.equal(otherAccount.unrelated.length, ids.length);
+    const otherApp = lab({ receiptFile: active.receiptFile, applicationId: X });
+    await otherApp.send(gatewayType, event);
+    assert.equal(otherApp.unrelated.length, ids.length);
+
   });
 }
 
@@ -407,4 +432,70 @@ test('wipe confirmation rechecks a child against its current parent overwrite an
     assert.ok(l.req.slice(confirmationStart).some(([method, path]) => method === 'GET' && path === `/channels/${id}`));
   }
   assert.match(l.view(), /aceitas=1.*não_tentadas=1.*Cobertura parcial/);
+});
+
+test('a missing or unwritable durable journal prevents Discord deletion', async () => {
+  const disabled = lab({ receiptFile: null });
+  await disabled.invoke('delete');
+  assert.match(disabled.callbacks.at(-1).data.content, /sem registro durável/);
+  assert.deepEqual(disabled.deletes, []);
+
+  const unavailable = lab({ receiptFile: join(fixtureDir, 'missing-mount', 'records.sqlite') });
+  unavailable.history.set(ROOM, [unavailable.message(ROOM, DAY, 77)]);
+  await unavailable.invoke('delete');
+  await unavailable.press('confirm');
+  assert.deepEqual(unavailable.deletes, []);
+  assert.match(unavailable.view(), /registro durável indisponível/);
+});
+
+test('a definite Discord rejection releases the durable receipt', async () => {
+  const l = lab();
+  const m = l.message(ROOM, 30 * DAY, 78);
+  l.history.set(ROOM, [m]);
+  l.controls.onDelete = () => ({ status: 403 });
+  await l.invoke('delete');
+  await l.press('confirm');
+  l.worker.cleanup.journal.close();
+  const receiver = lab({ receiptFile: l.receiptFile });
+  await receiver.send('MESSAGE_DELETE', { channel_id: ROOM, guild_id: G, id: m.id });
+  assert.deepEqual(receiver.unrelated.map(x => x.nativeMessageId), [m.id]);
+});
+
+test('a second confirmation does not reissue a destructive request for recorded IDs', async () => {
+  const l = lab();
+  const m = l.message(ROOM, DAY, 79);
+  l.history.set(ROOM, [m]);
+  await l.invoke('delete');
+  await l.press('confirm');
+  const replacement = lab({ receiptFile: l.receiptFile });
+  replacement.history.set(ROOM, [m]);
+  await replacement.invoke('delete');
+  await replacement.press('confirm');
+  assert.deepEqual(replacement.deletes, []);
+  assert.match(replacement.view(), /seleção já registrada/);
+});
+
+test('if the process cannot settle after the REST call, the prewritten record protects memory', async () => {
+  const l = lab();
+  const m = l.message(ROOM, DAY, 80);
+  l.history.set(ROOM, [m]);
+  l.worker.cleanup.journal.settle = () => { throw new Error('mock disk write failure'); };
+  await l.invoke('delete');
+  await l.press('confirm');
+  assert.equal(l.deletes.length, 1);
+  assert.match(l.view(), /incertas=1/);
+  l.worker.cleanup.journal.close();
+
+  const receiver = lab({ receiptFile: l.receiptFile });
+  assert.equal(receiver.worker.cleanup.journal.get(APP, ROOM, m.id), 'armed');
+  await receiver.send('MESSAGE_DELETE', { channel_id: ROOM, guild_id: G, id: m.id });
+  assert.deepEqual(receiver.unrelated, []);
+});
+
+test('does not invalidate memory when a configured receipt journal cannot be read', async () => {
+  const l = lab({ receiptFile: join(fixtureDir, 'unavailable', 'journal.sqlite') });
+  const m = l.message(ROOM, DAY, 82);
+  await l.send('MESSAGE_DELETE', { channel_id: ROOM, guild_id: G, id: m.id });
+  assert.equal(l.worker.runtime.state(ROOM, m.id).deleted, true);
+  assert.deepEqual(l.unrelated, []);
 });

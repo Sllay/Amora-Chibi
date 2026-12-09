@@ -439,8 +439,12 @@ canal privado, sem terceiros.
 
 Configure `AMORA_DISCORD_CLEANUP_OWNER_ID` com o snowflake pessoal verificado
 do proprietário. Essa configuração é independente das identidades usadas
-por voz, pelo Core e por outras integrações. Se estiver ausente ou inválida,
-o worker recusa a invocação e os botões. O ID não aparece nos logs.
+por voz, pelo Core e por outras integrações. Configure também
+`AMORA_DISCORD_CLEANUP_RECEIPTS_PATH` no worker com um caminho absoluto
+num volume privado e persistente já montado pelo operador. O diretório
+pai precisa existir e ser gravável pelo worker. Sem dono válido ou sem
+caminho, o worker recusa comandos e botões; sem gravação confirmada, não
+envia o pedido de exclusão. O ID não aparece nos logs.
 
 O worker registra os comandos globalmente na aplicação Discord em
 `READY`, por upsert individual, com instalação de servidor. A DM de bot
@@ -476,41 +480,45 @@ seleciona apenas pelos metadados de autoria, tipo, vínculo e snowflake.
 Retém a lista de IDs só em memória, e as confirmações pendentes se perdem
 num reinício. A auditoria do worker contém apenas códigos e contagens.
 
-### Limite de isolamento e aceite de produção
+### Registro persistente e limites do piloto
 
-A invocação, o cancelamento e a confirmação da limpeza não chamam o Core
-nem a IA. O worker correlaciona as exclusões por canal e ID com o pedido
-REST no mesmo processo por até 15 minutos. Enquanto o comprovante estiver
-válido, o evento de exclusão não chega ao Core, inclusive se chegar antes
-da resposta REST ou se a requisição terminar com timeout. O runtime local
-ainda deixa de entregar respostas a uma mensagem já removida.
+A limpeza não chama o Core nem a IA. Antes de pedir a exclusão ao Discord,
+o worker grava em SQLite, com transação síncrona, um registro para cada
+mensagem selecionada. O escopo combina aplicação, conta, canal e mensagem.
+O banco guarda apenas o hash dessa combinação e o estado do pedido. Não
+guarda texto, nome, token, nem IDs em claro. A prévia e seus botões continuam
+efêmeros: reiniciar não autoriza executar uma prévia antiga.
 
-Se outro processo receber o evento, ou se ele chegar após a perda ou
-expiração do comprovante, `MESSAGE_DELETE` e `MESSAGE_DELETE_BULK`
-seguem o fluxo normal de invalidação. Os eventos Gateway só trazem
-canal, servidor quando aplicável e ID(s) das mensagens. Eles não
-identificam o autor da exclusão, o motivo ou a requisição REST. O audit
-log do Discord pode agregar exclusões, portanto não dá uma ligação
-confiável entre cada mensagem e sua requisição. O journal de entrega
-Realtime do repositório usa o Core e só cobre aquela entrega. No
-worker não há um registro compartilhado confiável para exclusões.
+Um worker iniciado de novo **com o mesmo arquivo no mesmo volume**
+reconhece eventos individuais e em lote, mesmo depois dos 15 minutos
+antigos. Ele ainda marca a mensagem como removida no runtime de transporte
+para não responder a ela, mas não encaminha aquela exclusão ao Core.
+Com o journal disponível, exclusões sem registro continuam pelo fluxo
+normal de invalidação, inclusive em um lote misto. Uma rejeição definitiva
+da API libera o registro; um timeout, 5xx ou parada abrupta deixa a
+atribuição incerta e não gera outro pedido destrutivo automaticamente.
 
-O endpoint existente `POST /v1/messaging/worker/invalidate` pode
-cancelar reflexões e respostas pendentes, retirar uma fonte da seleção
-de contexto e arquivar memórias derivadas dela. A rota não inicia uma
-geração de IA. O teste com um segundo worker demonstra o encaminhamento
-quando o evento chega a um processo sem registro. Ele não afirma que o
-Discord reproduz eventos num novo login.
+O Gateway não identifica quem apagou uma mensagem. Um pedido ambíguo já
+autorizado protege somente os IDs registrados, mesmo que não seja possível
+distinguir uma exclusão concorrente por outra pessoa. O worker sinaliza a
+ambiguidade sem imprimir identificadores. Se o journal configurado ficar
+ilegível, o worker cancela novas limpezas e não envia invalidações de
+exclusão sem poder verificar a origem; os códigos
+`CLEANUP_RECEIPT_*_FAILED` pedem intervenção operacional. Não há replay
+automático nem recuperação retroativa de exclusões antigas.
 
-**Aceite de produção bloqueado.** O isolamento da memória através de
-reinício, failover e atraso além dos 15 minutos exige atribuição confiável
-disponível na instância que recebe o evento. A implementação preserva o
-efeito de exclusões normais e não descarta eventos sem comprovante.
+Não troque o caminho, apague o banco ou use diretório efêmero. Há um teto
+de 100 mil comprovantes por arquivo; ao atingir o teto, novas limpezas
+param em vez de descartar comprovantes antigos. Uma réplica em outro host
+com disco independente não compartilha esses registros. O procedimento
+de migração/fallback precisa preservar o arquivo antes de ativar a limpeza
+lá. O piloto deve usar aplicação Discord separada e mensagens sintéticas;
+não execute o teste em conversas ou memórias reais.
 
 Para testar localmente com Discord simulado:
 
 ```bash
-node --test tests/discord_cleanup.test.mjs
+node --test tests/discord_cleanup.test.mjs tests/discord_cleanup_receipts.test.mjs
 node --test tests/discord_*.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs
 ```
 

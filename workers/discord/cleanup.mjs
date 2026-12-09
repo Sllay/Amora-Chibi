@@ -7,8 +7,7 @@ const NAMES = new Set(['delete-voce', 'delete', 'wipe']);
 const EPOCH = 1_420_070_400_000;
 const DAY = 86_400_000;
 const PREVIEW_TTL = 60_000;
-const RECEIPT_TTL = 15 * 60_000;
-const MAX_RECEIPTS = 8_000;
+const INTERACTION_REPLAY_TTL = 15 * 60_000;
 const MAX_MESSAGES = 500;
 const MAX_PAGES = 8;
 // The documented deletable types. Future/unknown types and thread starters stay untouched.
@@ -70,7 +69,7 @@ function previewText(scope, found) {
 }
 
 export class DiscordCleanup {
-  constructor({ rest, ownerId, live, report, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  constructor({ rest, ownerId, live, report, journal = null, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     this.rest = rest;
     this.ownerId = snowflake(ownerId) ? ownerId : null;
     this.live = live;
@@ -79,7 +78,8 @@ export class DiscordCleanup {
     this.sleep = sleep;
     this.preview = null;
     this.busy = false;
-    this.receipts = new Map();
+    this.journal = journal;
+    this.inflight = new Map();
     this.seen = new Map();
     this.cooldownUntil = 0;
   }
@@ -88,12 +88,26 @@ export class DiscordCleanup {
     const now = this.now();
     if (this.preview?.expires <= now) this.preview = null;
     for (const [key, value] of this.seen) if (value <= now) this.seen.delete(key);
-    for (const [key, value] of this.receipts) if (value.expires <= now) this.receipts.delete(key);
   }
 
-  async isCleanupDelete(channel, id) {
-    const record = this.receipts.get(`${channel}/${id}`);
-    return Boolean(record && record.expires > this.now() && await record.outcome);
+  async isCleanupDelete(applicationId, channel, id) {
+    if (!this.journal) return false;
+    if (!snowflake(applicationId)) {
+      this.report('CLEANUP_RECEIPT_SCOPE_UNAVAILABLE');
+      return true;
+    }
+    const pending = this.inflight.get(`${applicationId}/${channel}/${id}`);
+    if (pending) return pending;
+    try {
+      const state = this.journal.get(applicationId, channel, id);
+      if (state === 'armed' || state === 'uncertain') this.report('CLEANUP_RECEIPT_AMBIGUOUS_EVENT');
+      return state !== null;
+    } catch {
+      // Do not irreversibly invalidate memory when a configured journal
+      // cannot attest that this event is independent of a cleanup.
+      this.report('CLEANUP_RECEIPT_READ_FAILED');
+      return true;
+    }
   }
 
   io(deadline, current) {
@@ -143,8 +157,12 @@ export class DiscordCleanup {
         await respond('Limpeza indisponível para esta conta ou neste contexto.');
         return true;
       }
+      if (!this.journal) {
+        await respond('Limpeza indisponível sem registro durável configurado.');
+        return true;
+      }
       if (this.seen.has(interaction.id) || this.seen.size >= 2048) return true;
-      this.seen.set(interaction.id, this.now() + RECEIPT_TTL);
+      this.seen.set(interaction.id, this.now() + INTERACTION_REPLAY_TTL);
       if (component) {
         await this.button(interaction, scope, current, botId, respond);
       } else {
@@ -180,7 +198,7 @@ export class DiscordCleanup {
       ] }] : [];
       const preview = await this.edit(interaction, previewText(scope, found), buttons);
       if (found.count && snowflake(preview?.id) && current()) {
-        this.preview = { nonce, messageId: preview.id, scope, found, botId, expires: this.now() + PREVIEW_TTL };
+        this.preview = { nonce, messageId: preview.id, scope, found, botId, applicationId: interaction.application_id, expires: this.now() + PREVIEW_TTL };
       }
       this.report('CLEANUP_PREVIEW', `selected=${found.count} channels=${found.groups.length} partial=${Boolean(found.gaps.size)}`);
     } finally {
@@ -194,7 +212,7 @@ export class DiscordCleanup {
     const action = prefix && interaction.data.custom_id.startsWith(prefix)
       ? interaction.data.custom_id.slice(prefix.length) : null;
     if (interaction.data.component_type !== 2 || !preview || !['confirm', 'cancel'].includes(action) || interaction.message?.id !== preview.messageId
-        || preview.botId !== botId || scope.channelId !== preview.scope.channelId
+        || preview.botId !== botId || preview.applicationId !== interaction.application_id || scope.channelId !== preview.scope.channelId
         || scope.guildId !== preview.scope.guildId || scope.actorId !== preview.scope.actorId) {
       await respond('Prévia indisponível, expirada ou já utilizada.');
       return;
@@ -270,29 +288,50 @@ export class DiscordCleanup {
     return found;
   }
 
-  async remove(request, channelId, ids, bulk) {
-    this.sweep();
-    if (this.receipts.size + ids.length > MAX_RECEIPTS) throw new Error('RECEIPT_CAPACITY');
+  async remove(request, applicationId, channelId, ids, bulk) {
+    let reserved;
+    try {
+      reserved = this.journal.reserve(applicationId, channelId, ids);
+    } catch (error) {
+      this.report('CLEANUP_RECEIPT_RESERVE_FAILED');
+      throw new Error(error?.message === 'RECEIPT_CAPACITY' ? 'RECEIPT_CAPACITY' : 'RECEIPT_UNAVAILABLE');
+    }
+    if (reserved.length !== ids.length) {
+      // A reservation is all-or-nothing. Never repeat an already submitted
+      // or ambiguous destructive request, including an overlapping batch.
+      throw new Error('RECEIPT_ALREADY_RECORDED');
+    }
     let resolve;
     const outcome = new Promise(done => { resolve = done; });
-    const keys = ids.map(id => `${channelId}/${id}`);
-    for (const key of keys) this.receipts.set(key, { outcome, expires: this.now() + RECEIPT_TTL });
-    let suppress = false;
+    const keys = ids.map(id => `${applicationId}/${channelId}/${id}`);
+    for (const key of keys) this.inflight.set(key, outcome);
+
+    let error = null;
+    let state = 'accepted';
     try {
       if (bulk) await request(`/channels/${channelId}/messages/bulk-delete`, { method: 'POST', body: { messages: ids } });
       else await request(`/channels/${channelId}/messages/${ids[0]}`, { method: 'DELETE' });
-      suppress = true;
-    } catch (error) {
-      suppress = error?.code === 'NETWORK_ERROR' || error?.code === 'TIMEOUT' || error?.status >= 500;
-      throw error;
-    } finally {
-      resolve(suppress);
-      if (!suppress) for (const key of keys) this.receipts.delete(key);
+    } catch (cause) {
+      error = cause;
+      state = cause?.code === 'NETWORK_ERROR' || cause?.code === 'TIMEOUT' || cause?.status >= 500
+        ? 'uncertain' : null;
     }
+    try {
+      this.journal.settle(applicationId, channelId, ids, state);
+    } catch {
+      // The durable armed record still protects against later invalidation.
+      this.report('CLEANUP_RECEIPT_SETTLE_FAILED');
+      state = 'uncertain';
+      error = Object.assign(new Error('RECEIPT_OUTCOME_UNCERTAIN'), { code: 'RECEIPT_OUTCOME_UNCERTAIN' });
+    } finally {
+      resolve(state !== null);
+      for (const key of keys) this.inflight.delete(key);
+    }
+    if (error) throw error;
   }
 
   async execute(preview, current) {
-    const { scope, found, botId } = preview;
+    const { scope, found, botId, applicationId } = preview;
     const result = { accepted: 0, absent: 0, denied: 0, failed: 0, uncertain: 0,
       unattempted: found.count, gaps: new Set() };
     const request = this.io(this.now() + 85_000, current);
@@ -318,11 +357,22 @@ export class DiscordCleanup {
         const bulk = recent.length >= 2;
         const batch = bulk ? recent : pending.slice(0, 1);
         try {
-          await this.remove(request, channelId, batch, bulk);
+          await this.remove(request, applicationId, channelId, batch, bulk);
           result.accepted += batch.length;
         } catch (error) {
+          if (['RECEIPT_UNAVAILABLE', 'RECEIPT_ALREADY_RECORDED'].includes(error?.message)) {
+            result.gaps.add(error.message === 'RECEIPT_ALREADY_RECORDED'
+              ? 'seleção já registrada; não foi repetida' : 'registro durável indisponível');
+            return result;
+          }
           if (error?.status === 429 || ['WORK_LIMIT', 'RECEIPT_CAPACITY'].includes(error?.message)) {
             result.gaps.add(error?.status === 429 ? 'limite de requisições' : 'limite de trabalho');
+            return result;
+          }
+          if (error?.code === 'RECEIPT_OUTCOME_UNCERTAIN') {
+            result.uncertain += batch.length;
+            result.unattempted -= batch.length;
+            result.gaps.add('resultado enviado sem confirmação do registro');
             return result;
           }
           if (!bulk && error?.status === 404 && error.discordCode === 10008) result.absent++;

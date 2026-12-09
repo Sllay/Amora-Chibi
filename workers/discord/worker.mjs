@@ -8,6 +8,7 @@ import {
   parseOwnerCallText,
 } from './commands.mjs';
 import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
+import { CleanupReceipts } from './cleanup-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
 import {
   DISCORD_INTENTS,
@@ -113,6 +114,7 @@ export class DiscordWorker {
     rest = null,
     runtime = null,
     cleanupOwnerId = process.env.AMORA_DISCORD_CLEANUP_OWNER_ID,
+    cleanupReceiptsPath = process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH,
     coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
@@ -157,6 +159,7 @@ export class DiscordWorker {
     this.rest = rest || new DiscordRestClient({ token });
     this.cleanup = new DiscordCleanup({
       rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
+      journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
       live: (applicationId, botId) => this.ready && !this.stopped
         && this.applicationId === applicationId && this.botUserId === botId,
     });
@@ -1014,7 +1017,7 @@ export class DiscordWorker {
     const botAuthored = this.isBotAuthored(null, previous);
     const entry = this.runtime.recordDelete(event);
     if (!entry || entry.duplicate || botAuthored
-        || await this.cleanup.isCleanupDelete(event.channel_id, event.id)) return;
+        || await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, event.id)) return;
     await this.core.invalidateSource({
       conversationId: event.channel_id,
       nativeMessageId: event.id,
@@ -1030,7 +1033,7 @@ export class DiscordWorker {
     const entries = this.runtime.recordBulkDelete(event);
     const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
     await Promise.all(relevant.map(async (entry) => {
-      if (await this.cleanup.isCleanupDelete(event.channel_id, entry.id)) return;
+      if (await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, entry.id)) return;
       return this.core.invalidateSource({
         conversationId: event.channel_id,
         nativeMessageId: entry.id,
