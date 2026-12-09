@@ -41,7 +41,7 @@ function widePng() {
   ]).toString('base64');
 }
 
-function lab({ config = CONFIG, provider = () => imageReply(), timeoutMs } = {}) {
+function lab({ config = CONFIG, ownerId = ACTOR, provider = () => imageReply(), timeoutMs } = {}) {
   const interactions = [], edits = [], registrations = [], submitted = [], leaked = [];
   let seq = 0, now = 100_000, rejectAck = false;
   const core = new Proxy({}, { get: (_, name) => {
@@ -70,7 +70,7 @@ function lab({ config = CONFIG, provider = () => imageReply(), timeoutMs } = {})
     return Response.json({ id: MESSAGE });
   } });
   const worker = new DiscordWorker({
-    token: 'synthetic', core, rest, applicationId: APP, imageGenerationConfig: config, imageTimeoutMs: timeoutMs,
+    token: 'synthetic', core, rest, applicationId: APP, imageGenerationConfig: config, imageOwnerId: ownerId, imageTimeoutMs: timeoutMs,
     imageFetcher: async (url, options) => {
       submitted.push({ url, ...options, body: JSON.parse(options.body) });
       return provider(options);
@@ -113,14 +113,43 @@ test('disabled by default, requires opt-in, supported model and a secret key', a
   assert.deepEqual(l.leaked, []);
 });
 
+test('without a valid configured owner registration and commands fail closed', async () => {
+  for (const ownerId of [null, '', 'invalid', '0']) {
+    const l = lab({ ownerId });
+    await l.worker.imageGeneration.register(APP);
+    await l.send(l.command());
+    assert.equal(l.registrations.length, 0);
+    assert.equal(l.submitted.length, 0);
+    assert.equal(l.edits.length, 0);
+    assert.match(l.interactions[0].data.content, /indisponível/);
+  }
+});
+
+test('another DM user cannot start a request or confirm/cancel the owner preview', async () => {
+  const l = lab();
+  const other = { user: { id: OTHER } };
+  await l.send(l.command(PROMPT, other));
+  assert.equal(l.edits.length, 0);
+  assert.match(l.interactions.at(-1).data.content, /exclusivo do proprietário/);
+  await l.send(l.command());
+  for (const action of ['confirm', 'cancel']) {
+    await l.send(l.button(action, other));
+    assert.match(l.interactions.at(-1).data.content, /exclusivo do proprietário/);
+  }
+  assert.equal(l.submitted.length, 0);
+  await l.send(l.button('confirm'));
+  assert.equal(l.submitted.length, 1);
+});
+
 test('READY registers the command for installed bot DMs, with no user install', async () => {
   const l = lab();
   l.worker.reconcileReadyPresence = async () => null;
   const ready = { op: 0, t: 'READY', d: { user: { id: BOT }, application: { id: APP } } };
   await l.worker.handleGatewayData(JSON.stringify(ready));
   await l.worker.handleGatewayData(JSON.stringify(ready));
-  assert.equal(l.registrations.length, 1);
-  const [command] = l.registrations;
+  const images = l.registrations.filter(definition => definition.name === 'imagem');
+  assert.equal(images.length, 1);
+  const [command] = images;
   assert.equal(command.name, 'imagem');
   assert.deepEqual(command.integration_types, [0]);
   assert.deepEqual(command.contexts, [1]);
@@ -211,8 +240,8 @@ for (const [status, code, expected] of [
     assert.equal(l.submitted.length, 1);
     if (status === 429) {
       l.advance(61_000);
-      await l.send(l.command(PROMPT, { user: { id: OTHER } }));
-      await l.send(l.button('confirm', { user: { id: OTHER } }));
+      await l.send(l.command());
+      await l.send(l.button('confirm'));
       assert.equal(l.submitted.length, 1);
       assert.match(l.interactions.at(-1).data.content, /intervalo/);
     }
@@ -278,7 +307,7 @@ test('timeout and explicit cancellation abort the transport without another gene
   assert.match(cancelled.edits.at(-1).content, /cancelada aqui/);
 });
 
-test('per-user cooldown and worker-wide cap block a burst', async () => {
+test('owner cooldown blocks repeat requests; other users cannot generate', async () => {
   const l = lab({ provider: () => Response.json({}, { status: 500 }) });
   await l.send(l.command());
   await l.send(l.button('confirm'));
@@ -288,6 +317,6 @@ test('per-user cooldown and worker-wide cap block a burst', async () => {
     await l.send(l.command(PROMPT, { user: { id } }));
     await l.send(l.button('confirm', { user: { id } }));
   }
-  assert.equal(l.submitted.length, 3);
-  assert.match(l.interactions.at(-1).data.content, /intervalo/);
+  assert.equal(l.submitted.length, 1);
+  assert.match(l.interactions.at(-1).data.content, /exclusivo do proprietário/);
 });

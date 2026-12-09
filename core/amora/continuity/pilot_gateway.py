@@ -22,9 +22,9 @@ _TABLE_REFERENCE = "/v1/table/reference"
 _TABLE_CAMPAIGN = rf"{_TABLE}/{_ID}"
 _TABLE_ACTORS = rf"{_TABLE_CAMPAIGN}/characters"
 _ALLOWED = {
-    "GET": rf"(?:{_CHARACTER}/decisions|{_TABLE}|{_TABLE_CAMPAIGN})",
-    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn))",
-    "PUT": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_ACTORS}/{_ID})",
+    "GET": rf"(?:{_CHARACTER}/decisions|{_TABLE}|{_TABLE_CAMPAIGN}(?:/export)?)",
+    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn|scenes))",
+    "PUT": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_ACTORS}/{_ID}|{_TABLE_CAMPAIGN}/(?:active-scene|world))",
     "DELETE": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_CAMPAIGN})",
 }
 _WEB_FIELDS = {"text", "session_id", "continuity_campaign", "continuity_character", "remote_processing_allowed"}
@@ -86,7 +86,7 @@ def register_pilot_gateway(app, expected_token, clock, *, table_reference=None, 
             if not isinstance(submitted, dict):
                 return denied(422, "RPG_TABLE_INVALID_PAYLOAD")
             if any(isinstance(submitted.get(field), str) and not safe_metadata(submitted[field])
-                   for field in ("name", "history", "goal", "text")):
+                   for field in ("name", "history", "goal", "text", "tone")):
                 return denied(422, "RPG_TABLE_PRIVATE_DATA_DENIED")
         if request.method == "POST" and path == _TABLE_REFERENCE:
             from amora.continuity.privacy import safe_metadata
@@ -120,13 +120,20 @@ def register_pilot_gateway(app, expected_token, clock, *, table_reference=None, 
             body = json.dumps(posted).encode("utf-8")
         if busy.locked():
             return denied(429, "RPG_PILOT_BUSY")
+        table_turn = request.method == "POST" and re.fullmatch(
+            _TABLE_CAMPAIGN + r"/turn", path
+        )
+        # Narrator plus two sequential actors; retain the existing timeout for unrelated routes.
+        timeout = 29 if table_turn else 20
         try:
-            async with busy, httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
+            async with busy, httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
                 result = await client.request(
                     request.method, f"http://127.0.0.1:{_PILOT_PORT}{path}",
                     content=body,
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 )
+        except httpx.TimeoutException:
+            return denied(504, "RPG_TABLE_GATEWAY_TIMEOUT") if table_turn else denied(503, "RPG_PILOT_OFFLINE")
         except httpx.RequestError:
             return denied(503, "RPG_PILOT_OFFLINE")
         if "application/json" not in result.headers.get("content-type", "") or result.is_redirect:

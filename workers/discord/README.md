@@ -438,7 +438,8 @@ canal privado, sem terceiros.
 ## Geração de imagem com Pollinations (MVP desativado)
 
 `/imagem prompt:...` funciona somente na DM direta do bot instalada via
-servidor. O argumento deve ser uma descrição fictícia. O worker apresenta
+servidor e só aceita o ID pessoal do proprietário verificado no Discord.
+O argumento deve ser uma descrição fictícia. O worker apresenta
 um aviso efêmero de privacidade e possível cobrança antes de qualquer
 envio ao Pollinations. A confirmação vale 60 segundos e está vinculada ao
 solicitante, DM e mensagem efêmera. O anexo é entregue pela própria
@@ -451,6 +452,7 @@ autorizada:
 | Variável do worker | Valor |
 | --- | --- |
 | `AMORA_DISCORD_POLLINATIONS_ENABLED` | `1` após as revisões. |
+| `AMORA_DISCORD_POLLINATIONS_OWNER_ID` | Snowflake pessoal verificado do proprietário. Sem ele o comando não é registrado. |
 | `AMORA_DISCORD_POLLINATIONS_KEY` | Segredo `sk_` com permissão de modelo e orçamento definido no provedor. |
 | `AMORA_DISCORD_POLLINATIONS_MODEL` | Padrão `black-forest-labs/flux.1-schnell`. Alternativa explícita `black-forest-labs/flux.2-klein-4b`. |
 
@@ -504,3 +506,115 @@ autorizado numa aplicação de teste, com prompt sintético, chave de
 orçamento restrito e sem dados pessoais. Confirmar a DM efêmera e o
 anexo no Discord, a entrada de segurança no provedor e a cobrança
 observada. O ensaio simulado não confirma esses comportamentos remotos.
+## Limpeza de mensagens pelo proprietário
+
+Configure `AMORA_DISCORD_CLEANUP_OWNER_ID` com o snowflake pessoal verificado
+do proprietário. Essa configuração é independente das identidades usadas
+por voz, pelo Core e por outras integrações. Configure também
+`AMORA_DISCORD_CLEANUP_RECEIPTS_PATH` no worker com um caminho absoluto
+num volume privado e persistente já montado pelo operador. O diretório
+pai precisa existir e ser gravável pelo worker. Sem dono válido ou sem
+caminho, o worker recusa comandos e botões; sem gravação confirmada, não
+envia o pedido de exclusão. O ID não aparece nos logs.
+
+Antes de ativar a limpeza **pela primeira vez**, inicialize o arquivo
+explicitamente a partir da raiz do projeto, com o Node e o usuário do
+worker, no volume privado que será mantido entre implantações:
+
+```sh
+node --input-type=module -e 'import {initializeCleanupReceipts} from "./workers/discord/cleanup-receipts.mjs"; initializeCleanupReceipts(process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH)'
+```
+
+Não coloque esse comando no startup, no deploy nem no fallback automático.
+A inicialização recusa sobrescrever arquivos existentes. Se um arquivo já
+usado desaparecer, estiver vazio ou ficar ilegível, o worker alerta com
+`CLEANUP_RECEIPT_STARTUP_FAILED`, recusa novas limpezas e suspende a
+invalidação de memória por exclusões recebidas enquanto o registro não
+puder ser lido. O Discord continua conectado. Recupere o mesmo registro
+no volume original ou restaure uma cópia consistente antes de prosseguir;
+um banco vazio não recupera os recibos perdidos.
+
+
+O worker registra os comandos globalmente na aplicação Discord em
+`READY`, por upsert individual, com instalação de servidor. A DM de bot
+e o servidor têm contextos separados. Não há toggle para os comandos.
+
+| Comando | Escopo |
+| --- | --- |
+| `/delete-voce` | Somente mensagens históricas escritas pelo próprio bot nesta DM direta. |
+| `/delete usuario:@pessoa` / `/delete all:true` | Somente o canal ou tópico de onde veio a interação. |
+| `/wipe usuario:@pessoa` / `/wipe all:true` | Canais com histórico e tópicos elegíveis apenas no servidor da interação. |
+
+A prévia efêmera mostra contagem e escopo. Os botões expiram em 60 segundos
+e só funcionam na mesma prévia, conta, aplicação, canal e servidor. Uma
+confirmação sela a seleção já exibida. Para autorizar exclusões no servidor,
+o worker confere acesso ao histórico do proprietário, permissões efetivas
+do bot e, quando aplicável, acesso a tópico privado. A permissão do
+proprietário jamais autoriza outra conta. Itens inacessíveis ou sem
+enumeração confiável aparecem como cobertura parcial.
+
+A operação tem limites de 96 canais/tópicos, 500 mensagens selecionadas,
+oito páginas de histórico por canal, quatro páginas por listagem de
+tópicos arquivados, 320 requisições por fase e prazos de 35 s para leitura
+e 85 s para execução. Mensagens protegidas, iniciais de tópicos e tipos
+desconhecidos ficam fora. A operação preserva a configuração dos canais
+e o estado de arquivamento. O worker usa DELETE individual para mensagens
+antigas e da DM e lotes de 2–100 quando a antiguidade permite. Resultados
+de lote indicam IDs aceitos pela API. Não confirmam remoção individual.
+Após um 429, o worker aguarda o tempo informado se ele couber no prazo e
+no limite de espera de 8 segundos. Respostas ambíguas ficam como incertas.
+
+O endpoint de histórico do Discord retorna objetos completos. O worker
+seleciona apenas pelos metadados de autoria, tipo, vínculo e snowflake.
+Retém a lista de IDs só em memória, e as confirmações pendentes se perdem
+num reinício. A auditoria do worker contém apenas códigos e contagens.
+
+### Registro persistente e limites do piloto
+
+A limpeza não chama o Core nem a IA. Antes de pedir a exclusão ao Discord,
+o worker grava em SQLite, com transação síncrona, um registro para cada
+mensagem selecionada. O escopo combina aplicação, conta, canal e mensagem.
+O banco guarda apenas o hash dessa combinação e o estado do pedido. Não
+guarda texto, nome, token, nem IDs em claro. A prévia e seus botões continuam
+efêmeros: reiniciar não autoriza executar uma prévia antiga.
+
+Um worker iniciado de novo **com o mesmo arquivo no mesmo volume**
+reconhece eventos individuais e em lote, mesmo depois dos 15 minutos
+antigos. Ele ainda marca a mensagem como removida no runtime de transporte
+para não responder a ela, mas não encaminha aquela exclusão ao Core.
+Com o journal disponível, exclusões sem registro continuam pelo fluxo
+normal de invalidação, inclusive em um lote misto. Uma rejeição definitiva
+da API libera o registro; um timeout, 5xx ou parada abrupta deixa a
+atribuição incerta e não gera outro pedido destrutivo automaticamente.
+
+O Gateway não identifica quem apagou uma mensagem. Um pedido ambíguo já
+autorizado protege somente os IDs registrados, mesmo que não seja possível
+distinguir uma exclusão concorrente por outra pessoa. O worker sinaliza a
+ambiguidade sem imprimir identificadores. Se o journal configurado ficar
+ilegível, o worker cancela novas limpezas e não envia invalidações de
+exclusão sem poder verificar a origem; os códigos
+`CLEANUP_RECEIPT_*_FAILED` pedem intervenção operacional. Não há replay
+automático nem recuperação retroativa de exclusões antigas.
+
+Não troque o caminho, apague o banco ou use diretório efêmero. Há um teto
+de 100 mil comprovantes por arquivo; ao atingir o teto, novas limpezas
+param em vez de descartar comprovantes antigos. Uma réplica em outro host
+com disco independente não compartilha esses registros. O procedimento
+de migração/fallback precisa preservar o arquivo antes de ativar a limpeza
+lá. O piloto deve usar aplicação Discord separada e mensagens sintéticas;
+não execute o teste em conversas ou memórias reais.
+
+Para testar localmente com Discord simulado:
+
+```bash
+node --test tests/discord_cleanup.test.mjs tests/discord_cleanup_receipts.test.mjs
+node --test tests/discord_*.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs
+```
+
+O primeiro aceite em Discord exige autorização separada para instalar a
+revisão e registrar comandos num ambiente de teste. Usar mensagens
+descartáveis e contagens conhecidas em uma DM direta e em um servidor
+sintético. Conferir recusa de outra conta mesmo com administração, o
+efeito de um overwrite que bloqueie o bot e a cobertura dos tópicos.
+Começar pela prévia e pelo cancelamento. Após confirmação autorizada,
+comparar os IDs sintéticos previstos com o estado final de cada canal.

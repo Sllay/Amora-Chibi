@@ -64,3 +64,16 @@ comum e tokens administrativos externos não abrem o gateway do piloto.
 - Primeiro valide com provedor simulado; depois compare só com um teste
   de cena fictícia do dono. Não interprete um HTTP 200 sem fala como
   sucesso do provedor.
+
+
+## Diagnóstico de rodadas incompletas
+
+- **Direção manual** veio da entrada do mestre. **Narração automática** veio
+  do narrador e não pode atribuir ações a quem joga.
+- Em rodada automática com progresso parcial, a crônica guarda só os turnos
+  válidos. O aviso identifica quem não jogou, e a mesa não dispara novas
+  rodadas automaticamente após falha. Se houver dois atores, a ordem alterna.
+- O provedor tem até 7,5 s para o mestre e 8,5 s por ator (incluindo eventual
+  correção do ator). O gateway da rota de turno usa 29 s; outras rotas mantêm
+  o prazo anterior. Logs indicam etapa, resultado, tentativas e tempo, sem
+  enviar ao log conteúdo da campanha, nomes ou credenciais.

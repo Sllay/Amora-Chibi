@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping
 CORE_CMD = ("amora", "serve")
 DISCORD_CMD = ("node", "workers/discord/entrypoint.mjs")
 ACTIVATE = "NORTHFLANK_DISCORD_STOPPED"
-WORKER_ONLY_DISCORD_KEYS = {"DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID"}
+WORKER_ONLY_DISCORD_KEYS = {
+    "DISCORD_BOT_TOKEN", "DISCORD_APPLICATION_ID", "AMORA_DISCORD_CLEANUP_RECEIPTS_PATH",
+}
 # The Core uses the same test-guild ID as the Gateway to enforce voice scope.
 # This ID is not a credential; the Discord bot token remains worker-only.
 WORKER_KEYS = WORKER_ONLY_DISCORD_KEYS | {
@@ -67,7 +69,7 @@ def prepare(environment: Mapping[str, str]) -> tuple[int, dict[str, str], dict[s
         raise ConfigError("BUNDLE_PRODUCTION_REQUIRES_CLOUD")
 
     core = {key: value for key, value in environment.items()
-            if key not in WORKER_ONLY_DISCORD_KEYS and not key.startswith("AMORA_BUNDLE_")
+            if key not in WORKER_ONLY_DISCORD_KEYS and not key.startswith(("AMORA_BUNDLE_", "AMORA_DISCORD_POLLINATIONS_"))
             and key != "AMORA_IMAGE_ENV_PRIVATE_KEY"
             and not key.startswith("AMORA_RPG_PILOT_")}
     core["PORT"] = str(port)

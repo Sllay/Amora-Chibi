@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -196,7 +197,7 @@ def test_auto_director_advances_then_actors_share_the_unplaced_stage(lab, monkey
     trail = result["campaign"]["transcript"]
     assert trail[5]["name"] == "Mestre" and trail[5]["origin"] == "director"
     assert "energia" in trail[5]["text"]
-    assert [row["speaker_id"] for row in trail[6:]] == [king["id"], king["id"], amora["id"], amora["id"]]
+    assert [row["speaker_id"] for row in trail[6:]] == [amora["id"], amora["id"], king["id"], king["id"]]
     for call in lab.calls[-2:]:
         assert any(row["origin"] == "director" and "energia" in row["text"]
                    for row in call["visible_turns"])
@@ -215,3 +216,56 @@ def test_auto_director_rejection_does_not_repeat_stalled_cast(lab, monkeypatch):
     assert result["warnings"] == ["RPG_DIRECTOR_UNAVAILABLE"]
     assert not lab.calls
     assert [r["text"] for r in result["campaign"]["transcript"]] == ["Começa a chover."]
+
+def test_actor_deadline_does_not_drop_other_turn_and_credits_correct_origin(lab, monkeypatch):
+    url = _create(lab, "Cena limitada")
+    amora = _actor(lab, url, name="Amora")
+    king = _actor(lab, url, template="king", control="ai")
+    npc = _actor(lab, url, name="Bia", control="master")
+    assert king["control"] == "ai"
+    lab.owner("POST", url + "/turn", json={"text": "O corredor está escuro."})
+    order = []
+
+    async def actors(_core, *, actor, **ctx):
+        order.append(actor["id"])
+        if actor["id"] == amora["id"]:
+            await asyncio.sleep(1)
+        return [("dialogue", "Ouvi o relógio no corredor.")]
+
+    async def director(_core, **ctx):
+        await asyncio.sleep(.006)
+        return "A lâmpada do corredor acende."
+
+    monkeypatch.setattr(table, "ACTOR_STAGE_SECONDS", .035)
+    monkeypatch.setattr(table, "realize_table_actor", actors)
+    monkeypatch.setattr(table, "realize_table_director", director)
+    for _ in range(2):
+        result = lab.owner("POST", url + "/turn", json={
+            "auto":True, "scene_director":True, "remote_processing_allowed":True})
+        assert result["actor_errors"] == [{"speaker_id":amora["id"], "code":"RPG_ACTOR_TIMEOUT"}]
+        assert {row["speaker_id"]: row["status"] for row in result["round_cast"]} == {
+            npc["id"]:"human", amora["id"]:"failed", king["id"]:"recorded",
+        }
+        assert result["campaign"]["transcript"][-1]["speaker_id"] == king["id"]
+        assert result["campaign"]["transcript"][-2]["origin"] == "director"
+    assert order == [amora["id"], king["id"], king["id"], amora["id"]]
+
+
+def test_gateway_waits_for_round_but_not_other_routes(lab, monkeypatch):
+    sent = []
+    async def timeout_middleware(request):
+        sent.append((request.url.path, request.extensions["timeout"]["read"]))
+        raise httpx.ReadTimeout("synthetic", request=request)
+
+    # The existing fixture replaces AsyncClient with an ASGI transport. Use
+    # httpx's exported original class here without touching real services.
+    from httpx._client import AsyncClient
+    monkeypatch.setattr(pilot_gateway.httpx, "AsyncClient", lambda **opt: AsyncClient(
+                        transport=httpx.MockTransport(timeout_middleware), **opt))
+    headers = {"Authorization": "Bearer " + issue_operator_token(MASTER, CLOCK)}
+    url = ROOT + "/10000000-0000-4000-8000-000000000001"
+    r = lab.client.post(url + "/turn", headers=headers, json={"auto":True})
+    assert r.status_code == 504 and r.json()["detail"] == "RPG_TABLE_GATEWAY_TIMEOUT"
+    r = lab.client.get(url, headers=headers)
+    assert r.status_code == 503 and r.json()["detail"] == "RPG_PILOT_OFFLINE"
+    assert [entry[1] for entry in sent] == [29, 20]

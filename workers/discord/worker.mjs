@@ -7,6 +7,8 @@ import {
   parseDiscordAmoraInteraction,
   parseOwnerCallText,
 } from './commands.mjs';
+import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
+import { CleanupReceipts } from './cleanup-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
 import { DiscordImageGeneration } from './image-generation.mjs';
 import { pollinationsConfig } from './pollinations.mjs';
@@ -114,8 +116,11 @@ export class DiscordWorker {
     rest = null,
     runtime = null,
     imageGenerationConfig = pollinationsConfig(),
+    imageOwnerId = process.env.AMORA_DISCORD_POLLINATIONS_OWNER_ID,
     imageFetcher = fetch,
     imageTimeoutMs,
+    cleanupOwnerId = process.env.AMORA_DISCORD_CLEANUP_OWNER_ID,
+    cleanupReceiptsPath = process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH,
     coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
@@ -159,9 +164,16 @@ export class DiscordWorker {
     });
     this.rest = rest || new DiscordRestClient({ token });
     this.imageGeneration = new DiscordImageGeneration({
-      rest: this.rest, config: imageGenerationConfig, fetchImpl: imageFetcher,
+      rest: this.rest, config: imageGenerationConfig, ownerId: imageOwnerId, fetchImpl: imageFetcher,
       timeoutMs: imageTimeoutMs, report: safeLog,
     });
+    this.cleanup = new DiscordCleanup({
+      rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
+      journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
+      live: (applicationId, botId) => this.ready && !this.stopped
+        && this.applicationId === applicationId && this.botUserId === botId,
+    });
+    this.cleanupRegisteredApplication = null;
     this.runtime = runtime || new DiscordSocialRuntime();
     this.webScreenshots = new WebScreenshotService({
       enabled: enabled('AMORA_WEB_SCREENSHOTS_ENABLED', true),
@@ -249,6 +261,10 @@ export class DiscordWorker {
 
   async connect(presence) {
     if (this.socket || this.terminalGatewayError) return;
+    if (this.cleanup.journal) {
+      try { this.cleanup.journal.open(); }
+      catch { this.cleanup.report('CLEANUP_RECEIPT_STARTUP_FAILED'); }
+    }
     await this.core.reportPresence('connecting', { generation: presence.generation }).catch(() => {});
     let gatewayUrl = this.resumeGatewayUrl;
     if (!gatewayUrl) {
@@ -361,6 +377,7 @@ export class DiscordWorker {
       this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
       await this.imageGeneration.register(this.applicationId).catch(() => safeLog('POLLINATIONS_REGISTER_FAILED'));
+      await this.ensureCleanupCommands().catch((error) => safeLog('CLEANUP_REGISTER_FAILED', errorLabel(error)));
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
         .then((presence) => presence?.check_requested ? this.completeRequestedCheck(presence) : null)
@@ -556,9 +573,19 @@ export class DiscordWorker {
     safeLog('STAGING_COMMAND_READY');
   }
 
+  async ensureCleanupCommands() {
+    if (!this.applicationId || this.cleanupRegisteredApplication === this.applicationId) return;
+    for (const definition of cleanupCommands()) {
+      await this.rest.request(`/applications/${encodeURIComponent(this.applicationId)}/commands`,
+        { method: 'POST', body: definition, maxAttempts: 1, timeoutMs: 2500 });
+    }
+    this.cleanupRegisteredApplication = this.applicationId;
+  }
+
   async handleInteraction(interaction) {
     const live = () => this.ready && !this.stopped;
     if (await this.imageGeneration.handle(interaction, this.applicationId, live)) return;
+    if (await this.cleanup.handle(interaction, this.applicationId, this.botUserId)) return;
     const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;
     const botId = this.botUserId;
@@ -1007,7 +1034,8 @@ export class DiscordWorker {
     const previous = this.runtime.state(event?.channel_id, event?.id);
     const botAuthored = this.isBotAuthored(null, previous);
     const entry = this.runtime.recordDelete(event);
-    if (!entry || entry.duplicate || botAuthored) return;
+    if (!entry || entry.duplicate || botAuthored
+        || await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, event.id)) return;
     await this.core.invalidateSource({
       conversationId: event.channel_id,
       nativeMessageId: event.id,
@@ -1022,12 +1050,15 @@ export class DiscordWorker {
     );
     const entries = this.runtime.recordBulkDelete(event);
     const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
-    await Promise.all(relevant.map((entry) => this.core.invalidateSource({
-      conversationId: event.channel_id,
-      nativeMessageId: entry.id,
-      reason: 'DISCORD_MESSAGE_BULK_DELETED',
-      transportRevision: entry.revision,
-    }).catch(() => {})));
+    await Promise.all(relevant.map(async (entry) => {
+      if (await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, entry.id)) return;
+      return this.core.invalidateSource({
+        conversationId: event.channel_id,
+        nativeMessageId: entry.id,
+        reason: 'DISCORD_MESSAGE_BULK_DELETED',
+        transportRevision: entry.revision,
+      }).catch(() => {});
+    }));
   }
 
   handleReaction(event, added) {

@@ -59,9 +59,10 @@ function formForImage(image) {
 }
 
 export class DiscordImageGeneration {
-  constructor({ rest, config, fetchImpl = fetch, timeoutMs = 25_000, now = Date.now, report }) {
+  constructor({ rest, config, ownerId, fetchImpl = fetch, timeoutMs = 25_000, now = Date.now, report }) {
     this.rest = rest;
     this.config = config;
+    this.ownerId = snowflake(ownerId) ? ownerId : null;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.now = now;
@@ -76,7 +77,7 @@ export class DiscordImageGeneration {
   }
 
   async register(applicationId) {
-    if (!this.config || !snowflake(applicationId) || this.registered === applicationId) return;
+    if (!this.config || !this.ownerId || !snowflake(applicationId) || this.registered === applicationId) return;
     await this.rest.request(`/applications/${applicationId}/commands`, {
       method: 'POST', maxAttempts: 1, timeoutMs: 2500, body: imageCommand(),
     });
@@ -122,10 +123,11 @@ export class DiscordImageGeneration {
       type: 4, data: { ...discordInteractionEdit(message), flags: 64 },
     });
     try {
-      if (!this.config || !live()) await reply(DISABLED);
+      if (!this.config || !this.ownerId || !live()) await reply(DISABLED);
       else {
         const who = identity(interaction, applicationId);
         if (!who) await reply('Use este comando na DM direta com a Amora.');
+        else if (who.actor !== this.ownerId) await reply('Este comando é exclusivo do proprietário.');
         else {
           const now = this.now();
           this.sweep(now);
