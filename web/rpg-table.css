@@ -147,3 +147,35 @@ summary { color: var(--primary); font-size: .86rem; font-weight: 700; cursor: po
   .composer-buttons button { flex: 1 1 8rem; }
   .hero-emblem { opacity: .22; right: .2rem; }
 }
+
+.scene { position: relative; isolation: isolate; overflow: hidden; }
+.scene-backdrop {
+  position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; object-position: center; opacity: .55; pointer-events: none;
+  animation: scene-fade .45s ease-out both;
+}
+.scene:has(.scene-backdrop:not([hidden]))::before {
+  content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none;
+  background: linear-gradient(160deg, #171322e8, #191624ad 42%, #191624e8 90%);
+}
+@keyframes scene-fade { from { opacity: 0; } to { opacity: .55; } }
+.scene-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem; }
+.scene-tools button, .show-all-lines { min-height: 2.1rem; padding: .35rem .58rem; font-size: .75rem; }
+.scene-switcher { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; align-items: start; padding-block: .52rem; }
+.scene-switcher > label { display: grid; gap: .25rem; font-size: .84rem; font-weight: 650; }
+.scene-switcher > details { border: 0; margin: 0; padding: .3rem 0 0; }
+.scene-switcher > details[open] { min-width: min(14rem, 38vw); }
+.show-all-lines { align-self: center; margin-bottom: .55rem; }
+.avatar { position: relative; overflow: hidden; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.message[data-reveal=pending] { display: none; }
+.message .message-body { transition: box-shadow .16s ease, border-color .16s ease; }
+.message[data-reveal=current] .message-body { border-color: #dbadf7; box-shadow: 0 0 .9rem #cc90f457; }
+.message.master[data-reveal=current] .message-body { border-color: #fec98c; box-shadow: 0 0 .9rem #f7c68b47; }
+.message-content { display: grid; }
+.message-content > span { grid-area: 1 / 1; }
+.message-content .typing-full { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .scene-backdrop { animation: none; }
+  .message .message-body { transition: none; }
+}

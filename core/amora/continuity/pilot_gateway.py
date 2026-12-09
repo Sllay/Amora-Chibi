@@ -22,9 +22,9 @@ _TABLE_REFERENCE = "/v1/table/reference"
 _TABLE_CAMPAIGN = rf"{_TABLE}/{_ID}"
 _TABLE_ACTORS = rf"{_TABLE_CAMPAIGN}/characters"
 _ALLOWED = {
-    "GET": rf"(?:{_CHARACTER}/decisions|{_TABLE}|{_TABLE_CAMPAIGN})",
-    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn))",
-    "PUT": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_ACTORS}/{_ID})",
+    "GET": rf"(?:{_CHARACTER}/decisions|{_TABLE}|{_TABLE_CAMPAIGN}(?:/export)?)",
+    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn|scenes))",
+    "PUT": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_ACTORS}/{_ID}|{_TABLE_CAMPAIGN}/(?:active-scene|world))",
     "DELETE": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_CAMPAIGN})",
 }
 _WEB_FIELDS = {"text", "session_id", "continuity_campaign", "continuity_character", "remote_processing_allowed"}
@@ -86,7 +86,7 @@ def register_pilot_gateway(app, expected_token, clock, *, table_reference=None, 
             if not isinstance(submitted, dict):
                 return denied(422, "RPG_TABLE_INVALID_PAYLOAD")
             if any(isinstance(submitted.get(field), str) and not safe_metadata(submitted[field])
-                   for field in ("name", "history", "goal", "text")):
+                   for field in ("name", "history", "goal", "text", "tone")):
                 return denied(422, "RPG_TABLE_PRIVATE_DATA_DENIED")
         if request.method == "POST" and path == _TABLE_REFERENCE:
             from amora.continuity.privacy import safe_metadata
