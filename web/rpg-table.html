@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark">
   <title>Mesa da Amora · RPG privado</title>
-  <link rel="stylesheet" href="./rpg-table.css?v=1">
-  <script type="module" src="./rpg-table.mjs?v=1"></script>
+  <link rel="stylesheet" href="./rpg-table.css?v=2">
+  <script type="module" src="./rpg-table.mjs?v=2"></script>
 </head>
 <body>
   <a class="skip" href="#table-main">Pular para a mesa</a>
@@ -42,6 +42,7 @@
           <form id="campaign-form" autocomplete="off" class="stack">
             <label for="new-campaign">Nome da nova campanha</label>
             <input id="new-campaign" name="name" type="text" maxlength="80" required placeholder="Ex.: As luzes da estação">
+            <label class="check"><input id="world-preset" name="world_preset" type="checkbox" value="cidade" checked> Começar com a cidade e o elenco da Amora</label>
             <button type="submit">Criar campanha</button>
           </form>
         </section>
@@ -53,7 +54,7 @@
           <details id="cast-editor"><summary>Adicionar personagem</summary>
             <form id="character-form" autocomplete="off" class="stack">
               <label for="character-template">Modelo da ficha</label>
-              <select id="character-template" name="template"><option value="">Ficha em branco</option><option value="amora">Amora</option><option value="king">King</option></select>
+              <select id="character-template" name="template"><option value="">Ficha em branco</option><option value="amora">Amora</option><option value="king">King</option><option value="lucas">Lucas</option><option value="julia">Júlia</option><option value="lucia">Lucia</option></select>
               <label for="character-name">Nome</label>
               <input id="character-name" name="name" maxlength="70" required>
               <label for="character-history">História ou lembrança inicial <small>opcional</small></label>
@@ -70,7 +71,13 @@
               <input id="character-goal" name="goal" maxlength="400" placeholder="O que quer conseguir?">
               <label for="character-control">Quem interpreta?</label>
               <select id="character-control" name="control"><option value="ai">Personagem automático</option><option value="master">Mestre ou jogador</option></select>
-              <label for="character-location">Local de início <small>opcional</small></label>
+              <label for="character-scope">Onde participa?</label>
+              <select id="character-scope" name="scope"><option value="global">Global · pode viajar entre cenas</option><option value="scene">Desta cena · não viaja</option></select>
+              <div id="character-scene-row" class="stack" hidden>
+                <label for="character-scene">Cena do personagem</label>
+                <select id="character-scene" name="scene_id"></select>
+              </div>
+              <label for="character-location">Local do personagem <small>opcional</small></label>
               <select id="character-location" name="location_id"><option value="">Local indefinido</option></select>
               <div class="row"><button id="save-character" type="submit">Salvar ficha</button><button id="cancel-character-edit" type="button" hidden>Cancelar edição</button></div>
             </form>
@@ -79,11 +86,30 @@
       </aside>
 
       <section id="scene" class="panel scene" aria-labelledby="scene-title" hidden>
+        <img id="scene-backdrop" class="scene-backdrop" alt="" aria-hidden="true" hidden>
         <header class="scene-head">
           <div><p class="eyebrow">03 · EM CENA</p><h2 id="scene-title">Crônica</h2></div>
-          <span id="auto-state" class="chip" aria-live="polite">Automático pausado</span>
+          <div class="scene-tools">
+            <span id="auto-state" class="chip" aria-live="polite">Automático pausado</span>
+            <button id="export-chronicle" type="button">Baixar histórico (JSON)</button>
+          </div>
         </header>
-        <ol id="transcript" class="transcript" aria-label="Diálogo e ações" aria-live="polite" aria-relevant="additions"></ol>
+        <div id="scene-switcher" class="scene-switcher" hidden>
+          <label for="active-scene">Cena atual<select id="active-scene"></select></label>
+          <details id="scene-editor">
+            <summary>Nova cena</summary>
+            <form id="scene-form" autocomplete="off" class="stack">
+              <label for="scene-name">Nome da cena</label>
+              <input id="scene-name" name="name" maxlength="90" required>
+              <label for="scene-place">Onde acontece?</label>
+              <select id="scene-place" name="location_id" required></select>
+              <button type="submit">Abrir nova cena</button>
+            </form>
+          </details>
+        </div>
+        <ol id="transcript" class="transcript" aria-label="Diálogo e ações"></ol>
+        <div id="roll-announcement" class="screen-reader" role="status" aria-live="polite" aria-atomic="true"></div>
+        <button id="show-all-lines" class="show-all-lines" type="button" aria-controls="transcript" hidden>Mostrar todas as falas agora</button>
         <div id="scene-status" class="scene-status" role="status" aria-live="polite" hidden></div>
         <form id="turn-form" autocomplete="off" class="composer">
           <div class="composer-selects">
@@ -108,13 +134,28 @@
           <p class="eyebrow">04 · O MUNDO</p>
           <h2 id="world-title">Mapa de cena</h2>
           <p class="blurb">O mapa conecta os lugares descritos na campanha. As distâncias são aproximadas.</p>
+          <details id="world-lore" hidden>
+            <summary>História e regras do mundo</summary>
+            <form id="world-form" class="stack" autocomplete="off">
+              <label for="world-tone">Tom da história</label>
+              <input id="world-tone" name="tone" maxlength="220" placeholder="Ex.: cotidiano, leve e familiar">
+              <label for="world-history">História do mundo</label>
+              <textarea id="world-history" name="history" rows="3" maxlength="1400"></textarea>
+              <label for="world-rules">Regras do mundo <small>uma por linha</small></label>
+              <textarea id="world-rules" name="rules" rows="4" maxlength="2400"></textarea>
+              <button type="submit">Salvar mundo</button>
+            </form>
+          </details>
           <div id="map" class="map"></div>
           <ul id="map-list" class="map-list" aria-label="Relações entre locais"></ul>
           <details id="map-editor">
             <summary>Editar Mapa</summary>
             <form id="place-form" autocomplete="off" class="stack">
               <label for="place-name">Nome do local</label>
-              <div class="row"><input id="place-name" name="name" maxlength="70" required placeholder="Ex.: Floresta"><button type="submit">Adicionar</button></div>
+              <input id="place-name" name="name" maxlength="70" required placeholder="Ex.: Floresta">
+              <label for="place-kind">Tipo de local <small>define o fundo da cena</small></label>
+              <select id="place-kind" name="kind"><option value="other">Outro</option><option value="house">Casa</option><option value="room">Quarto</option><option value="forest">Floresta</option><option value="city">Cidade</option><option value="street">Rua</option></select>
+              <button type="submit">Adicionar local</button>
             </form>
             <form id="link-form" autocomplete="off" class="stack">
               <label for="source-place">Local de origem</label>
