@@ -434,3 +434,64 @@ Essa entrada é muda e ensurdecida, mesmo em canal aberto ou com outras
 pessoas. Não envia voz, áudio, histórico ou transcrição para nenhum
 provedor. A conversa com voz e Groq continua como opt-in separado, no
 canal privado, sem terceiros.
+
+## Limpeza de mensagens pelo proprietário
+
+Configure `AMORA_DISCORD_CLEANUP_OWNER_ID` com o snowflake pessoal verificado
+do proprietário. Essa configuração é independente das identidades usadas
+por voz, pelo Core e por outras integrações. Se estiver ausente ou inválida,
+o worker recusa a invocação e os botões. O ID não aparece nos logs.
+
+O worker registra os comandos globalmente na aplicação Discord em
+`READY`, por upsert individual, com instalação de servidor. A DM de bot
+e o servidor têm contextos separados. Não há toggle para os comandos.
+
+| Comando | Escopo |
+| --- | --- |
+| `/delete-voce` | Somente mensagens históricas escritas pelo próprio bot nesta DM direta. |
+| `/delete usuario:@pessoa` / `/delete all:true` | Somente o canal ou tópico de onde veio a interação. |
+| `/wipe usuario:@pessoa` / `/wipe all:true` | Canais com histórico e tópicos elegíveis apenas no servidor da interação. |
+
+A prévia efêmera mostra contagem e escopo. Os botões expiram em 60 segundos
+e só funcionam na mesma prévia, conta, aplicação, canal e servidor. Uma
+confirmação sela a seleção já exibida. Para autorizar exclusões no servidor,
+o worker confere acesso ao histórico do proprietário, permissões efetivas
+do bot e, quando aplicável, acesso a tópico privado. A permissão do
+proprietário jamais autoriza outra conta. Itens inacessíveis ou sem
+enumeração confiável aparecem como cobertura parcial.
+
+A operação tem limites de 96 canais/tópicos, 500 mensagens selecionadas,
+oito páginas de histórico por canal, quatro páginas por listagem de
+tópicos arquivados, 320 requisições por fase e prazos de 35 s para leitura
+e 85 s para execução. Mensagens protegidas, iniciais de tópicos e tipos
+desconhecidos ficam fora. A operação preserva a configuração dos canais
+e o estado de arquivamento. O worker usa DELETE individual para mensagens
+antigas e da DM e lotes de 2–100 quando a antiguidade permite. Resultados
+de lote indicam IDs aceitos pela API. Não confirmam remoção individual.
+Após um 429, o worker aguarda o tempo informado se ele couber no prazo e
+no limite de espera de 8 segundos. Respostas ambíguas ficam como incertas.
+
+O endpoint de histórico do Discord retorna objetos completos. O worker
+seleciona apenas pelos metadados de autoria, tipo, vínculo e snowflake.
+Retém a lista de IDs só em memória, e as confirmações pendentes se perdem
+num reinício. Os eventos Gateway das exclusões são correlacionados por
+canal e ID ao pedido REST no mesmo processo por até 15 minutos. O Discord
+não informa o autor da exclusão nesses eventos, então uma exclusão
+concorrente do mesmo ID e uma resposta REST ambígua limitam a atribuição.
+A auditoria do worker tem apenas códigos e contagens. O fluxo da limpeza
+não chama o Core nem a IA.
+
+Para testar localmente com Discord simulado:
+
+```bash
+node --test tests/discord_cleanup.test.mjs
+node --test tests/discord_*.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs
+```
+
+O primeiro aceite em Discord exige autorização separada para instalar a
+revisão e registrar comandos num ambiente de teste. Usar mensagens
+descartáveis e contagens conhecidas em uma DM direta e em um servidor
+sintético. Conferir recusa de outra conta mesmo com administração, o
+efeito de um overwrite que bloqueie o bot e a cobertura dos tópicos.
+Começar pela prévia e pelo cancelamento. Após confirmação autorizada,
+comparar os IDs sintéticos previstos com o estado final de cada canal.

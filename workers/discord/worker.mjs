@@ -7,6 +7,7 @@ import {
   parseDiscordAmoraInteraction,
   parseOwnerCallText,
 } from './commands.mjs';
+import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
 import { DiscordRestClient } from './http.mjs';
 import {
   DISCORD_INTENTS,
@@ -111,6 +112,7 @@ export class DiscordWorker {
     testGuildId = null,
     rest = null,
     runtime = null,
+    cleanupOwnerId = process.env.AMORA_DISCORD_CLEANUP_OWNER_ID,
     coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
@@ -153,6 +155,12 @@ export class DiscordWorker {
       report: safeLog,
     });
     this.rest = rest || new DiscordRestClient({ token });
+    this.cleanup = new DiscordCleanup({
+      rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
+      live: (applicationId, botId) => this.ready && !this.stopped
+        && this.applicationId === applicationId && this.botUserId === botId,
+    });
+    this.cleanupRegisteredApplication = null;
     this.runtime = runtime || new DiscordSocialRuntime();
     this.webScreenshots = new WebScreenshotService({
       enabled: enabled('AMORA_WEB_SCREENSHOTS_ENABLED', true),
@@ -350,6 +358,7 @@ export class DiscordWorker {
       this.ready = true;
       this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
+      await this.ensureCleanupCommands().catch((error) => safeLog('CLEANUP_REGISTER_FAILED', errorLabel(error)));
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
         .then((presence) => presence?.check_requested ? this.completeRequestedCheck(presence) : null)
@@ -545,7 +554,17 @@ export class DiscordWorker {
     safeLog('STAGING_COMMAND_READY');
   }
 
+  async ensureCleanupCommands() {
+    if (!this.applicationId || this.cleanupRegisteredApplication === this.applicationId) return;
+    for (const definition of cleanupCommands()) {
+      await this.rest.request(`/applications/${encodeURIComponent(this.applicationId)}/commands`,
+        { method: 'POST', body: definition, maxAttempts: 1, timeoutMs: 2500 });
+    }
+    this.cleanupRegisteredApplication = this.applicationId;
+  }
+
   async handleInteraction(interaction) {
+    if (await this.cleanup.handle(interaction, this.applicationId, this.botUserId)) return;
     const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;
     const botId = this.botUserId;
@@ -994,7 +1013,8 @@ export class DiscordWorker {
     const previous = this.runtime.state(event?.channel_id, event?.id);
     const botAuthored = this.isBotAuthored(null, previous);
     const entry = this.runtime.recordDelete(event);
-    if (!entry || entry.duplicate || botAuthored) return;
+    if (!entry || entry.duplicate || botAuthored
+        || await this.cleanup.isCleanupDelete(event.channel_id, event.id)) return;
     await this.core.invalidateSource({
       conversationId: event.channel_id,
       nativeMessageId: event.id,
@@ -1009,12 +1029,15 @@ export class DiscordWorker {
     );
     const entries = this.runtime.recordBulkDelete(event);
     const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
-    await Promise.all(relevant.map((entry) => this.core.invalidateSource({
-      conversationId: event.channel_id,
-      nativeMessageId: entry.id,
-      reason: 'DISCORD_MESSAGE_BULK_DELETED',
-      transportRevision: entry.revision,
-    }).catch(() => {})));
+    await Promise.all(relevant.map(async (entry) => {
+      if (await this.cleanup.isCleanupDelete(event.channel_id, entry.id)) return;
+      return this.core.invalidateSource({
+        conversationId: event.channel_id,
+        nativeMessageId: entry.id,
+        reason: 'DISCORD_MESSAGE_BULK_DELETED',
+        transportRevision: entry.revision,
+      }).catch(() => {});
+    }));
   }
 
   handleReaction(event, added) {
