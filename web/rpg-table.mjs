@@ -30,7 +30,16 @@ const FEEDBACK_CODES = {
   RPG_TABLE_NO_AI_ACTOR: 'Nenhum personagem automático está disponível nesta parte da cena.',
   RPG_TABLE_REMOTE_CONSENT_REQUIRED: 'Autorize o provedor para o elenco responder.',
   RPG_ACTOR_INPUT_DENIED: 'Uma ficha ou turno não pôde ser utilizado com o provedor.',
-  RPG_ACTOR_INVALID_OUTPUT: 'A resposta de um personagem não respeitou a perspectiva dele e não entrou na crônica.',
+  RPG_ACTOR_INVALID_OUTPUT: 'A resposta não pôde ser registrada.',
+  RPG_ACTOR_REPEATED: 'Repetiu o turno anterior e não avançou. A repetição não entrou na crônica.',
+  RPG_ACTOR_INVALID_FORMAT: 'A resposta veio num formato inválido e não entrou na crônica.',
+  RPG_ACTOR_INVALID_PERSPECTIVE: 'A resposta saiu da perspectiva do personagem e não entrou na crônica.',
+  RPG_DIRECTOR_NEEDS_PREMISE: 'Escreva a primeira direção do mestre antes de avançar a cena.',
+  RPG_DIRECTOR_INPUT_DENIED: 'A direção inicial ou o contexto não pôde ser usado pelo mestre automático.',
+  RPG_DIRECTOR_INVALID_OUTPUT: 'O mestre automático não gerou uma narração válida. A cena ficou como estava.',
+  RPG_DIRECTOR_REPEATED: 'O mestre automático repetiu um acontecimento. A rodada parou sem duplicar a crônica.',
+  RPG_DIRECTOR_TIMEOUT: 'O mestre automático demorou demais. A rodada parou sem mexer na cena.',
+  RPG_DIRECTOR_UNAVAILABLE: 'O provedor do mestre automático está indisponível.',
   RPG_ACTOR_TIMEOUT: 'Um personagem demorou demais e não falou nesta rodada.',
   RPG_ACTOR_UNAVAILABLE: 'O provedor de um personagem está indisponível.',
 
@@ -215,11 +224,13 @@ function renderTranscript(items, actors, forceScroll) {
     const side = speakerSide(item.speaker_id);
     const name = side === 'master' ? 'Mestre' : (safe(item.name) || track.get(item.speaker_id)?.name || 'Personagem');
     const li = dom('li', undefined, `message ${side}`);
+    li.dataset.origin = item.origin === 'director' ? 'director' : '';
     li.dataset.kind = Object.hasOwn(KIND, item.kind) ? item.kind : 'dialogue';
     li.dataset.entry = safe(item.id);
     const body = dom('div', undefined, 'message-body');
     const heading = dom('p', undefined, 'message-heading');
-    heading.append(dom('strong', name), dom('small', KIND[li.dataset.kind]));
+    heading.append(dom('strong', name), dom('small',
+      li.dataset.origin === 'director' ? 'Narração automática' : KIND[li.dataset.kind]));
     body.append(heading, dom('p', item.text));
     li.append(avatar(name, item.speaker_id, side === 'master'), body);
     return li;
@@ -575,19 +586,37 @@ function init() {
     const before = new Set(array(active.transcript).map(line => line.id));
     const content = form ? formVal(form, 'text') : '';
     if (form && !content) throw new Error('Escreva a fala, ação ou direção do mestre.');
-    message('scene-status', form ? 'Registrando seu turno…' : 'O elenco está preparando o próximo trecho…');
+    message('scene-status', form ? 'Registrando seu turno…' : 'O mestre e o elenco estão preparando o próximo trecho…');
     const remote = $('remote').checked;
     const result = await request(`${activePath()}/turn`, 'POST', {
       text: content, speaker_id: form ? formVal(form, 'speaker_id') || null : null,
       kind: form ? formVal(form, 'kind') : 'direction',
       remote_processing_allowed: remote, auto: !form || (remote && aiCount() > 0),
+      scene_director: !form,
     });
     renderCampaign(result.campaign);
     if (form && formVal(form, 'text') === content) $('turn-text').value = '';
     const lines = array(active.transcript).filter(line => !before.has(line.id) && safe(line.text).trim());
-    const warnings = [...new Set(array(result.warnings).filter(item => typeof item === 'string' && item.trim()).slice(0, 6)
-      .map(code => Object.hasOwn(FEEDBACK_CODES, code) ? FEEDBACK_CODES[code] : 'Uma etapa da rodada não foi concluída.'))];
-    if (warnings.length) message('scene-status', warnings.join(' '));
+    const explain = code => Object.hasOwn(FEEDBACK_CODES, code) ? FEEDBACK_CODES[code] : 'Uma etapa da rodada não foi concluída.';
+    const failedActors = new Set();
+    const handled = new Set();
+    const actors = new Map(array(active.characters).map(actor => [actor.id, actor.name]));
+    const warnings = [];
+    for (const item of array(result.actor_errors).slice(0, 2)) {
+      const name = actors.get(item?.speaker_id);
+      if (!name || typeof item.code !== 'string' || failedActors.has(item.speaker_id)) continue;
+      failedActors.add(item.speaker_id);
+      handled.add(item.code);
+      warnings.push(`${name}: ${explain(item.code)}`);
+    }
+    for (const code of new Set(array(result.warnings).slice(0, 6))) {
+      if (typeof code === 'string' && code.trim() && !handled.has(code)) warnings.push(explain(code));
+    }
+    if (warnings.length) {
+      const saved = lines.length === 1 ? '1 registro novo na crônica. ' :
+        lines.length ? `${lines.length} registros novos na crônica. ` : '';
+      message('scene-status', saved + warnings.join(' '));
+    }
     else if (!lines.length) message('scene-status', 'O turno não trouxe fala ou ação nova. Confira a cena antes de repetir.');
     else if (!remote) message('scene-status', 'Turno registrado. O elenco automático está desligado sem consentimento.', 'ok');
     else message('scene-status', `${lines.length} registro(s) novo(s) na crônica.`, 'ok');

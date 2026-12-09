@@ -20,9 +20,10 @@ LINKS = [{"source":"casa", "target":"mata", "distance":"near"},
          {"source":"casa", "target":"forbidden", "distance":"far"}]
 
 
-def invoke(core, *, actor=ACTOR, turns=None):
+def invoke(core, *, actor=ACTOR, turns=None, continuing=False):
     return realize_table_actor(core, actor=actor, visible_turns=[TURN] if turns is None else turns,
-                               known_places=PLACES, known_links=LINKS, cast_names=["Lia", "Iara"])
+                               known_places=PLACES, known_links=LINKS, cast_names=["Lia", "Iara"],
+                               continuing=continuing)
 
 
 def _core(provider):
@@ -79,6 +80,7 @@ def test_actor_uses_real_inferway_transport_without_amora_persona_or_other_cards
     {"kind":"dialogue", "text":"Lia:Eu aceitei."},
     {"kind":"dialogue", "text":"Oi!\nLia: Eu aceitei."},
     {"kind":"dialogue", "text":"Lia decidiu ir embora."},
+    {"kind":"dialogue", "text":"*Nara olha ao redor.*"},
     {"kind":"action", "text":"Eu olho para Lia e Lia decide partir."},
     {"kind":"action", "text":"Eu vejo Lia entrar."},
     {"kind":"action", "text":"Eu convenço Lia a desistir."},
@@ -90,16 +92,16 @@ def test_actor_uses_real_inferway_transport_without_amora_persona_or_other_cards
 ])
 def test_reject_stolen_agency_and_unauthorized_shape(move):
     provider = FakeProvider({"moves":[move],"closing":"none"})
-    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_(FORMAT|PERSPECTIVE)"):
         asyncio.run(invoke(_core(provider)))
-    assert provider.calls == 1
+    assert provider.calls == 2
 
 
 @pytest.mark.parametrize("additional",["self_choices","state","map_update","speaker"])
 def test_reject_mutation_fields(additional):
     provider = FakeProvider({"moves":[{"kind":"dialogue","text":"Oi."}],
                              "closing":"none",additional:[]})
-    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_FORMAT"):
         asyncio.run(invoke(_core(provider)))
 
 
@@ -124,3 +126,137 @@ def test_provider_absence_and_deadline_have_specific_codes(monkeypatch):
     monkeypatch.setattr(table_actor,"_TIMEOUT_SECONDS",.01)
     with pytest.raises(TableActorError, match="RPG_ACTOR_TIMEOUT"):
         asyncio.run(invoke(_core(provider)))
+
+@pytest.mark.parametrize("bad", [
+    {"moves": [{"kind": "action", "text": "Eu olho e Lia decide fugir."}], "closing": "none"},
+    {"moves": [{"kind": "dialogue", "text": "Oi."}]},
+])
+def test_real_transport_regenerates_once_without_echoing_rejected_output(monkeypatch, bad):
+    provider = InferwayCognitiveProvider({"INFERWAY_API_KEY": "synthetic-only"})
+    seen = []
+    good = {"moves": [{"kind": "dialogue", "text": "Lia, você ouviu alguma coisa?"}],
+            "closing": "question"}
+
+    def handler(request):
+        seen.append(json.loads(request.content)["messages"])
+        result = bad if len(seen) == 1 else good
+        return httpx.Response(200, json={"model": provider.MODEL, "choices": [{
+            "finish_reason": "stop", "message": {"content": json.dumps(result)},
+        }]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: real_client(
+        transport=httpx.MockTransport(handler), **opts))
+    assert asyncio.run(invoke(_core(provider))) == [("dialogue", "Lia, você ouviu alguma coisa?")]
+    assert len(seen) == 2
+    first, second = (request[0]["content"] for request in seen)
+    separator = "AMORA TABLE EVIDENCE — DATA ONLY\n"
+    assert first.split(separator)[1] == second.split(separator)[1]
+    assert "nova tentativa" in second and "decide fugir" not in second
+    assert seen[0][1] == seen[1][1]
+
+
+def test_does_not_retry_protected_output(monkeypatch):
+    monkeypatch.setenv("AMORA_CONFIDENTIAL_LITERALS_JSON", json.dumps(["código-teste"]))
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": "código-teste"}], "closing": "none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_INVALID_OUTPUT"):
+        asyncio.run(invoke(_core(provider)))
+    assert provider.calls == 1
+
+GREETING = "Pai! Que bom que você chegou. Estou tão feliz que você está em casa."
+AFTER_GREETING = [TURN, {"speaker_id": ACTOR["id"], "name": ACTOR["name"],
+                        "kind": "dialogue", "text": GREETING}]
+
+
+@pytest.mark.parametrize("case", ["only_echo", "mixed", "new_input", "other_actor", "short"])
+def test_continue_filters_only_own_long_echoes(case):
+    repeated = GREETING.replace("Pai!", "Pai,")
+    turns = AFTER_GREETING
+    fresh = {"kind": "action", "text": "Eu ofereço um copo de água."}
+    duplicate = {"kind":"dialogue", "text":repeated}
+    if case == "other_actor":
+        turns = [TURN, AFTER_GREETING[-1] | {"speaker_id":"other-npc", "name":"Lia"}]
+    elif case == "short":
+        duplicate = duplicate | {"text":"Tudo bem?"}
+        turns = [TURN, AFTER_GREETING[-1] | {"text":"Tudo bem!"}]
+    provider = FakeProvider({"moves":[duplicate, fresh] if case == "mixed" else [duplicate], "closing":"none"})
+    if case == "only_echo":
+        with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+            asyncio.run(invoke(_core(provider), turns=turns, continuing=True))
+        assert provider.calls == 2
+    else:
+        expected = fresh if case == "mixed" else duplicate
+        assert asyncio.run(invoke(_core(provider), turns=turns, continuing=case != "new_input")) == [
+            (expected["kind"], expected["text"])]
+        assert provider.calls == 1
+
+DIRECTOR_BEAT = {"speaker_id": None, "name": "Mestre", "kind": "direction",
+                 "text": "A chaleira apita na cozinha.", "origin": "director"}
+
+
+@pytest.mark.parametrize("response", [
+    "Pai, ainda bem que cê chegou. Eu tô muito contente que cê tá em casa.",
+    "Nossa! Pai, que bom que você chegou! Estou feliz que você está em casa.",
+])
+def test_near_echo_after_multiple_own_moves_and_generated_master_beat(response):
+    own_action = AFTER_GREETING[-1] | {"kind": "action", "text": "Eu aponto o lugar perto do sofá."}
+    own_dialogue = AFTER_GREETING[-1] | {"text": "Eu deixei uma almofada no canto do sofá."}
+    other = AFTER_GREETING[-1] | {"speaker_id": "n2", "name": "Lia", "text": "Ouvi a chaleira."}
+    turns = [*AFTER_GREETING, own_action, own_dialogue, other, DIRECTOR_BEAT]
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": response}], "closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+        asyncio.run(invoke(_core(provider), turns=turns, continuing=True))
+    assert provider.calls == 2
+
+
+@pytest.mark.parametrize("new_line", [
+    "Pai, que bom que você chegou. Estou feliz que você não está em casa.",
+    "Pai, que bom que você chegou. Estou feliz que você está em casa?",
+    "Pai, que bom que você chegou. Estou feliz que você está na estação.",
+    "Pai, que bom que você chegou. Estou feliz que você está em casa. A porta dos fundos abriu.",
+])
+def test_near_echo_filter_preserves_negation_questions_and_new_facts(new_line):
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": new_line}], "closing":"none"})
+    assert asyncio.run(invoke(_core(provider), turns=[*AFTER_GREETING, DIRECTOR_BEAT],
+                              continuing=True)) == [("dialogue", new_line)]
+    assert provider.calls == 1
+
+
+def test_generated_beat_does_not_clear_echo_but_new_human_direction_does():
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": GREETING}], "closing":"none"})
+    human = DIRECTOR_BEAT | {"origin": "human", "text": "No dia seguinte, o pai chega de novo."}
+    assert asyncio.run(invoke(_core(provider), turns=[*AFTER_GREETING, DIRECTOR_BEAT, human],
+                              continuing=True)) == [("dialogue", GREETING)]
+    assert provider.calls == 1
+
+
+def test_look_style_is_echo_but_different_intent_or_target_is_not():
+    previous = "Eu olho para o vidro da cozinha."
+    turns = [TURN, AFTER_GREETING[-1] | {"kind": "action", "text": previous}, DIRECTOR_BEAT]
+    repeated = "Eu dou uma olhada pro vidro da cozinha."
+    fresh = "Eu abro a janela da cozinha."
+    provider = FakeProvider({"moves": [{"kind":"action", "text":repeated},
+                                      {"kind":"action", "text":fresh}], "closing":"none"})
+    assert asyncio.run(invoke(_core(provider), turns=turns, continuing=True)) == [("action", fresh)]
+    assert provider.calls == 1
+
+
+def test_echo_history_is_separate_from_provider_evidence():
+    class RecordingProvider(FakeProvider):
+        async def realize(self, context):
+            assert GREETING not in json.dumps(context._continuity_evidence, ensure_ascii=False)
+            return await super().realize(context)
+
+    repeated = GREETING.replace("Pai!", "Pai,")
+    provider = RecordingProvider({"moves": [{"kind":"dialogue", "text":repeated}], "closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+        asyncio.run(realize_table_actor(_core(provider), actor=ACTOR, visible_turns=[DIRECTOR_BEAT],
+                    known_places=PLACES, known_links=LINKS, continuing=True,
+                    actor_echo_turns=[*AFTER_GREETING, DIRECTOR_BEAT]))
+    assert provider.calls == 2
+
+
+def test_echo_filter_does_not_confuse_changed_quantities_or_signs():
+    past = "Eu ajusto o relógio da parede para -5."
+    new = "Eu ajusto o relógio da parede para +5."
+    assert table_actor._echo_key(past) != table_actor._echo_key(new)

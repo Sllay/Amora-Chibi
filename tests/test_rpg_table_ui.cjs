@@ -75,10 +75,18 @@ const server = createServer(async (req, res) => {
       const line = campaign.characters.find(row => row.control === 'ai' && row.id !== input.speaker_id);
       if (input.auto && input.remote_processing_allowed && line && !input.text) {
         if (campaign.transcript.some(row => row.text === 'Eu avanço.')) {
-          reply(200, { campaign, warnings: ['RPG_ACTOR_UNAVAILABLE'] });
+          reply(200, { campaign, warnings: ['RPG_ACTOR_INVALID_PERSPECTIVE'],
+            actor_errors: [{ speaker_id: line.id, code: 'RPG_ACTOR_INVALID_PERSPECTIVE' }] });
           return;
         }
+        assert.equal(input.scene_director, true);
+        campaign.transcript.push({ id: randomUUID(), speaker_id: null, kind: 'direction', origin: 'director',
+          text: 'A luz de emergência acende na estação.' });
         campaign.transcript.push({ id: randomUUID(), speaker_id: line.id, name: line.name, kind: 'action', text: 'Eu avanço.' });
+        const king = campaign.characters.find(row => row.template === 'king' && row.control === 'ai');
+        if (king) campaign.transcript.push({
+          id: randomUUID(), speaker_id: king.id, name: king.name, kind: 'dialogue', text: 'Eu escuto o barulho da estação.',
+        });
       }
       reply(200, { campaign, warnings: [] });
     } else reply(200, { campaign });
@@ -145,11 +153,24 @@ async function run() {
     const actorX = (await page.locator('.message.actor').first().boundingBox()).x;
     assert.equal(actorX < (await master.first().boundingBox()).x, true);
 
+    await page.getByText('Adicionar personagem', { exact: true }).click();
+    await page.getByLabel('Modelo da ficha').selectOption('king');
+    assert.equal(await page.locator('#character-control').inputValue(), 'master');
+    await page.getByRole('button', {name: 'Salvar ficha'}).click();
+    await page.getByRole('button', {name: 'Editar ficha de King'}).click();
+    await page.locator('#character-control').selectOption('ai');
+    await page.getByRole('button', {name: 'Salvar alterações'}).click();
+    await page.locator('#cast article').filter({has: page.getByRole('heading', {name: 'King', exact: true})})
+      .getByText(/Automático/).waitFor();
     await page.getByLabel(/Autorizar o provedor/).check();
     await continued.click();
     await page.getByText('Eu avanço.', { exact: true }).waitFor();
-    await continued.click();
-    await page.getByText('O provedor de um personagem está indisponível.', { exact: true }).waitFor();
+    await page.locator('.message.actor').filter({ hasText: 'King' })
+      .getByText('Eu escuto o barulho da estação.', { exact: true }).waitFor();
+    await page.locator('.message.master[data-origin=director]')
+      .getByText('Narração automática', { exact: true }).waitFor();
+    await page.getByRole('button', {name: 'Rodar automático'}).click();
+    await page.getByText('Amora: A resposta saiu da perspectiva do personagem e não entrou na crônica.', { exact: true }).waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
