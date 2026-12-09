@@ -34,6 +34,12 @@ const FEEDBACK_CODES = {
   RPG_ACTOR_REPEATED: 'Repetiu o turno anterior e não avançou. A repetição não entrou na crônica.',
   RPG_ACTOR_INVALID_FORMAT: 'A resposta veio num formato inválido e não entrou na crônica.',
   RPG_ACTOR_INVALID_PERSPECTIVE: 'A resposta saiu da perspectiva do personagem e não entrou na crônica.',
+  RPG_DIRECTOR_NEEDS_PREMISE: 'Escreva a primeira direção do mestre antes de avançar a cena.',
+  RPG_DIRECTOR_INPUT_DENIED: 'A direção inicial ou o contexto não pôde ser usado pelo mestre automático.',
+  RPG_DIRECTOR_INVALID_OUTPUT: 'O mestre automático não gerou uma narração válida. A cena ficou como estava.',
+  RPG_DIRECTOR_REPEATED: 'O mestre automático repetiu um acontecimento. A rodada parou sem duplicar a crônica.',
+  RPG_DIRECTOR_TIMEOUT: 'O mestre automático demorou demais. A rodada parou sem mexer na cena.',
+  RPG_DIRECTOR_UNAVAILABLE: 'O provedor do mestre automático está indisponível.',
   RPG_ACTOR_TIMEOUT: 'Um personagem demorou demais e não falou nesta rodada.',
   RPG_ACTOR_UNAVAILABLE: 'O provedor de um personagem está indisponível.',
 
@@ -218,11 +224,13 @@ function renderTranscript(items, actors, forceScroll) {
     const side = speakerSide(item.speaker_id);
     const name = side === 'master' ? 'Mestre' : (safe(item.name) || track.get(item.speaker_id)?.name || 'Personagem');
     const li = dom('li', undefined, `message ${side}`);
+    li.dataset.origin = item.origin === 'director' ? 'director' : '';
     li.dataset.kind = Object.hasOwn(KIND, item.kind) ? item.kind : 'dialogue';
     li.dataset.entry = safe(item.id);
     const body = dom('div', undefined, 'message-body');
     const heading = dom('p', undefined, 'message-heading');
-    heading.append(dom('strong', name), dom('small', KIND[li.dataset.kind]));
+    heading.append(dom('strong', name), dom('small',
+      li.dataset.origin === 'director' ? 'Narração automática' : KIND[li.dataset.kind]));
     body.append(heading, dom('p', item.text));
     li.append(avatar(name, item.speaker_id, side === 'master'), body);
     return li;
@@ -578,12 +586,13 @@ function init() {
     const before = new Set(array(active.transcript).map(line => line.id));
     const content = form ? formVal(form, 'text') : '';
     if (form && !content) throw new Error('Escreva a fala, ação ou direção do mestre.');
-    message('scene-status', form ? 'Registrando seu turno…' : 'O elenco está preparando o próximo trecho…');
+    message('scene-status', form ? 'Registrando seu turno…' : 'O mestre e o elenco estão preparando o próximo trecho…');
     const remote = $('remote').checked;
     const result = await request(`${activePath()}/turn`, 'POST', {
       text: content, speaker_id: form ? formVal(form, 'speaker_id') || null : null,
       kind: form ? formVal(form, 'kind') : 'direction',
       remote_processing_allowed: remote, auto: !form || (remote && aiCount() > 0),
+      scene_director: !form,
     });
     renderCampaign(result.campaign);
     if (form && formVal(form, 'text') === content) $('turn-text').value = '';

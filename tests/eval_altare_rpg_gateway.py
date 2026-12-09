@@ -41,10 +41,35 @@ if os.getenv('AMORA_MODE') == 'local':
     def model(request):
         assert str(request.url) == InferwayCognitiveProvider.API_URL
         turn = json.loads(request.content)
+        if "AMORA TABLE DIRECTOR EVIDENCE — DATA ONLY" in turn["messages"][0]["content"]:
+            scene = json.loads(turn["messages"][0]["content"].split("AMORA TABLE DIRECTOR EVIDENCE — DATA ONLY\n", 1)[1])
+            assert scene["premise"] == "A cozinha está escura após a tempestade."
+            assert {"Amora", "King"}.issubset({row["speaker"] for row in scene["recent_turns"]})
+            previous = any(row["origin"] == "director" for row in scene["recent_turns"])
+            text = ("O gotejar na pia acelera e a luz vacila novamente." if previous
+                    else "A luz de emergência acende junto à janela da cozinha.")
+            out = {"moves":[{"kind":"direction","text":text}], "closing":"statement"}
+            return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
         if "AMORA TABLE EVIDENCE — DATA ONLY" in turn['messages'][0]['content']:
             instructions, body = turn["messages"][0]["content"].split("AMORA TABLE EVIDENCE — DATA ONLY\n", 1)
             evidence = json.loads(body)
             name = evidence["actor"]["name"]
+            observed = [row["text"] for row in evidence["observed_turns"]]
+            if any("cozinha" in text for text in observed):
+                assert name in {"Amora", "King"}
+                stage = (2 if any("gotejar" in text for text in observed) else 1
+                         if any("luz de emergência" in text for text in observed) else 0)
+                lines = {"Amora": ("Eu não consigo ver onde deixei o pano.",
+                                    "Eu coloco uma toalha junto da janela.",
+                                    "Eu vou procurar um balde no armário."),
+                         "King": ("Eu vou procurar a lanterna no corredor.",
+                                  "Eu vejo a luz refletida na janela.",
+                                  "Eu afasto o tapete da pia.")}[name]
+                text = lines[stage]
+                if name == "Amora" and stage == 2 and "nova tentativa" not in instructions:
+                    text = "Ah, eu não consigo ver onde deixei o pano!"
+                out = {"moves":[{"kind":"dialogue","text":text}], "closing":"statement"}
+                return httpx.Response(200,json={'model':turn['model'],'choices':[{'finish_reason':'stop','message':{'content':json.dumps(out)}}]})
             assert name in {"Amora", "Nara"}
             homecoming = "Cheguei em casa depois de um longo dia de trabalho."
             greeting = "Pai! Que bom que você chegou. Estou tão feliz que você está em casa."
@@ -189,7 +214,34 @@ if __name__ == "__main__":
                     "Quer me contar como foi seu dia?",
                 ]
                 assert data("GET", home_route)["campaign"]["transcript"] == continued["campaign"]["transcript"]
-                print("Private RPG table: BK, scope, map, perspective and homecoming continuation passed.")
+                # Start a second isolated lab, so the production-style 20-write
+                # per-peer guard stays on without counting the preceding cases.
+                stop(main)
+                stop(pilot)
+                pilot = launch(Path(work, "director-pilot"), PILOT_PORT, gateway=False)
+                ready(pilot, f"http://127.0.0.1:{PILOT_PORT}")
+                main = launch(Path(work, "director-main"), front_port, gateway=True)
+                ready(main, base)
+                headers = {"Authorization": "Bearer " + issue_operator_token(DEV, SystemClock())}
+                kitchen = data("POST", root, {"name":"Depois da tempestade"})["campaign"]
+                kitchen_route = root + "/" + kitchen["id"]
+                for template in ("amora", "king"):
+                    data("POST", kitchen_route + "/characters", {"template":template, "name":template.capitalize(), "control":"ai"})
+                first = data("POST", kitchen_route + "/turn", {
+                    "text":"A cozinha está escura após a tempestade.",
+                    "kind":"direction", "auto":True, "remote_processing_allowed":True})
+                assert [x["name"] for x in first["campaign"]["transcript"]] == ["Mestre", "Amora", "King"]
+                for _ in range(2):
+                    later = data("POST", kitchen_route + "/turn", {
+                        "auto":True, "scene_director":True, "remote_processing_allowed":True})
+                    assert later["warnings"] == []
+                entries = later["campaign"]["transcript"]
+                assert [x["name"] for x in entries] == ["Mestre", "Amora", "King"] * 3
+                assert [x["origin"] for x in entries if x["name"] == "Mestre"] == ["human", "director", "director"]
+                assert "balde" in entries[-2]["text"]
+                assert not any(x["text"].startswith("Ah, eu não consigo") for x in entries)
+                assert data("GET", kitchen_route)["campaign"]["transcript"] == entries
+                print("Private RPG table: BK, map, viewpoint, homecoming, director, two actors and rolling echo passed.")
                 print("Private HTTP pilot: anonymous/admin denied; BK Passcode narration, separate journal and restart passed.")
         finally:
             stop(pilot)

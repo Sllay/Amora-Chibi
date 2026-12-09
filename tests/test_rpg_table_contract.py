@@ -82,7 +82,7 @@ def _actor(lab, path, **data):
 
 def test_cards_map_and_scoped_actor_dialogue(lab):
     url = _create(lab, "Vila na mata")
-    king = _actor(lab, url, template="king", control="ai")
+    king = _actor(lab, url, template="king")
     amora = _actor(lab, url, template="amora", history="Guia fictícia da vila")
     assert king["control"] == "master"
     assert "Perfil" in amora["reference"]
@@ -161,3 +161,57 @@ def test_older_relevant_fiction_recalled_without_crossing_perspectives():
     assert old in [row["text"] for row in visible]
     assert hidden not in [row["text"] for row in visible]
     assert len(visible) <= 8
+
+def test_auto_director_advances_then_actors_share_the_unplaced_stage(lab, monkeypatch):
+    url = _create(lab, "Cena da estação")
+    king = _actor(lab, url, template="king")
+    amora = _actor(lab, url, template="amora")
+    c = lab.owner("PUT", url + "/characters/" + king["id"], json={
+        "name": "King", "control": "ai", "goal": "Descobrir o que houve."})["campaign"]
+    assert c["characters"][0]["control"] == "ai"
+    # A different fictional campaign must not be sent to this director.
+    other = _create(lab, "Outra campanha")
+    lab.owner("POST", other + "/turn", json={"text": "O submarino desligou."})
+    director_calls = []
+    async def director(_core, **ctx):
+        director_calls.append(ctx)
+        return "A energia caiu e a luz de emergência acendeu na plataforma."
+    monkeypatch.setattr(table, "realize_table_director", director)
+    opening = "A estação está aberta até o último trem."
+    initial = lab.owner("POST", url + "/turn", json={
+        "text": opening, "auto": True, "remote_processing_allowed": True, "scene_director": True})
+    assert [x["name"] for x in initial["campaign"]["transcript"]] == ["Mestre", "King", "King", "Amora", "Amora"]
+    assert not director_calls
+    assert any(x["speaker_id"] == king["id"] for x in lab.calls[-1]["visible_turns"])
+    denied = lab.owner("POST", url + "/turn", json={
+        "auto": True, "scene_director": True, "remote_processing_allowed": False})
+    assert denied["warnings"] == ["RPG_TABLE_REMOTE_CONSENT_REQUIRED"]
+    assert not director_calls
+    result = lab.owner("POST", url + "/turn", json={
+        "auto": True, "scene_director": True, "remote_processing_allowed": True})
+    [evidence] = director_calls
+    assert evidence["premise"] == opening
+    assert len(evidence["turns"]) == 5
+    assert not any("submarino" in row["text"] for row in evidence["turns"])
+    trail = result["campaign"]["transcript"]
+    assert trail[5]["name"] == "Mestre" and trail[5]["origin"] == "director"
+    assert "energia" in trail[5]["text"]
+    assert [row["speaker_id"] for row in trail[6:]] == [king["id"], king["id"], amora["id"], amora["id"]]
+    for call in lab.calls[-2:]:
+        assert any(row["origin"] == "director" and "energia" in row["text"]
+                   for row in call["visible_turns"])
+    assert result["warnings"] == []
+
+
+def test_auto_director_rejection_does_not_repeat_stalled_cast(lab, monkeypatch):
+    url = _create(lab, "Cena bloqueada")
+    _actor(lab, url, name="Bia")
+    lab.owner("POST", url + "/turn", json={"text": "Começa a chover."})
+    async def failed(*args, **kwargs):
+        raise table.TableDirectorError("RPG_DIRECTOR_UNAVAILABLE")
+    monkeypatch.setattr(table, "realize_table_director", failed)
+    result = lab.owner("POST", url + "/turn", json={"auto": True, "remote_processing_allowed": True,
+                                                  "scene_director": True})
+    assert result["warnings"] == ["RPG_DIRECTOR_UNAVAILABLE"]
+    assert not lab.calls
+    assert [r["text"] for r in result["campaign"]["transcript"]] == ["Começa a chover."]

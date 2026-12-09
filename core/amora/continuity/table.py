@@ -21,6 +21,7 @@ from amora.memory.recall_intent import topic_terms
 
 from .privacy import safe_metadata
 from .table_actor import TableActorError, realize_table_actor
+from .table_director import TableDirectorError, realize_table_director
 from .table_map import extract_relations, normalize_name
 
 
@@ -67,6 +68,7 @@ class TurnIn(Input):
     kind: Literal["dialogue", "action", "direction"] = "direction"
     remote_processing_allowed: bool = False
     auto: bool = False
+    scene_director: bool = False
 
 
 @dataclass
@@ -79,6 +81,8 @@ class Campaign:
     links: dict
     transcript: list
     cursor: int = 0
+    premise: str = ""
+    latest_direction: dict | None = None
 
     def view(self):
         turns = [{k: v for k, v in row.items() if k != "_location"} for row in self.transcript]
@@ -120,8 +124,11 @@ def _actor_values(source: CharacterFields, campaign: Campaign, *, template=None)
     location = str(source.location_id) if source.location_id else None
     if location and location not in campaign.places:
         raise HTTPException(404, "RPG_TABLE_PLACE_NOT_FOUND")
+    control = source.control
+    if template == "king" and "control" not in source.model_fields_set:
+        control = "master"
     return {"name": name, "history": source.history, "goal": source.goal,
-            "control": "master" if template == "king" else source.control, "location_id": location}
+            "control": control, "location_id": location}
 
 
 def _place(campaign, name):
@@ -156,10 +163,13 @@ def _link(campaign, source, target, distance, *, evidence_id=None):
     return True
 
 
-def _append(campaign, speaker, kind, text):
+def _append(campaign, speaker, kind, text, *, origin="human"):
     row = {"id": str(uuid4()), "speaker_id": speaker["id"] if speaker else None,
            "name": speaker["name"] if speaker else "Mestre", "kind": kind, "text": text,
-           "_location": speaker.get("location_id") if speaker else None}
+           "origin": origin, "_location": speaker.get("location_id") if speaker else None}
+    if not speaker and kind == "direction" and origin == "human":
+        campaign.premise = campaign.premise or text
+        campaign.latest_direction = row
     campaign.transcript.append(row)
     campaign.transcript[:] = campaign.transcript[-180:]
     return row
@@ -168,15 +178,18 @@ def _append(campaign, speaker, kind, text):
 def _model_scope(campaign, actor):
     actor_id, loc = actor["id"], actor["location_id"]
     turns = [row for row in campaign.transcript if row["speaker_id"] in (None, actor_id)
-             or (loc is not None and loc == row["_location"])]
+             or loc == row["_location"]]
     # Keep the recent exchange and fill a small evidence budget with older,
     # relevant observations from exactly this actor's allowed perspective.
     recent = turns[-5:]
+    latest_world = next((row for row in reversed(turns) if row["speaker_id"] is None), None)
+    anchor = latest_world if latest_world and latest_world not in recent else None
     cues = topic_terms(" ".join([actor["goal"], *(row["text"] for row in recent[-2:])]))
-    scored = [(len(cues & topic_terms(row["text"])), i, row) for i, row in enumerate(turns[:-5])]
-    relevant = sorted((x for x in scored if x[0]), key=lambda x: (x[0], x[1]), reverse=True)[:3]
-    evidence = [row for _, _, row in sorted(relevant, key=lambda x: x[1])] + recent
-    visible_turns = [{k: row[k] for k in ("speaker_id", "name", "kind", "text")} for row in evidence]
+    scored = [(len(cues & topic_terms(row["text"])), i, row) for i, row in enumerate(turns[:-5]) if row is not anchor]
+    relevant = sorted((x for x in scored if x[0]), key=lambda x: (x[0], x[1]), reverse=True)[:2 if anchor else 3]
+    ranks = {i for _, i, _ in relevant}
+    evidence = [row for i, row in enumerate(turns[:-5]) if i in ranks or row is anchor] + recent
+    visible_turns = [{k: row[k] for k in ("speaker_id", "name", "kind", "text", "origin")} for row in evidence]
     links = [row for row in campaign.links.values() if not loc or loc in (row["source"], row["target"])]
     place_ids = {loc} | {id for row in links for id in (row["source"], row["target"])}
     places = [row for row in campaign.places.values() if not loc or row["id"] in place_ids]
@@ -216,6 +229,23 @@ async def _turn(campaign, data, core, actor_errors):
               and (not speaker or not speaker["location_id"] or speaker["location_id"] == x["location_id"])]
     if not actors:
         return warnings + ["RPG_TABLE_NO_AI_ACTOR"]
+    if not data.text and data.scene_director:
+        if not campaign.premise:
+            return warnings + ["RPG_TABLE_GUIDE_FIRST"]
+        director_turns = campaign.transcript[-8:]
+        if campaign.latest_direction and campaign.latest_direction not in director_turns:
+            director_turns = [campaign.latest_direction, *director_turns[-7:]]
+        try:
+            direction = await realize_table_director(
+                core, premise=campaign.premise, turns=director_turns,
+                cast_names=tuple(actor["name"] for actor in campaign.characters.values()),
+                known_places=tuple(place["name"] for place in campaign.places.values()),
+                remote_processing_allowed=True,
+            )
+        except TableDirectorError as err:
+            return warnings + [err.code]
+        # The narrator advances the scene, but cannot edit actor cards or the map.
+        _append(campaign, None, "direction", direction, origin="director")
     start = campaign.cursor % len(actors)
     actors = (actors[start:] + actors[:start])[:2]
     for actor in actors:
@@ -223,13 +253,21 @@ async def _turn(campaign, data, core, actor_errors):
         # Avoid crossing autobiographical memory. References are owner-only UI
         # fields; actors get only their fictional table card and scoped context.
         actor_input = {k: actor[k] for k in ("id", "name", "history", "goal", "location_id", "control")}
+        own_recent = []
+        for previous in reversed(campaign.transcript[-48:]):
+            if (previous["speaker_id"] == actor["id"]
+                    or (previous["speaker_id"] is None and previous["origin"] == "human")):
+                own_recent.append(previous)
+                if len(own_recent) >= 12 or previous["speaker_id"] is None:
+                    break
         try:
             async with asyncio.timeout(7):
                 result = await realize_table_actor(core, actor=actor_input, visible_turns=turns,
                     known_places=places, known_links=links, continuing=not data.text,
+                    actor_echo_turns=list(reversed(own_recent)),
                     cast_names=tuple(other["name"] for other in campaign.characters.values() if other is not actor))
             for kind, line in result:
-                _append(campaign, actor, kind, line)
+                _append(campaign, actor, kind, line, origin="actor")
         except TableActorError as err:
             warnings.append(err.code)
             actor_errors.append({"speaker_id": actor["id"], "code": err.code})

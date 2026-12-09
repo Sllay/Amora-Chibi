@@ -189,3 +189,74 @@ def test_continue_filters_only_own_long_echoes(case):
         assert asyncio.run(invoke(_core(provider), turns=turns, continuing=case != "new_input")) == [
             (expected["kind"], expected["text"])]
         assert provider.calls == 1
+
+DIRECTOR_BEAT = {"speaker_id": None, "name": "Mestre", "kind": "direction",
+                 "text": "A chaleira apita na cozinha.", "origin": "director"}
+
+
+@pytest.mark.parametrize("response", [
+    "Pai, ainda bem que cê chegou. Eu tô muito contente que cê tá em casa.",
+    "Nossa! Pai, que bom que você chegou! Estou feliz que você está em casa.",
+])
+def test_near_echo_after_multiple_own_moves_and_generated_master_beat(response):
+    own_action = AFTER_GREETING[-1] | {"kind": "action", "text": "Eu aponto o lugar perto do sofá."}
+    own_dialogue = AFTER_GREETING[-1] | {"text": "Eu deixei uma almofada no canto do sofá."}
+    other = AFTER_GREETING[-1] | {"speaker_id": "n2", "name": "Lia", "text": "Ouvi a chaleira."}
+    turns = [*AFTER_GREETING, own_action, own_dialogue, other, DIRECTOR_BEAT]
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": response}], "closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+        asyncio.run(invoke(_core(provider), turns=turns, continuing=True))
+    assert provider.calls == 2
+
+
+@pytest.mark.parametrize("new_line", [
+    "Pai, que bom que você chegou. Estou feliz que você não está em casa.",
+    "Pai, que bom que você chegou. Estou feliz que você está em casa?",
+    "Pai, que bom que você chegou. Estou feliz que você está na estação.",
+    "Pai, que bom que você chegou. Estou feliz que você está em casa. A porta dos fundos abriu.",
+])
+def test_near_echo_filter_preserves_negation_questions_and_new_facts(new_line):
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": new_line}], "closing":"none"})
+    assert asyncio.run(invoke(_core(provider), turns=[*AFTER_GREETING, DIRECTOR_BEAT],
+                              continuing=True)) == [("dialogue", new_line)]
+    assert provider.calls == 1
+
+
+def test_generated_beat_does_not_clear_echo_but_new_human_direction_does():
+    provider = FakeProvider({"moves": [{"kind": "dialogue", "text": GREETING}], "closing":"none"})
+    human = DIRECTOR_BEAT | {"origin": "human", "text": "No dia seguinte, o pai chega de novo."}
+    assert asyncio.run(invoke(_core(provider), turns=[*AFTER_GREETING, DIRECTOR_BEAT, human],
+                              continuing=True)) == [("dialogue", GREETING)]
+    assert provider.calls == 1
+
+
+def test_look_style_is_echo_but_different_intent_or_target_is_not():
+    previous = "Eu olho para o vidro da cozinha."
+    turns = [TURN, AFTER_GREETING[-1] | {"kind": "action", "text": previous}, DIRECTOR_BEAT]
+    repeated = "Eu dou uma olhada pro vidro da cozinha."
+    fresh = "Eu abro a janela da cozinha."
+    provider = FakeProvider({"moves": [{"kind":"action", "text":repeated},
+                                      {"kind":"action", "text":fresh}], "closing":"none"})
+    assert asyncio.run(invoke(_core(provider), turns=turns, continuing=True)) == [("action", fresh)]
+    assert provider.calls == 1
+
+
+def test_echo_history_is_separate_from_provider_evidence():
+    class RecordingProvider(FakeProvider):
+        async def realize(self, context):
+            assert GREETING not in json.dumps(context._continuity_evidence, ensure_ascii=False)
+            return await super().realize(context)
+
+    repeated = GREETING.replace("Pai!", "Pai,")
+    provider = RecordingProvider({"moves": [{"kind":"dialogue", "text":repeated}], "closing":"none"})
+    with pytest.raises(TableActorError, match="RPG_ACTOR_REPEATED"):
+        asyncio.run(realize_table_actor(_core(provider), actor=ACTOR, visible_turns=[DIRECTOR_BEAT],
+                    known_places=PLACES, known_links=LINKS, continuing=True,
+                    actor_echo_turns=[*AFTER_GREETING, DIRECTOR_BEAT]))
+    assert provider.calls == 2
+
+
+def test_echo_filter_does_not_confuse_changed_quantities_or_signs():
+    past = "Eu ajusto o relógio da parede para -5."
+    new = "Eu ajusto o relógio da parede para +5."
+    assert table_actor._echo_key(past) != table_actor._echo_key(new)

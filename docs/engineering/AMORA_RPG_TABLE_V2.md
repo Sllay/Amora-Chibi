@@ -33,8 +33,13 @@ comum e tokens administrativos externos não abrem o gateway do piloto.
    identifica o personagem e separa o aviso dos registros que foram salvos,
    incluindo a direção do mestre e as falas válidas dos demais atores.
    **Continuar com o elenco** pede um movimento novo sem inventar uma fala
-   do mestre. A mesa filtra repetições longas do próprio personagem mesmo
-   com pontuação diferente. Se só houver repetição, tenta gerar uma
+   do mestre: o narrador primeiro cria um desenvolvimento externo coerente
+   com a premissa e as últimas jogadas, depois o elenco responde. Ele não
+   controla personagens e não altera fichas, locais ou ligações do mapa.
+   **Rodar automático** faz o mesmo em rodadas limitadas. O cartão de King
+   começa em controle humano; o dono pode salvar como automático. Fichas
+   sem local compartilham o palco, não enxergam falas de outros locais
+   definidos. A mesa filtra repetições do próprio personagem. Se só houver repetição, tenta gerar uma
    continuação uma vez; se ainda repetir, avisa sem duplicar a crônica.
 6. A consulta de referências pré-visualiza apenas memórias públicas
    elegíveis do dono, de forma somente leitura. Nada vai ao provedor

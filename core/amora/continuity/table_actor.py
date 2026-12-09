@@ -53,8 +53,9 @@ _NAMED_LINE = re.compile(r"^\s*[\w .'-]{1,64}:", re.UNICODE)
 _CONTINUE_INSTRUCTION = (
     " CONTINUAÇÃO SEM NOVA FALA DO MESTRE: as falas e ações em observed_turns já aconteceram. "
     "Parta da última situação e avance um passo como actor.name. "
-    "Não repita o cumprimento, frase, pergunta ou ação que esta personagem acabou de fazer. "
-    "Faça uma nova fala que acrescente algo ou uma nova tentativa sua, sem decidir pelo mestre ou pelo elenco."
+    "Não repita nem parafraseie o que a personagem acabou de dizer ou fazer. "
+    "Reaja ao que mudou no mundo ou às escolhas recentes do elenco; se nada mudou, tente algo novo por conta própria. "
+    "Não decida pelo mestre ou pelo elenco."
 )
 _STAGE_DIRECTION = re.compile(r"^\s*(?:\*|\[|\(|[-—]\s)")
 _ACTION_START = re.compile(r"^eu \w+\b")
@@ -158,7 +159,7 @@ _REPAIR_INSTRUCTIONS = {
     "format": " Na nova tentativa, produza só o JSON, com um único item curto e closing.",
     "echo": (
         " Na nova tentativa, pule a fala ou ação já registrada e produza um movimento próprio "
-        "que faça a cena avançar. Não reescreva o movimento anterior com outra pontuação."
+        "que faça a cena avançar. Não reescreva o movimento anterior com sinônimos ou outra pontuação."
     ),
     "perspective": (
         " Na nova tentativa, escreva só um movimento curto, da personagem em actor.name. "
@@ -226,19 +227,53 @@ def _validate_output(raw, *, actor_name: str, cast_names: Iterable[str]) -> list
 
 
 
-def _echo_key(text: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"[^\W_]+", _normalized(text)))
+_ECHO_LOOKBACK = 12
+_ECHO_MIN_WORDS = 5
+_WORD = re.compile(r"[^\W_]+")
+_QUANTITY = re.compile(r"(?<!\w)[+−-]?\d+(?:[.,]\d+)*%?")
+_FILLER = re.compile(r"^(?:(?:ah|oh|puxa|nossa|ufa)[,!…]\s+)+")
+# Compare style-equivalent lexical sequences, not surface proximity. Removing
+# arbitrary additions/substitutions would also erase "não", a new place, a
+# changed action or an amount. Leave those as an advance even if very similar.
+_STYLE_FORMS = {"to": "estou", "ta": "esta", "ce": "voce", "pra": "para", "pro": "para o"}
+_GREETING_STYLE = re.compile(r"\b(?:ainda bem|que bom) que\b")
+_LOOK_STYLE = re.compile(r"\beu (?:olho|dou uma olhada)\b")
+_SELF_EMOTION = re.compile(r"\b(?:eu )?estou (?:(?:tao|muito|bem) )?(?:feliz|contente)\b")
 
 
-def _recent_actor_echoes(actor_id: str, visible_turns: list[dict]) -> set[tuple[str, tuple[str, ...]]]:
+def _style_tokens(clause: str) -> tuple[str, ...]:
+    clause = _FILLER.sub("", clause.strip())
+    clause = " ".join(_STYLE_FORMS.get(word, word) for word in _WORD.findall(clause))
+    clause = _GREETING_STYLE.sub("que bom que", clause)
+    clause = _LOOK_STYLE.sub("eu olho", clause)
+    clause = _SELF_EMOTION.sub("estou feliz", clause)
+    return tuple(clause.split())
+
+
+EchoKey = tuple[tuple[str, ...], tuple[tuple[str, ...], ...], tuple[str, ...]]
+
+
+def _echo_key(text: str) -> EchoKey | None:
+    normalized = _normalized(text)
+    if len(_WORD.findall(normalized)) < _ECHO_MIN_WORDS:
+        return None
+    # Treat a genuine question as distinct from the same words asserted. Keep
+    # question clauses without making neutral punctuation changes significant.
+    questions = tuple(
+        _style_tokens(clause) for clause in re.findall(r"([^?.!;]+)\?", normalized) if _WORD.search(clause)
+    )
+    return _style_tokens(normalized), questions, tuple(_QUANTITY.findall(normalized))
+
+
+def _recent_actor_echoes(actor_id: str, visible_turns: list[dict]) -> set[tuple[str, EchoKey]]:
     echoes = set()
-    for row in reversed(visible_turns[-5:]):
-        if row.get("speaker_id") is None and row.get("kind") == "direction":
+    for row in reversed(visible_turns[-_ECHO_LOOKBACK:]):
+        if (row.get("speaker_id") is None and row.get("kind") == "direction"
+                and row.get("origin") != "director"):
             break
         if row.get("speaker_id") == actor_id and row.get("kind") in _MOVE_KINDS:
             key = _echo_key(row["text"])
-            # Short acknowledgments and repeated words can be natural.
-            if len(key) >= 5:
+            if key is not None:
                 echoes.add((row["kind"], key))
     return echoes
 
@@ -251,13 +286,17 @@ def _advance_only(moves, echoes):
         raise TableActorError("RPG_ACTOR_INVALID_OUTPUT", "echo")
     return novel
 
+
 async def realize_table_actor(
     core, *, actor: Mapping, visible_turns: list[dict], known_places: list[dict],
     known_links: list[dict], cast_names: Iterable[str] = (), continuing: bool = False,
+    actor_echo_turns: list[dict] | None = None,
 ) -> list[tuple[str, str]]:
     """The caller has already filtered campaign knowledge and authorized remote use."""
     payload = _payload(actor, visible_turns, known_places, known_links, continuing=continuing)
-    echoes = _recent_actor_echoes(actor["id"], visible_turns) if continuing else set()
+    # Additional own history is for validation only; it never joins the prompt.
+    echo_source = visible_turns if actor_echo_turns is None else actor_echo_turns
+    echoes = _recent_actor_echoes(actor["id"], echo_source) if continuing else set()
     provider = core.cognition._providers.get("inferway")
     if (not provider or not getattr(getattr(provider, "descriptor", None), "available", False)
             or not callable(getattr(provider, "realize", None))):
