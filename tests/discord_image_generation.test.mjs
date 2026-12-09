@@ -41,7 +41,7 @@ function widePng() {
   ]).toString('base64');
 }
 
-function lab({ config = CONFIG, ownerId = ACTOR, provider = () => imageReply(), timeoutMs } = {}) {
+function lab({ config = CONFIG, ownerId = ACTOR, provider = () => imageReply(), referenceFetch, timeoutMs } = {}) {
   const interactions = [], edits = [], registrations = [], submitted = [], leaked = [];
   let seq = 0, now = 100_000, rejectAck = false;
   const core = new Proxy({}, { get: (_, name) => {
@@ -72,6 +72,7 @@ function lab({ config = CONFIG, ownerId = ACTOR, provider = () => imageReply(), 
   const worker = new DiscordWorker({
     token: 'synthetic', core, rest, applicationId: APP, imageGenerationConfig: config, imageOwnerId: ownerId, imageTimeoutMs: timeoutMs,
     imageFetcher: async (url, options) => {
+      if (options.method === 'GET') return referenceFetch(url, options);
       submitted.push({ url, ...options, body: JSON.parse(options.body) });
       return provider(options);
     },
@@ -319,4 +320,144 @@ test('owner cooldown blocks repeat requests; other users cannot generate', async
   }
   assert.equal(l.submitted.length, 1);
   assert.match(l.interactions.at(-1).data.content, /exclusivo do proprietário/);
+});
+
+const REF = '777777777777777777', REF2 = '888888888888888888';
+const EDIT_MODEL = 'black-forest-labs/flux.2-klein-4b';
+const FREE_KEY = { valid: true, type: 'secret', questPollenOnly: true, pollenBudget: 0.1,
+  permissions: { models: [EDIT_MODEL, 'black-forest-labs/flux.1-schnell'] } };
+const REF_CONFIG = { ...CONFIG, references: true };
+const refAttachment = (id = REF, extra = {}) => ({
+  id, size: Buffer.from(JPEG, 'base64').length, content_type: 'image/jpeg',
+  url: `https://cdn.discordapp.com/attachments/${ROOM}/${id}/PRIVATE_NAME.jpg?ex=fixture`, ...extra,
+});
+function attached(l, refs = [refAttachment()]) {
+  return l.command(PROMPT, { data: {
+    name: 'imagem', type: 1,
+    options: [{ name: 'prompt', type: 3, value: PROMPT },
+      ...refs.map((r, i) => ({ name: i ? 'referencia2' : 'referencia', type: 11, value: r.id }))],
+    resolved: { attachments: Object.fromEntries(refs.map(r => [r.id, r])) },
+  } });
+}
+function refLab({ key = FREE_KEY, cdn, provider, enabled = true } = {}) {
+  const lookups = [];
+  const l = lab({ config: enabled ? REF_CONFIG : CONFIG, provider, referenceFetch: async (url, options) => {
+    lookups.push(url);
+    assert.equal(options.redirect, 'error');
+    if (url === 'https://gen.pollinations.ai/account/key') {
+      assert.equal(options.headers.Authorization, 'Bearer sk_fixture_not_a_real_key');
+      return Response.json(key);
+    }
+    assert.equal(new URL(url).hostname, 'cdn.discordapp.com');
+    assert.equal(options.headers, undefined);
+    return cdn ? cdn() : new Response(Buffer.from(JPEG, 'base64'), { headers: { 'Content-Type': 'image/jpeg' } });
+  } });
+  return { ...l, lookups };
+}
+
+test('references are opt-in and consent precedes all attachment downloads and generation', async () => {
+  const off = refLab({ enabled: false });
+  await off.worker.imageGeneration.register(APP);
+  assert.deepEqual(off.registrations[0].options.map(x => x.name), ['prompt']);
+  await off.send(attached(off));
+  assert.deepEqual(off.lookups, []);
+  assert.equal(off.edits.length, 0);
+  const l = refLab();
+  await l.worker.imageGeneration.register(APP);
+  assert.deepEqual(l.registrations[0].options.map(x => [x.name, x.type]), [['prompt', 3], ['referencia', 11], ['referencia2', 11]]);
+  await l.send(attached(l, [refAttachment(), refAttachment(REF2)]));
+  assert.match(l.edits[0].content, /anexos selecionados/);
+  assert.deepEqual(l.lookups, []);
+  assert.equal(l.submitted.length, 0);
+  await l.send(l.button('confirm'));
+  assert.equal(l.lookups.length, 3);
+  assert.equal(l.submitted.length, 1);
+  const [{ url, body }] = l.submitted;
+  assert.equal(url, 'https://gen.pollinations.ai/v1/images/edits');
+  assert.equal(body.model, EDIT_MODEL);
+  assert.equal(body.prompt, PROMPT);
+  assert.equal(body.safe, 'privacy,secrets,sexual,violence,shield');
+  assert.equal(body.image.length, 2);
+  for (const item of body.image) {
+    assert.deepEqual(Object.keys(item), ['image_url']);
+    assert.match(item.image_url, /^data:image\/jpeg;base64,/);
+  }
+  assert.doesNotMatch(JSON.stringify(body), /cdn\.discord|PRIVATE_NAME|\?ex=/);
+  assert.equal(l.edits.at(-1).file?.type, 'image/jpeg');
+  assert.deepEqual(l.leaked, []);
+});
+
+test('cancelled and unverified reference interactions do not fetch files', async () => {
+  for (const ref of [
+    refAttachment(REF, { url: 'https://else.invalid/image' }),
+    refAttachment(REF, { url: refAttachment(REF2).url }),
+    refAttachment(REF, { url: refAttachment().url.replace(ROOM, OTHER) }),
+    refAttachment(REF, { size: 2_500_001 }),
+    refAttachment(REF, { content_type: 'image/svg+xml' }),
+  ]) {
+    const l = refLab();
+    await l.send(attached(l, [ref]));
+    assert.equal(l.edits.length, 0);
+    assert.deepEqual(l.lookups, []);
+  }
+  const l = refLab();
+  await l.send(attached(l));
+  await l.send(l.button('confirm', { user: { id: OTHER } }));
+  await l.send(l.button('cancel'));
+  assert.deepEqual(l.lookups, []);
+  assert.equal(l.submitted.length, 0);
+});
+
+test('provider must attest Quest-only and model scope before any reference leaves Discord', async () => {
+  for (const [key, reason] of [
+    [{ ...FREE_KEY, questPollenOnly: false }, /créditos grátis/],
+    [{ ...FREE_KEY, questPollenOnly: undefined }, /créditos grátis/],
+    [{ ...FREE_KEY, pollenBudget: 0 }, /orçamento/],
+    [{ ...FREE_KEY, permissions: { models: ['black-forest-labs/flux.1-schnell'] } }, /permissão/],
+  ]) {
+    const l = refLab({ key });
+    await l.send(attached(l));
+    await l.send(l.button('confirm'));
+    assert.deepEqual(l.lookups, ['https://gen.pollinations.ai/account/key']);
+    assert.equal(l.submitted.length, 0);
+    assert.match(l.edits.at(-1).content, reason);
+  }
+});
+
+test('reference download and provider failure do not downgrade or retry', async () => {
+  for (const [cdn, provider, expected, count] of [
+    [() => new Response(null, { status: 404 }), undefined, /anexos/, 0],
+    [() => new Response('<html/>'), undefined, /anexos/, 0],
+    [undefined, () => Response.json({ error: { code: 'INSUFFICIENT_BALANCE' } }, { status: 402 }), /saldo/, 1],
+  ]) {
+    const l = refLab({ cdn, provider });
+    await l.send(attached(l));
+    await l.send(l.button('confirm'));
+    assert.equal(l.submitted.length, count);
+    assert.ok(l.submitted.every(x => x.url.endsWith('/images/edits')));
+    assert.match(l.edits.at(-1).content, expected);
+  }
+});
+
+test('bare text in the pilot still uses Schnell and requires Quest-only', async () => {
+  const l = refLab();
+  await l.send(l.command());
+  await l.send(l.button('confirm'));
+  assert.deepEqual(l.lookups, ['https://gen.pollinations.ai/account/key']);
+  assert.equal(l.submitted[0].url, 'https://gen.pollinations.ai/v1/images/generations');
+  assert.equal(l.submitted[0].body.model, 'black-forest-labs/flux.1-schnell');
+  assert.ok(!('image' in l.submitted[0].body));
+});
+
+test('reference output strips embedded metadata before transmission', async () => {
+  const raw = Buffer.from(JPEG, 'base64');
+  const text = Buffer.from('PRIVATE_GPS_AND_AUTHOR_COMMENT');
+  const com = Buffer.from([0xff, 0xfe, 0, text.length + 2]);
+  const withMetadata = Buffer.concat([raw.subarray(0, 2), com, text, raw.subarray(2)]);
+  const l = refLab({ cdn: () => new Response(withMetadata) });
+  await l.send(attached(l, [refAttachment(REF, { size: withMetadata.length })]));
+  await l.send(l.button('confirm'));
+  assert.equal(l.submitted.length, 1);
+  const encoded = l.submitted[0].body.image[0].image_url.split(',')[1];
+  assert.equal(Buffer.from(encoded, 'base64').includes(text), false);
 });

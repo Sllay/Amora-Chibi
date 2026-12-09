@@ -1,9 +1,11 @@
-// Text-to-image transport only. This module never looks up a media URL.
+// Image generation and editing. This module never looks up a media URL.
 import { verifyScreenshotRaster } from './web-screenshot.mjs';
 
 const ENDPOINT = 'https://gen.pollinations.ai/v1/images/generations';
+const EDIT_ENDPOINT = 'https://gen.pollinations.ai/v1/images/edits';
+export const REFERENCE_MODEL = 'black-forest-labs/flux.2-klein-4b';
 const DEFAULT_MODEL = 'black-forest-labs/flux.1-schnell';
-const MODELS = new Set([DEFAULT_MODEL, 'black-forest-labs/flux.2-klein-4b']);
+const MODELS = new Set([DEFAULT_MODEL, REFERENCE_MODEL]);
 const MAX_IMAGE_BYTES = 2_500_000; // Also the ceiling of the existing local raster verifier.
 const MAX_BASE64 = 4 * Math.ceil(MAX_IMAGE_BYTES / 3);
 const MAX_RESPONSE = MAX_BASE64 + 32_768;
@@ -18,7 +20,7 @@ export function pollinationsConfig(env = process.env) {
   const model = env.AMORA_DISCORD_POLLINATIONS_MODEL || DEFAULT_MODEL;
   return env.AMORA_DISCORD_POLLINATIONS_ENABLED === '1'
     && typeof key === 'string' && /^sk_[A-Za-z0-9._-]{1,509}$/.test(key) && MODELS.has(model)
-    ? { key, model } : null;
+    ? { key, model, references: env.AMORA_DISCORD_POLLINATIONS_REFERENCES === '1' } : null;
 }
 
 export function imagePrompt(value) {
@@ -75,18 +77,44 @@ async function failure(response) {
   return ({ 401: 'auth', 402: 'budget', 403: 'auth', 429: 'rate' })[status] || 'provider';
 }
 
-export async function generateImage(config, prompt, signal, fetchImpl = fetch) {
+// Fail closed unless the provider confirms that this key cannot spend
+// purchased Pollen. A local estimated cap is not a substitute for that rule.
+export async function checkQuestImageKey(config, needsReference, signal, fetchImpl = fetch) {
+  if (signal.aborted) return 'cancelled';
+  try {
+    const response = await fetchImpl('https://gen.pollinations.ai/account/key', {
+      method: 'GET', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
+      headers: { 'Authorization': `Bearer ${config.key}`, 'Accept': 'application/json' },
+    });
+    if (response.status !== 200) return await failure(response);
+    const key = await readJson(response, 8192);
+    if (key?.valid !== true || key.type !== 'secret') return 'auth';
+    if (key.questPollenOnly !== true) return 'quest_only';
+    if (typeof key.pollenBudget === 'number' && key.pollenBudget <= 0) return 'budget';
+    const models = key.permissions?.models;
+    const selected = needsReference ? REFERENCE_MODEL : config.model;
+    if (models !== null && (!Array.isArray(models) || !models.some(m => m === selected || m === 'image'))) return 'auth';
+    return 'ok';
+  } catch { return signal.aborted ? 'cancelled' : 'provider'; }
+}
+
+export async function generateImage(config, prompt, signal, fetchImpl = fetch, references = []) {
   // The command is closed by default, including when the key is absent.
   if (!config) return { code: 'disabled' };
   if (signal.aborted) return { code: 'cancelled' };
+  const edit = references.length > 0;
+  if (edit && (!config.references || references.length > 2 || references.some(item =>
+    typeof item.image_url !== 'string' || !item.image_url.startsWith('data:image/jpeg;base64,')
+    || item.image_url.length > MAX_BASE64 + 32))) return { code: 'reference' };
   try {
-    const answer = await fetchImpl(ENDPOINT, {
+    const answer = await fetchImpl(edit ? EDIT_ENDPOINT : ENDPOINT, {
       method: 'POST', redirect: 'error', signal,
       headers: {
         'Authorization': `Bearer ${config.key}`, 'Content-Type': 'application/json', 'Accept': 'application/json',
       },
       body: JSON.stringify({
-        model: config.model, prompt, size: SIZE, n: 1, response_format: 'b64_json',
+        model: edit ? REFERENCE_MODEL : config.model, prompt, ...(edit ? { image: references } : {}),
+        size: SIZE, n: 1, response_format: 'b64_json',
         // The documented "true" alias only enables privacy and secrets.
         safe: 'privacy,secrets,sexual,violence,shield',
       }),

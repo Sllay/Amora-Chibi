@@ -455,9 +455,10 @@ autorizada:
 | `AMORA_DISCORD_POLLINATIONS_OWNER_ID` | Snowflake pessoal verificado do proprietário. Sem ele o comando não é registrado. |
 | `AMORA_DISCORD_POLLINATIONS_KEY` | Segredo `sk_` com permissão de modelo e orçamento definido no provedor. |
 | `AMORA_DISCORD_POLLINATIONS_MODEL` | Padrão `black-forest-labs/flux.1-schnell`. Alternativa explícita `black-forest-labs/flux.2-klein-4b`. |
+| `AMORA_DISCORD_POLLINATIONS_REFERENCES` | Piloto desativado por padrão. Use `1` só com chave do provedor marcada **Quest balance only**, autorizada para Schnell e Klein. |
 
 O worker exige a chave mesmo quando a flag está ativa e nunca envia a chave
-por URL. Usa apenas o destino fixo
+por URL. Sem anexos, usa o destino fixo
 `POST https://gen.pollinations.ai/v1/images/generations`, com Bearer,
 JSON, sem redirects, uma saída `b64_json` e verificações de entrada
 `privacy,secrets,sexual,violence,shield`. Não usa o endpoint GET de
@@ -476,10 +477,32 @@ acervo não revoga seu link. A entrega efêmera no Discord não altera o
 armazenamento do provedor. Os filtros do Pollinations examinam a entrada
 e não certificam a segurança visual da saída. A barreira local rejeita
 links e padrões óbvios de dados pessoais ou credenciais. Ela não consegue
-certificar que texto livre está livre de dados sensíveis. Nenhum nome,
-histórico, ID de usuário, anexo ou referência é acrescentado ao pedido.
+certificar que texto livre ou os pixels de uma imagem estão livres de dados
+sensíveis. Nenhum histórico, nome de arquivo ou ID de usuário é acrescentado
+ao pedido.
 Não há garantia de gratuidade nem de cancelamento da geração/cobrança
 remota depois do envio. [Documentação de armazenamento e segurança](https://gen.pollinations.ai/docs/llm.txt).
+
+### Piloto de referências (somente créditos Quest)
+
+Em DM, `/imagem prompt:... referencia:<anexo> referencia2:<anexo opcional>`.
+Só baixa os anexos escolhidos após a confirmação; nunca manda URL assinada,
+nome nem metadados. Aceita até dois PNG/JPEG/WebP de 2,5 MB cada, valida
+a decodificação e reexporta cada referência como JPEG sem metadados,
+até 1024 px por lado. Imagem inválida, cancelamento ou erro no CDN
+não dispara geração alternativa. Use arte fictícia sem dados privados.
+O envio é JSON com referências inline à rota fixa `/v1/images/edits`,
+modelo Klein 4B. Texto sem anexos continua no modelo configurado.
+
+Com a flag do piloto ligada, o worker consulta `GET /account/key` após
+consentimento e exige confirmação do provedor de que a chave em uso só
+gasta créditos Quest (`questPollenOnly: true`) e permite o modelo
+selecionado. Isso vale inclusive sem anexos nesse modo. Sem confirmação,
+permissão ou saldo suficiente, para. O worker nunca compra créditos,
+recarrega nem muda para modelo pago. A opção Quest-only não é uma cota
+gratuita ilimitada; desative também recarga automática na conta do provedor.
+O teste real é em DM com arte fictícia e confirmação manual. Confira o
+[contrato do provedor](https://gen.pollinations.ai/openapi.json).
 
 O limite local é de 400 unidades UTF-16 e 1.200 bytes UTF-8 de descrição,
 uma imagem solicitada em 1024 × 1024, até 2.500.000 bytes decodificados e
