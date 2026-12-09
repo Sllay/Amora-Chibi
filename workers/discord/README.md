@@ -446,6 +446,24 @@ pai precisa existir e ser gravável pelo worker. Sem dono válido ou sem
 caminho, o worker recusa comandos e botões; sem gravação confirmada, não
 envia o pedido de exclusão. O ID não aparece nos logs.
 
+Antes de ativar a limpeza **pela primeira vez**, inicialize o arquivo
+explicitamente a partir da raiz do projeto, com o Node e o usuário do
+worker, no volume privado que será mantido entre implantações:
+
+```sh
+node --input-type=module -e 'import {initializeCleanupReceipts} from "./workers/discord/cleanup-receipts.mjs"; initializeCleanupReceipts(process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH)'
+```
+
+Não coloque esse comando no startup, no deploy nem no fallback automático.
+A inicialização recusa sobrescrever arquivos existentes. Se um arquivo já
+usado desaparecer, estiver vazio ou ficar ilegível, o worker alerta com
+`CLEANUP_RECEIPT_STARTUP_FAILED`, recusa novas limpezas e suspende a
+invalidação de memória por exclusões recebidas enquanto o registro não
+puder ser lido. O Discord continua conectado. Recupere o mesmo registro
+no volume original ou restaure uma cópia consistente antes de prosseguir;
+um banco vazio não recupera os recibos perdidos.
+
+
 O worker registra os comandos globalmente na aplicação Discord em
 `READY`, por upsert individual, com instalação de servidor. A DM de bot
 e o servidor têm contextos separados. Não há toggle para os comandos.

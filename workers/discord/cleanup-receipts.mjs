@@ -9,6 +9,30 @@ const MAX_KEYS = 100_000;
 const scopeKey = (application, account, channel, id) => createHash('sha256')
   .update(JSON.stringify([application, account, channel, id])).digest('hex');
 
+const schema = `CREATE TABLE cleanup_receipt_v1 (
+  scope_hash TEXT PRIMARY KEY NOT NULL CHECK(length(scope_hash)=64),
+  state TEXT NOT NULL CHECK(state IN ('armed','accepted','uncertain'))
+) WITHOUT ROWID;`;
+
+function validatePath(path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('CLEANUP_JOURNAL_PATH_REQUIRED');
+}
+
+// One-time operator action, never invoked by the worker or at deployment.
+// Refuse existing files rather than replacing evidence or granting access.
+export function initializeCleanupReceipts(path) {
+  validatePath(path);
+  const { DatabaseSync } = require('node:sqlite');
+  closeSync(openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;');
+    db.exec(schema);
+  } finally {
+    db.close();
+  }
+}
+
 export class CleanupReceipts {
   constructor(path, account) {
     this.path = path;
@@ -18,13 +42,8 @@ export class CleanupReceipts {
 
   open() {
     if (this.db) return this.db;
-    if (typeof this.path !== 'string' || !isAbsolute(this.path)) throw new Error('CLEANUP_JOURNAL_PATH_REQUIRED');
-    // Seed the file without following symlinks and with no group/world access.
-    try {
-      closeSync(openSync(this.path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-    }
+    validatePath(this.path);
+    // Lost or empty journals are not replacements for the last known journal.
     const info = lstatSync(this.path);
     if (!info.isFile() || (info.mode & 0o077)) throw new Error('CLEANUP_JOURNAL_UNSAFE_FILE');
     // Load lazily: an unconfigured worker has no journal or SQLite dependency at startup.
@@ -32,10 +51,10 @@ export class CleanupReceipts {
     const db = new DatabaseSync(this.path);
     try {
       db.exec('PRAGMA busy_timeout=500; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;');
-      db.exec(`CREATE TABLE IF NOT EXISTS cleanup_receipt_v1 (
-        scope_hash TEXT PRIMARY KEY NOT NULL CHECK(length(scope_hash)=64),
-        state TEXT NOT NULL CHECK(state IN ('armed','accepted','uncertain'))
-      ) WITHOUT ROWID;`);
+      const registered = db.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name='cleanup_receipt_v1'").get();
+      if (!registered) throw new Error('CLEANUP_JOURNAL_UNINITIALIZED');
+      // Also check the existing columns before allowing Gateway processing.
+      db.prepare('SELECT scope_hash, state FROM cleanup_receipt_v1 LIMIT 0').all();
       this.db = db;
       return db;
     } catch (error) {

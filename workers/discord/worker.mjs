@@ -250,6 +250,10 @@ export class DiscordWorker {
 
   async connect(presence) {
     if (this.socket || this.terminalGatewayError) return;
+    if (this.cleanup.journal) {
+      try { this.cleanup.journal.open(); }
+      catch { this.cleanup.report('CLEANUP_RECEIPT_STARTUP_FAILED'); }
+    }
     await this.core.reportPresence('connecting', { generation: presence.generation }).catch(() => {});
     let gatewayUrl = this.resumeGatewayUrl;
     if (!gatewayUrl) {

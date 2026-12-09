@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DiscordWorker } from '../workers/discord/worker.mjs';
+import { initializeCleanupReceipts } from '../workers/discord/cleanup-receipts.mjs';
 import { DiscordRestClient } from '../workers/discord/http.mjs';
 
 const K = '111111111111111111', BOT = '222222222222222222', OTHER = '333333333333333333';
@@ -28,8 +29,12 @@ after(() => {
   rmSync(fixtureDir, { recursive: true, force: true });
 });
 
-function lab({ ownerId = K, receiptFile = join(fixtureDir, String(++fixtureSequence) + '.sqlite'),
+function lab({ ownerId = K, receiptFile = undefined,
   applicationId = APP, accountScope = 'primary' } = {}) {
+  if (receiptFile === undefined) {
+    receiptFile = join(fixtureDir, String(++fixtureSequence) + '.sqlite');
+    initializeCleanupReceipts(receiptFile);
+  }
   let now = BASE, seq = 0;
   const req = [], history = new Map(), deletes = [], edits = [], callbacks = [], rate = [];
   const unrelated = [];
@@ -499,3 +504,30 @@ test('does not invalidate memory when a configured receipt journal cannot be rea
   assert.equal(l.worker.runtime.state(ROOM, m.id).deleted, true);
   assert.deepEqual(l.unrelated, []);
 });
+
+for (const emptyFile of [false, true]) {
+  test(`holds late cleanup invalidation when persistent storage is replaced (${emptyFile ? 'empty file' : 'missing file'})`, async () => {
+    const original = lab();
+    const message = original.message(ROOM, DAY, 83);
+    original.history.set(ROOM, [message]);
+    await original.invoke('delete');
+    await original.press('confirm');
+    assert.equal(original.deletes.length, 1);
+    original.worker.cleanup.journal.close();
+
+    const replacementPath = join(mkdirSync(join(fixtureDir, `replacement-${emptyFile}`), { recursive: true }), 'journal.sqlite');
+    if (emptyFile) writeFileSync(replacementPath, '', { mode: 0o600 });
+    const replacement = lab({ receiptFile: replacementPath });
+    const warnings = [];
+    replacement.worker.cleanup.report = code => warnings.push(code);
+    await replacement.send('MESSAGE_DELETE', { channel_id: ROOM, guild_id: G, id: message.id });
+    assert.deepEqual(replacement.unrelated, []);
+    assert.equal(replacement.worker.runtime.state(ROOM, message.id).deleted, true);
+    assert.ok(warnings.includes('CLEANUP_RECEIPT_READ_FAILED'));
+    assert.equal(existsSync(replacementPath), emptyFile);
+    replacement.history.set(ROOM, [replacement.message(ROOM, DAY, 84)]);
+    await replacement.invoke('delete');
+    await replacement.press('confirm');
+    assert.equal(replacement.deletes.length, 0);
+  });
+}
