@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { discordDeferredInteractionResponse, discordInteractionEdit } from './commands.mjs';
-import { generateImage, imagePrompt, MAX_PROMPT } from './pollinations.mjs';
+import { checkQuestImageKey, generateImage, imagePrompt, MAX_PROMPT } from './pollinations.mjs';
+import { prepareImageReferences, resolveImageReferences } from './image-reference.mjs';
 
 const NAME = 'imagem';
 const PREFIX = 'amora-imagem:';
@@ -9,12 +10,16 @@ const MAX_PENDING = 16;
 const MAX_STARTS = 3;
 const MAX_SEEN = 512;
 const DISABLED = 'Geração de imagens indisponível neste worker.';
-const CONSENT = 'Ao confirmar, só a descrição será enviada ao Pollinations, que pode consumir saldo. '
-  + 'A imagem pode ser armazenada e acessada por quem obtiver o link do provedor, mesmo fora da galeria. '
+const CONSENT = 'Ao confirmar, só a descrição será enviada ao Pollinations, que pode consumir saldo. ';
+const REFERENCE_CONSENT = 'Ao confirmar, a descrição e os anexos selecionados serão enviados ao Pollinations, que pode consumir saldo. '
+  + 'Use apenas arte fictícia, sem pessoas reais nem informação privada. ';
+const COMMON_CONSENT = 'A imagem pode ser armazenada e acessada por quem obtiver o link do provedor, mesmo fora da galeria. '
   + 'A resposta aqui é efêmera. Use apenas descrições fictícias, sem dados pessoais, links ou segredos. '
   + 'Esta confirmação expira em 60 segundos. Depois do envio, cancelar aqui pode não interromper a geração ou a cobrança.';
 const REPLIES = {
   disabled: DISABLED,
+  quest_only: 'O piloto exige uma chave configurada para gastar só créditos grátis (Quest Pollen). Nenhuma imagem foi solicitada.',
+  reference: 'Não consegui usar os anexos. Use PNG, JPEG ou WebP de até 2,5 MB cada, anexados neste pedido.',
   auth: 'A credencial de geração está indisponível ou sem permissão.',
   budget: 'O saldo ou orçamento de geração do provedor não é suficiente.',
   refused: 'O provedor recusou esta descrição por sua política de conteúdo.',
@@ -27,14 +32,17 @@ const REPLIES = {
 };
 const snowflake = id => typeof id === 'string' && /^[1-9][0-9]{16,19}$/.test(id);
 
-export function imageCommand() {
+export function imageCommand(references = false) {
   return {
     name: NAME, type: 1, description: 'Gerar uma imagem após confirmar o envio ao Pollinations',
     integration_types: [0], contexts: [1],
     options: [{
       name: 'prompt', type: 3, description: 'Descrição fictícia, sem dados pessoais, links ou segredos',
       required: true, max_length: MAX_PROMPT,
-    }],
+    }, ...(references ? [
+      { name: 'referencia', type: 11, description: 'Imagem fictícia de referência (opcional)' },
+      { name: 'referencia2', type: 11, description: 'Segunda imagem de referência (opcional)' },
+    ] : [])],
   };
 }
 
@@ -79,7 +87,7 @@ export class DiscordImageGeneration {
   async register(applicationId) {
     if (!this.config || !this.ownerId || !snowflake(applicationId) || this.registered === applicationId) return;
     await this.rest.request(`/applications/${applicationId}/commands`, {
-      method: 'POST', maxAttempts: 1, timeoutMs: 2500, body: imageCommand(),
+      method: 'POST', maxAttempts: 1, timeoutMs: 2500, body: imageCommand(this.config.references),
     });
     this.registered = applicationId;
   }
@@ -87,6 +95,7 @@ export class DiscordImageGeneration {
   drop(job) {
     this.pending.delete(job.nonce);
     job.prompt = null;
+    job.references = null;
     clearTimeout(job.expiration);
   }
 
@@ -148,11 +157,20 @@ export class DiscordImageGeneration {
 
   async offer(interaction, who, now, reply) {
     const options = interaction.data.options;
-    const [option] = Array.isArray(options) ? options : [];
-    const prompt = interaction.data.type === 1 && options?.length === 1 && option?.name === 'prompt'
+    const [option, ...attachmentOptions] = Array.isArray(options) ? options : [];
+    const names = attachmentOptions.map(item => item?.name);
+    const prompt = interaction.data.type === 1 && option?.name === 'prompt'
       && option.type === 3 && imagePrompt(option.value);
     if (!prompt) {
       await reply('Envie uma descrição fictícia de até 400 caracteres, sem dados pessoais, links ou segredos.');
+      return;
+    }
+    const references = attachmentOptions.length === 0 ? [] :
+      this.config.references && new Set(names).size === names.length &&
+      names.every(name => ['referencia', 'referencia2'].includes(name)) &&
+      resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel);
+    if (!references) {
+      await reply(REPLIES.reference);
       return;
     }
     if (this.pending.size >= MAX_PENDING || this.recent.has(who.actor) || this.active?.actor === who.actor
@@ -161,14 +179,14 @@ export class DiscordImageGeneration {
       return;
     }
     const nonce = randomBytes(18).toString('hex');
-    const job = { ...who, nonce, prompt, expires: now + WINDOW };
+    const job = { ...who, nonce, prompt, references, expires: now + WINDOW };
     this.pending.set(nonce, job);
     job.expiration = setTimeout(() => this.drop(job), WINDOW);
     job.expiration.unref();
     try {
       await this.callback(interaction, discordDeferredInteractionResponse({ ephemeral: true }));
       const message = await this.edit(interaction, {
-        ...discordInteractionEdit(CONSENT),
+        ...discordInteractionEdit((references.length ? REFERENCE_CONSENT : CONSENT) + COMMON_CONSENT),
         components: [{ type: 1, components: [
           { type: 2, style: 1, label: 'Confirmar envio', custom_id: `${PREFIX}${nonce}:confirm` },
           { type: 2, style: 2, label: 'Cancelar', custom_id: `${PREFIX}${nonce}:cancel` },
@@ -208,7 +226,7 @@ export class DiscordImageGeneration {
 
     // Claim synchronously before the interaction ACK. A duplicate click
     // cannot create a second billable request while this ACK is pending.
-    const prompt = job.prompt;
+    const { prompt, references } = job;
     this.drop(job);
     job.controller = new AbortController();
     this.active = job;
@@ -220,8 +238,17 @@ export class DiscordImageGeneration {
         this.starts.push(started);
         this.recent.set(who.actor, started + WINDOW);
         const deadline = AbortSignal.timeout(this.timeoutMs);
-        image = await generateImage(this.config, prompt,
-          AbortSignal.any([job.controller.signal, deadline]), this.fetchImpl);
+        const signal = AbortSignal.any([job.controller.signal, deadline]);
+        const keyState = this.config.references
+          ? await checkQuestImageKey(this.config, references.length > 0, signal, this.fetchImpl) : 'ok';
+        if (keyState !== 'ok') image = { code: keyState };
+        else if (live() && !signal.aborted) {
+          const prepared = references.length ? await prepareImageReferences(references, signal, this.fetchImpl) : [];
+          // In particular, a failed reference may never become text-only.
+          if (!live() || signal.aborted) image = { code: 'cancelled' };
+          else if (!prepared) image = { code: 'reference' };
+          else image = await generateImage(this.config, prompt, signal, this.fetchImpl, prepared);
+        }
         if (deadline.aborted) image = { code: 'timeout' };
         if (image.code === 'rate') this.providerReadyAt = this.now() + (image.retryAfterMs ?? WINDOW);
       }
