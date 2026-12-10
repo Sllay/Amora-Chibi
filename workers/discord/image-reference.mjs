@@ -12,19 +12,38 @@ const LIMIT = 2_500_000;
 const MAX_REFS = 2;
 const MIME = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp']]);
 const exec = promisify(execFile);
+const MIME_BY_EXT = new Map([['png', 'image/png'], ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'], ['webp', 'image/webp']]);
 
-export function resolveImageReferences(options, resolved, channel) {
+function referenceUrl(item, channel, application) {
+  try { return safeMediaUrl(item, { channel_id: channel }); } catch {}
+  // Interaction uploads can use an ephemeral CDN route instead of a
+  // channel-message attachment. This branch is only for resolved command data.
+  if (typeof item.url !== 'string' || item.url.length > 2048) return null;
+  const url = new URL(item.url);
+  const [, route, scope, id, filename, ...rest] = url.pathname.split('/');
+  if (url.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net'].includes(url.hostname)
+      || url.username || url.password || url.port || url.hash || route !== 'ephemeral-attachments'
+      || !/^[1-9][0-9]{16,19}$/.test(scope ?? '') || (scope !== application && scope !== channel)
+      || id !== item.id || !filename || rest.length) return null;
+  return url.toString();
+}
+
+export function resolveImageReferences(options, resolved, channel, application) {
   if (options.length > MAX_REFS) return null;
   const ids = new Set();
   const references = [];
   for (const option of options) {
-    if (option.type !== 11 || typeof option.value !== 'string' || ids.has(option.value)) return null;
+    if (option.type !== 11 || typeof option.value !== 'string' || !/^[1-9][0-9]{16,19}$/.test(option.value) || ids.has(option.value)) return null;
     const item = Object.hasOwn(resolved ?? {}, option.value) ? resolved[option.value] : null;
-    const mime = String(item?.content_type ?? '').split(';')[0].toLowerCase().trim();
+    const declared = String(item?.content_type ?? '').split(';')[0].toLowerCase().trim();
+    const ext = /\.([a-z]+)$/i.exec(String(item?.filename ?? ''))?.[1]?.toLowerCase();
+    const mime = !declared || declared === 'application/octet-stream' ? MIME_BY_EXT.get(ext) : declared;
     if (!item || item.id !== option.value || !MIME.has(mime)
         || !Number.isSafeInteger(item.size) || item.size < 1 || item.size > LIMIT) return null;
     let url;
-    try { url = safeMediaUrl(item, { channel_id: channel }); } catch { return null; }
+    try { url = referenceUrl(item, channel, application); } catch { return null; }
+    if (!url) return null;
     ids.add(option.value);
     references.push({ url, mime });
   }

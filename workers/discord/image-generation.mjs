@@ -19,7 +19,7 @@ const COMMON_CONSENT = 'A imagem pode ser armazenada e acessada por quem obtiver
 const REPLIES = {
   disabled: DISABLED,
   quest_only: 'O piloto exige uma chave configurada para gastar só créditos grátis (Quest Pollen). Nenhuma imagem foi solicitada.',
-  reference: 'Não consegui usar os anexos. Use PNG, JPEG ou WebP de até 2,5 MB cada, anexados neste pedido.',
+  reference: 'Não consegui baixar ou ler os anexos pelo Discord. Nenhuma imagem foi enviada ao provedor.',
   auth: 'A credencial de geração está indisponível ou sem permissão.',
   budget: 'O saldo ou orçamento de geração do provedor não é suficiente.',
   refused: 'O provedor recusou esta descrição por sua política de conteúdo.',
@@ -168,9 +168,9 @@ export class DiscordImageGeneration {
     const references = attachmentOptions.length === 0 ? [] :
       this.config.references && new Set(names).size === names.length &&
       names.every(name => ['referencia', 'referencia2'].includes(name)) &&
-      resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel);
+      resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel, interaction.application_id);
     if (!references) {
-      await reply(REPLIES.reference);
+      await reply('Não consegui validar os anexos recebidos do Discord. Aceito PNG, JPEG ou WebP de até 2,5 MB no campo de referência. Nenhuma imagem foi enviada ao provedor.');
       return;
     }
     if (this.pending.size >= MAX_PENDING || this.recent.has(who.actor) || this.active?.actor === who.actor
