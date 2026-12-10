@@ -461,3 +461,37 @@ test('reference output strips embedded metadata before transmission', async () =
   const encoded = l.submitted[0].body.image[0].image_url.split(',')[1];
   assert.equal(Buffer.from(encoded, 'base64').includes(text), false);
 });
+
+test('resolved ephemeral PNG without MIME reaches the edit only after owner consent', async () => {
+  const png = Buffer.from(widePng(), 'base64');
+  for (const scope of [APP, ROOM]) {
+    const l = refLab({ cdn: () => new Response(png) });
+    const url = `https://cdn.discordapp.com/ephemeral-attachments/${scope}/${REF}/24%20Sem%20Título.png?ex=fixture`;
+    await l.send(attached(l, [refAttachment(REF, {
+      url, content_type: undefined, filename: '24 Sem Título.PNG', size: png.length,
+    })]));
+    assert.match(l.edits[0].content, /anexos selecionados/);
+    assert.equal(l.lookups.length, 0);
+    await l.send(l.button('confirm'));
+    assert.equal(l.submitted.length, 1);
+    assert.equal(l.submitted[0].body.image.length, 1);
+    assert.doesNotMatch(JSON.stringify(l.submitted[0].body), /discordapp|Título/);
+  }
+});
+
+test('ephemeral reference rejects unrelated scopes, wrong IDs and unexpected MIME or bytes', async () => {
+  for (const [scope, id, content_type] of [[OTHER, REF], [APP, REF2], [APP, REF, 'image/svg+xml']]) {
+    const l = refLab();
+    await l.send(attached(l, [refAttachment(REF, {
+      url: `https://cdn.discordapp.com/ephemeral-attachments/${scope}/${id}/fixture.png`,
+      filename: 'fixture.png', content_type,
+    })]));
+    assert.match(l.interactions.at(-1).data.content, /validar os anexos/);
+    assert.equal(l.lookups.length, 0);
+  }
+  const l = refLab();
+  await l.send(attached(l, [refAttachment(REF, { content_type: undefined, filename: 'not-a-png.png' })]));
+  await l.send(l.button('confirm'));
+  assert.match(l.edits.at(-1).content, /baixar ou ler os anexos/);
+  assert.equal(l.submitted.length, 0);
+});
