@@ -165,12 +165,15 @@ export class DiscordImageGeneration {
       await reply('Envie uma descrição fictícia de até 400 caracteres, sem dados pessoais, links ou segredos.');
       return;
     }
-    const references = attachmentOptions.length === 0 ? [] :
-      this.config.references && new Set(names).size === names.length &&
-      names.every(name => ['referencia', 'referencia2'].includes(name)) &&
-      resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel, interaction.application_id);
-    if (!references) {
-      await reply('Não consegui validar os anexos recebidos do Discord. Aceito PNG, JPEG ou WebP de até 2,5 MB no campo de referência. Nenhuma imagem foi enviada ao provedor.');
+    const selection = attachmentOptions.length === 0 ? { references: [] } :
+      !this.config.references ? { code: 'REF_DISABLED' } :
+      new Set(names).size !== names.length || !names.every(name => ['referencia', 'referencia2'].includes(name))
+        ? { code: 'REF_OPTION' }
+        : resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel, interaction.application_id);
+    const { references, code } = selection;
+    if (code) {
+      this.report('POLLINATIONS_REFERENCE_REJECTED', `code=${code}`);
+      await reply(`Não consegui validar os anexos recebidos do Discord (${code}). Nenhuma imagem foi enviada ao provedor.`);
       return;
     }
     if (this.pending.size >= MAX_PENDING || this.recent.has(who.actor) || this.active?.actor === who.actor

@@ -30,24 +30,30 @@ function referenceUrl(item, channel, application) {
 }
 
 export function resolveImageReferences(options, resolved, channel, application) {
-  if (options.length > MAX_REFS) return null;
+  // Codes are fixed, safe to show in the ephemeral response and write to logs.
+  // Never propagate an exception message or any field from the interaction.
+  const reject = code => ({ code, references: null });
+  if (options.length > MAX_REFS) return reject('REF_COUNT');
   const ids = new Set();
   const references = [];
   for (const option of options) {
-    if (option.type !== 11 || typeof option.value !== 'string' || !/^[1-9][0-9]{16,19}$/.test(option.value) || ids.has(option.value)) return null;
+    if (option.type !== 11 || typeof option.value !== 'string'
+        || !/^[1-9][0-9]{16,19}$/.test(option.value) || ids.has(option.value)) return reject('REF_OPTION');
     const item = Object.hasOwn(resolved ?? {}, option.value) ? resolved[option.value] : null;
+    if (!item || typeof item !== 'object') return reject('REF_MISSING');
+    if (item.id !== option.value) return reject('REF_ID');
     const declared = String(item?.content_type ?? '').split(';')[0].toLowerCase().trim();
     const ext = /\.([a-z]+)$/i.exec(String(item?.filename ?? ''))?.[1]?.toLowerCase();
     const mime = !declared || declared === 'application/octet-stream' ? MIME_BY_EXT.get(ext) : declared;
-    if (!item || item.id !== option.value || !MIME.has(mime)
-        || !Number.isSafeInteger(item.size) || item.size < 1 || item.size > LIMIT) return null;
+    if (!MIME.has(mime)) return reject('REF_TYPE');
+    if (!Number.isSafeInteger(item.size) || item.size < 1 || item.size > LIMIT) return reject('REF_SIZE');
     let url;
-    try { url = referenceUrl(item, channel, application); } catch { return null; }
-    if (!url) return null;
+    try { url = referenceUrl(item, channel, application); } catch { return reject('REF_URL'); }
+    if (!url) return reject('REF_URL');
     ids.add(option.value);
     references.push({ url, mime });
   }
-  return references;
+  return { references, code: null };
 }
 
 async function cleanRaster(bytes, mime, signal) {
