@@ -271,23 +271,90 @@ test('history pages by ID; recent bulk chunks contain 2–100 and age is checked
   assert.equal(new Set(l.deletes.flatMap(d => d.ids)).size, 104);
 });
 
-test('429 retries only after Retry-After, reports absent single items and halts for a longer wait', async () => {
+test('repeated and long 429s wait and retry only the rejected message, keeping receipts disarmed while waiting', async () => {
   const l = lab();
   const xs = [l.message(ROOM, 40 * DAY, 1), l.message(ROOM, 41 * DAY, 2), l.message(ROOM, 42 * DAY, 3)];
   l.history.set(ROOM, xs);
   let count = 0;
+  const advance = l.worker.cleanup.sleep;
+  l.worker.cleanup.sleep = async ms => {
+    assert.equal(l.worker.cleanup.journal.get(APP, ROOM, l.deletes.at(-1).ids[0]), null);
+    await advance(ms);
+  };
   l.controls.onDelete = () => {
     count++;
     if (count === 1) return { status: 429, headers: { 'Retry-After': '1.25' } };
-    if (count === 2) return { status: 404, body: { code: 10008 } };
-    return { status: 429, body: { retry_after: 30 } };
+    if (count === 2) return { status: 429, body: { retry_after: 30 } };
+    if (count === 3) return { status: 404, body: { code: 10008 } };
   };
   await l.invoke('delete');
   await l.press('confirm');
-  assert.deepEqual(l.rate, [1250]);
-  assert.deepEqual(l.deletes.map(d => d.ids[0]), [xs[0].id, xs[0].id, xs[1].id]);
-  assert.match(l.view(), /ausentes=1.*não_tentadas=2/);
+  assert.deepEqual(l.rate, [1250, 30_000]);
+  assert.deepEqual(l.deletes.map(d => d.ids[0]), [xs[0].id, xs[0].id, xs[0].id, xs[1].id, xs[2].id]);
+  assert.match(l.view(), /aceitas=2 ausentes=1.*não_tentadas=0/);
+  assert.ok(l.edits.some(e => e.content.includes('Limpeza em andamento')));
+});
+
+test('one confirmation finishes 400 old messages despite repeated rate limits, without sweeping new messages', async () => {
+  const l = lab();
+  const items = Array.from({ length: 400 }, (_, i) => l.message(ROOM, 30 * DAY, i + 1));
+  l.history.set(ROOM, [...items]);
+  const accepted = [];
+  l.controls.onDelete = ({ ids, bulk }) => {
+    assert.equal(bulk, false);
+    if (accepted.length > 0 && accepted.length % 15 === 0 && l.deletes.at(-2)?.ids[0] !== ids[0]) {
+      return { status: 429, body: { retry_after: 9 } };
+    }
+    accepted.push(ids[0]);
+  };
+  await l.invoke('delete');
+  l.history.get(ROOM).push(l.message(ROOM, 0, 1234));
+  await l.press('confirm');
+  assert.equal(l.rate.length, 26);
+  assert.ok(l.rate.every(ms => ms === 9000));
+  assert.equal(accepted.length, 400);
+  assert.deepEqual(new Set(accepted), new Set(items.map(item => item.id)));
+  assert.match(l.view(), /aceitas=400.*não_tentadas=0/);
+});
+
+test('a retry past the interaction budget stays pending and does not repeat the DELETE', async () => {
+  const l = lab();
+  const xs = [l.message(ROOM, 40 * DAY, 1), l.message(ROOM, 41 * DAY, 2)];
+  l.history.set(ROOM, xs);
+  l.controls.onDelete = () => ({ status: 429, body: { retry_after: 13 * 60 } });
+  await l.invoke('delete');
+  await l.press('confirm');
+  assert.deepEqual(l.rate, []);
+  assert.equal(l.deletes.length, 1);
+  assert.match(l.view(), /aceitas=0.*não_tentadas=2/);
   assert.match(l.view(), /limite de requisições/);
+});
+
+test('retry stops when the actor loses channel access during rate-limit wait', async () => {
+  const l = lab();
+  l.history.set(ROOM, [l.message(ROOM, 40 * DAY, 1)]);
+  l.controls.onDelete = () => ({ status: 429, body: { retry_after: 10 } });
+  const advance = l.worker.cleanup.sleep;
+  l.worker.cleanup.sleep = async ms => {
+    await advance(ms);
+    l.controls.owner = OTHER;
+    l.rooms.get(ROOM).permission_overwrites = [{ id: K, type: 1, allow: '0', deny: String(flags.history) }];
+  };
+  await l.invoke('delete');
+  await l.press('confirm');
+  assert.equal(l.deletes.length, 1);
+  assert.match(l.view(), /não_tentadas=1.*escopo ou permissões mudaram/);
+});
+
+test('bulk candidates are recomputed after a long wait crosses the age boundary', async () => {
+  const l = lab();
+  const xs = [l.message(ROOM, 14 * DAY - 62_000, 1), l.message(ROOM, 14 * DAY - 63_000, 2)];
+  l.history.set(ROOM, xs);
+  l.controls.onDelete = ({ bulk }) => bulk ? { status: 429, body: { retry_after: 10 } } : null;
+  await l.invoke('delete');
+  await l.press('confirm');
+  assert.deepEqual(l.deletes.map(d => d.bulk), [true, false, false]);
+  assert.match(l.view(), /aceitas=2.*não_tentadas=0/);
 });
 
 test('bulk Gateway event arriving before REST completion is isolated; unrelated deletions follow normal routing', async () => {

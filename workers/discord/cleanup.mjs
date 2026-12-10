@@ -10,6 +10,9 @@ const PREVIEW_TTL = 60_000;
 const INTERACTION_REPLAY_TTL = 15 * 60_000;
 const MAX_MESSAGES = 500;
 const MAX_PAGES = 8;
+// Keep the final private edit comfortably inside the 15-minute interaction window.
+const EXECUTION_WINDOW = 12 * 60_000;
+const EXECUTION_REQUESTS = 2_000;
 // The documented deletable types. Future/unknown types and thread starters stay untouched.
 const DELETABLE = new Set([0, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18,
   19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 31, 32, 36, 37, 38, 39, 44, 46]);
@@ -110,12 +113,21 @@ export class DiscordCleanup {
     }
   }
 
-  io(deadline, current) {
-    let budget = 320;
-    return async (path, options = {}) => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+  io(deadline, current, { continuing = false } = {}) {
+    let budget = continuing ? EXECUTION_REQUESTS : 320;
+    const limited = () => Object.assign(new Error('COOLDOWN'), { status: 429 });
+    const waitForCooldown = async () => {
+      if (!current() || budget <= 0 || this.now() >= deadline) throw new Error('WORK_LIMIT');
+      while (this.cooldownUntil > this.now()) {
+        if (!continuing || this.cooldownUntil >= deadline) throw limited();
+        await this.sleep(this.cooldownUntil - this.now());
+        if (!current() || this.now() >= deadline) throw new Error('WORK_LIMIT');
+      }
+    };
+    const request = async (path, options = {}) => {
+      for (let attempt = 0; continuing || attempt < 2; attempt++) {
+        await waitForCooldown();
         if (!current() || budget-- <= 0 || this.now() >= deadline) throw new Error('WORK_LIMIT');
-        if (this.cooldownUntil > this.now()) throw Object.assign(new Error('COOLDOWN'), { status: 429 });
         try {
           return await this.rest.request(path, {
             ...options, maxAttempts: 1, timeoutMs: Math.min(4000, deadline - this.now()),
@@ -123,12 +135,20 @@ export class DiscordCleanup {
         } catch (error) {
           if (error?.status !== 429) throw error;
           const delay = Number.isFinite(error.retryAfterMs) ? Math.max(250, Math.ceil(error.retryAfterMs)) : 1000;
-          this.cooldownUntil = this.now() + delay;
-          if (attempt || delay > 8000 || this.cooldownUntil >= deadline) throw error;
-          await this.sleep(delay);
+          this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + delay);
+          // On a rejected write, release the durable reservation before waiting.
+          // Only the execution loop may retry it, after rechecking scope and age.
+          if (continuing) {
+            if (options.method && options.method !== 'GET') throw error;
+          } else {
+            if (attempt || delay > 8000 || this.cooldownUntil >= deadline) throw error;
+            await this.sleep(delay);
+          }
         }
       }
     };
+    request.waitForCooldown = waitForCooldown;
+    return request;
   }
 
   callback(interaction, type, data) {
@@ -227,6 +247,8 @@ export class DiscordCleanup {
         this.report('CLEANUP_CANCELLED');
         return;
       }
+      await this.edit(interaction, 'Limpeza em andamento, só para as mensagens da prévia. '
+        + 'Se o Discord limitar as requisições, vou aguardar e continuar.').catch(() => {});
       const result = await this.execute(preview, current);
       const { accepted, absent, denied, failed, uncertain, unattempted } = result;
       const summary = `aceitas=${accepted} ausentes=${absent} permissão=${denied} falhas=${failed} incertas=${uncertain} não_tentadas=${unattempted}`;
@@ -334,7 +356,7 @@ export class DiscordCleanup {
     const { scope, found, botId, applicationId } = preview;
     const result = { accepted: 0, absent: 0, denied: 0, failed: 0, uncertain: 0,
       unattempted: found.count, gaps: new Set() };
-    const request = this.io(this.now() + 85_000, current);
+    const request = this.io(this.now() + EXECUTION_WINDOW, current, { continuing: true });
     let context;
     try {
       context = await openScope(request, scope, botId);
@@ -350,8 +372,21 @@ export class DiscordCleanup {
         continue;
       }
       const pending = [...ids];
+      let recheck = false;
       while (pending.length) {
-        // Recompute at execution, with margin for travel and a bounded 429 wait.
+        try {
+          await request.waitForCooldown();
+          if (recheck) {
+            context = await openScope(request, scope, botId);
+            if (!await mayDeleteIn(request, scope, channelId, context)) throw new Error('SCOPE_CHANGED');
+            recheck = false;
+          }
+        } catch (error) {
+          result.gaps.add(error?.status === 429 ? 'limite de requisições'
+            : error?.message === 'WORK_LIMIT' ? 'limite de trabalho' : 'escopo ou permissões mudaram');
+          return result;
+        }
+        // Recompute after rate-limit waits so old messages never enter a bulk request.
         const threshold = this.now() - 14 * DAY + 60_000;
         const recent = scope.guildId ? pending.filter(id => createdAt(id) > threshold).slice(0, 100) : [];
         const bulk = recent.length >= 2;
@@ -365,8 +400,12 @@ export class DiscordCleanup {
               ? 'seleção já registrada; não foi repetida' : 'registro durável indisponível');
             return result;
           }
-          if (error?.status === 429 || ['WORK_LIMIT', 'RECEIPT_CAPACITY'].includes(error?.message)) {
-            result.gaps.add(error?.status === 429 ? 'limite de requisições' : 'limite de trabalho');
+          if (error?.status === 429) {
+            recheck = true;
+            continue;
+          }
+          if (['WORK_LIMIT', 'RECEIPT_CAPACITY'].includes(error?.message)) {
+            result.gaps.add('limite de trabalho');
             return result;
           }
           if (error?.code === 'RECEIPT_OUTCOME_UNCERTAIN') {

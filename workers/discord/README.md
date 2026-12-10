@@ -577,15 +577,22 @@ proprietário jamais autoriza outra conta. Itens inacessíveis ou sem
 enumeração confiável aparecem como cobertura parcial.
 
 A operação tem limites de 96 canais/tópicos, 500 mensagens selecionadas,
-oito páginas de histórico por canal, quatro páginas por listagem de
-tópicos arquivados, 320 requisições por fase e prazos de 35 s para leitura
-e 85 s para execução. Mensagens protegidas, iniciais de tópicos e tipos
-desconhecidos ficam fora. A operação preserva a configuração dos canais
-e o estado de arquivamento. O worker usa DELETE individual para mensagens
-antigas e da DM e lotes de 2–100 quando a antiguidade permite. Resultados
-de lote indicam IDs aceitos pela API. Não confirmam remoção individual.
-Após um 429, o worker aguarda o tempo informado se ele couber no prazo e
-no limite de espera de 8 segundos. Respostas ambíguas ficam como incertas.
+oito páginas de histórico por canal e quatro páginas por listagem de
+tópicos arquivados. A leitura da prévia tem 320 requisições e 35 s; a
+execução confirmada tem 2.000 requisições e 12 minutos para ainda poder
+entregar o resultado pela interação do Discord. Mensagens protegidas,
+iniciais de tópicos e tipos desconhecidos ficam fora. O worker usa DELETE
+individual para mensagens antigas e da DM e lotes de 2–100 quando a
+antiguidade permite. Lotes aceitos não confirmam remoção individual.
+
+Durante a execução, um 429 pausa o lote pelo tempo indicado pelo Discord.
+Ao retomar, o worker confere o acesso de novo e recalcula a idade para
+não aplicar bulk-delete a mensagens antigas. Só repete envios rejeitados
+explicitamente por 429. Respostas ambíguas ficam como incertas e não são
+reenviadas. Se o tempo indicado não couber no prazo, se a conexão cair
+ou se as permissões mudarem, a execução informa a cobertura parcial e
+não pesquisa novos IDs nem continua após reinício. A prévia mantém o
+limite de espera de 8 s e não inicia nenhuma exclusão.
 
 O endpoint de histórico do Discord retorna objetos completos. O worker
 seleciona apenas pelos metadados de autoria, tipo, vínculo e snowflake.
