@@ -495,3 +495,31 @@ test('ephemeral reference rejects unrelated scopes, wrong IDs and unexpected MIM
   assert.match(l.edits.at(-1).content, /baixar ou ler os anexos/);
   assert.equal(l.submitted.length, 0);
 });
+
+test('reference rejection codes distinguish Discord metadata failures without leaking it', async () => {
+  const privateValue = 'PRIVATE_SIGNED_VALUE';
+  const valid = () => refAttachment(REF, { filename: 'PRIVATE_FILENAME.png' });
+  for (const [code, mutate] of [
+    ['REF_DISABLED', () => {}],
+    ['REF_OPTION', d => { d.options[1].type = 3; d.options[1].value = privateValue; }],
+    ['REF_MISSING', d => { delete d.resolved.attachments[REF]; }],
+    ['REF_ID', d => { d.resolved.attachments[REF].id = REF2; }],
+    ['REF_TYPE', d => { d.resolved.attachments[REF].content_type = `image/${privateValue}`; }],
+    ['REF_SIZE', d => { d.resolved.attachments[REF].size = 2_500_001; }],
+    ['REF_URL', d => { d.resolved.attachments[REF].url = `https://example.invalid/${privateValue}`; }],
+  ]) {
+    const l = refLab({ enabled: code !== 'REF_DISABLED' });
+    const diagnostics = [];
+    l.worker.imageGeneration.report = (...args) => diagnostics.push(args);
+    const packet = attached(l, [valid()]);
+    mutate(packet.data);
+    await l.send(packet);
+    assert.deepEqual(diagnostics, [['POLLINATIONS_REFERENCE_REJECTED', `code=${code}`]]);
+    assert.match(l.interactions.at(-1).data.content, new RegExp(code));
+    assert.equal(l.interactions.at(-1).data.flags, 64);
+    assert.doesNotMatch(JSON.stringify([diagnostics, l.interactions]), /PRIVATE_|fixture_token|2_500_001/);
+    assert.deepEqual(l.lookups, []);
+    assert.equal(l.submitted.length, 0);
+    assert.equal(l.edits.length, 0);
+  }
+});
