@@ -15,18 +15,37 @@ const exec = promisify(execFile);
 const MIME_BY_EXT = new Map([['png', 'image/png'], ['jpg', 'image/jpeg'],
   ['jpeg', 'image/jpeg'], ['webp', 'image/webp']]);
 
-function referenceUrl(item, channel, application) {
-  try { return safeMediaUrl(item, { channel_id: channel }); } catch {}
+function hasDiscordSignature(url) {
+  const fields = [...url.searchParams.entries()];
+  const lengths = new Map([['ex', 8], ['is', 8], ['hm', 64]]);
+  return fields.length === lengths.size && new Set(fields.map(([name]) => name)).size === fields.length
+    && fields.every(([name, value]) => lengths.get(name) === value.length && /^[0-9a-f]+$/i.test(value));
+}
+
+function checkReferenceUrl(item, channel, application, field) {
+  try { return { url: safeMediaUrl(item, { channel_id: channel }, field) }; } catch {}
   // Interaction uploads can use an ephemeral CDN route instead of a
   // channel-message attachment. This branch is only for resolved command data.
-  if (typeof item.url !== 'string' || item.url.length > 2048) return null;
-  const url = new URL(item.url);
+  const raw = item[field];
+  if (typeof raw !== 'string' || raw.length > 2048) return { reason: 'MISSING_OR_LENGTH' };
+  let url;
+  try { url = new URL(raw); } catch { return { reason: 'MALFORMED' }; }
   const [, route, scope, id, filename, ...rest] = url.pathname.split('/');
   if (url.protocol !== 'https:' || !['cdn.discordapp.com', 'media.discordapp.net'].includes(url.hostname)
-      || url.username || url.password || url.port || url.hash || route !== 'ephemeral-attachments'
-      || !/^[1-9][0-9]{16,19}$/.test(scope ?? '') || (scope !== application && scope !== channel)
-      || id !== item.id || !filename || rest.length) return null;
-  return url.toString();
+      || url.username || url.password || url.port || url.hash) return { reason: 'ORIGIN' };
+  if (!['attachments', 'ephemeral-attachments'].includes(route)
+      || !/^[1-9][0-9]{16,19}$/.test(scope ?? '') || !filename || rest.length
+      || /%2f|%5c/i.test(filename)) return { reason: 'PATH' };
+  if (id !== item.id) return { reason: 'ATTACHMENT_ID' };
+  if (route === 'attachments') return { reason: 'CHANNEL' };
+  // For Discord-marked ephemeral uploads the first path segment is a CDN
+  // scope, not a documented channel ID. Accept it only from the attachment
+  // resolved by Discord and only with the bounded signed CDN envelope.
+  if (scope !== application && scope !== channel) {
+    if (item.ephemeral !== true) return { reason: 'EPHEMERAL_FLAG' };
+    if (!hasDiscordSignature(url)) return { reason: 'EPHEMERAL_SIGNATURE' };
+  }
+  return { url: url.toString() };
 }
 
 export function resolveImageReferences(options, resolved, channel, application) {
@@ -47,9 +66,10 @@ export function resolveImageReferences(options, resolved, channel, application) 
     const mime = !declared || declared === 'application/octet-stream' ? MIME_BY_EXT.get(ext) : declared;
     if (!MIME.has(mime)) return reject('REF_TYPE');
     if (!Number.isSafeInteger(item.size) || item.size < 1 || item.size > LIMIT) return reject('REF_SIZE');
-    let url;
-    try { url = referenceUrl(item, channel, application); } catch { return reject('REF_URL'); }
-    if (!url) return reject('REF_URL');
+    const primary = checkReferenceUrl(item, channel, application, 'url');
+    const proxy = primary.url ? null : checkReferenceUrl(item, channel, application, 'proxy_url');
+    const url = primary.url ?? proxy?.url;
+    if (!url) return { ...reject('REF_URL'), urlReasons: [primary.reason, proxy.reason] };
     ids.add(option.value);
     references.push({ url, mime });
   }

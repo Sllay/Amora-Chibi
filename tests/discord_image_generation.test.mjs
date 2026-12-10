@@ -348,7 +348,7 @@ function refLab({ key = FREE_KEY, cdn, provider, enabled = true } = {}) {
       assert.equal(options.headers.Authorization, 'Bearer sk_fixture_not_a_real_key');
       return Response.json(key);
     }
-    assert.equal(new URL(url).hostname, 'cdn.discordapp.com');
+    assert.ok(['cdn.discordapp.com', 'media.discordapp.net'].includes(new URL(url).hostname));
     assert.equal(options.headers, undefined);
     return cdn ? cdn() : new Response(Buffer.from(JPEG, 'base64'), { headers: { 'Content-Type': 'image/jpeg' } });
   } });
@@ -496,6 +496,48 @@ test('ephemeral reference rejects unrelated scopes, wrong IDs and unexpected MIM
   assert.equal(l.submitted.length, 0);
 });
 
+const signedCdnQuery = `ex=68dc7ce1&is=68db2b61&hm=${'ab'.repeat(32)}&`;
+
+test('ephemeral CDN scope need not equal DM or application, and the native proxy can supply the same attachment', async () => {
+  const png = Buffer.from(widePng(), 'base64');
+  const path = `/ephemeral-attachments/${OTHER}/${REF}/24%20Arte.png?${signedCdnQuery}`;
+  const primary = 'https://cdn.discordapp.com' + path;
+  const proxy = 'https://media.discordapp.net' + path;
+  for (const [url, proxy_url, expected] of [[primary, proxy, primary], [undefined, proxy, proxy]]) {
+    const l = refLab({ cdn: () => new Response(png) });
+    await l.send(attached(l, [refAttachment(REF, {
+      url, proxy_url, ephemeral: true, filename: '24 Arte.png', content_type: 'image/png', size: png.length,
+    })]));
+    assert.match(l.edits[0].content, /anexos selecionados/);
+    assert.deepEqual(l.lookups, []);
+    await l.send(l.button('confirm'));
+    assert.equal(l.lookups[1], expected);
+    assert.equal(l.submitted.length, 1);
+    assert.match(l.submitted[0].url, /\/images\/edits$/);
+    assert.doesNotMatch(JSON.stringify(l.submitted[0].body), /discordapp|24%20Arte/);
+  }
+});
+
+test('media proxy cannot substitute another attachment, conversation, origin or unsigned opaque scope', async () => {
+  const origin = 'https://media.discordapp.net';
+  const cases = [
+    [origin, `/attachments/${OTHER}/${REF}/a.png`, 'CHANNEL'],
+    [origin, `/ephemeral-attachments/${OTHER}/${REF2}/a.png?${signedCdnQuery}`, 'ATTACHMENT_ID'],
+    [origin, `/ephemeral-attachments/${OTHER}/${REF}/a.png`, 'EPHEMERAL_SIGNATURE'],
+    [origin, `/ephemeral-attachments/${OTHER}/${REF}/a.png?${signedCdnQuery}ex=deadbeef`, 'EPHEMERAL_SIGNATURE'],
+    ['https://example.invalid', `/ephemeral-attachments/${OTHER}/${REF}/a.png?${signedCdnQuery}`, 'ORIGIN'],
+  ];
+  for (const [host, path, reason] of cases) {
+    const l = refLab();
+    const diagnostics = [];
+    l.worker.imageGeneration.report = (...args) => diagnostics.push(args);
+    await l.send(attached(l, [refAttachment(REF, { url: undefined, proxy_url: host + path, ephemeral: true })]));
+    assert.match(l.interactions.at(-1).data.content, /REF_URL/);
+    assert.deepEqual(l.lookups, []);
+    assert.deepEqual(diagnostics.at(-1), ['POLLINATIONS_REFERENCE_URL_DETAIL', `primary=MISSING_OR_LENGTH proxy=${reason}`]);
+  }
+});
+
 test('reference rejection codes distinguish Discord metadata failures without leaking it', async () => {
   const privateValue = 'PRIVATE_SIGNED_VALUE';
   const valid = () => refAttachment(REF, { filename: 'PRIVATE_FILENAME.png' });
@@ -514,7 +556,10 @@ test('reference rejection codes distinguish Discord metadata failures without le
     const packet = attached(l, [valid()]);
     mutate(packet.data);
     await l.send(packet);
-    assert.deepEqual(diagnostics, [['POLLINATIONS_REFERENCE_REJECTED', `code=${code}`]]);
+    assert.deepEqual(diagnostics, [
+      ['POLLINATIONS_REFERENCE_REJECTED', `code=${code}`],
+      ...(code === 'REF_URL' ? [['POLLINATIONS_REFERENCE_URL_DETAIL', 'primary=ORIGIN proxy=MISSING_OR_LENGTH']] : []),
+    ]);
     assert.match(l.interactions.at(-1).data.content, new RegExp(code));
     assert.equal(l.interactions.at(-1).data.flags, 64);
     assert.doesNotMatch(JSON.stringify([diagnostics, l.interactions]), /PRIVATE_|fixture_token|2_500_001/);
