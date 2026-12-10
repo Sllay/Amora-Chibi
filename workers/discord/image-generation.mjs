@@ -170,9 +170,12 @@ export class DiscordImageGeneration {
       new Set(names).size !== names.length || !names.every(name => ['referencia', 'referencia2'].includes(name))
         ? { code: 'REF_OPTION' }
         : resolveImageReferences(attachmentOptions, interaction.data.resolved?.attachments, who.channel, interaction.application_id);
-    const { references, code } = selection;
+    const { references, code, urlReasons } = selection;
     if (code) {
       this.report('POLLINATIONS_REFERENCE_REJECTED', `code=${code}`);
+      if (urlReasons) {
+        this.report('POLLINATIONS_REFERENCE_URL_DETAIL', `primary=${urlReasons[0]} proxy=${urlReasons[1]}`);
+      }
       await reply(`Não consegui validar os anexos recebidos do Discord (${code}). Nenhuma imagem foi enviada ao provedor.`);
       return;
     }
