@@ -97,7 +97,8 @@ def main():
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     with TemporaryDirectory(prefix="rpg-browser-") as directory:
-        child = launch(Path(directory, "isolated"), PILOT_PORT, gateway=False)
+        child = launch(Path(directory, "isolated"), PILOT_PORT, gateway=False,
+                       persistence_endpoint=os.getenv("AMORA_RPG_TEST_PG_ENDPOINT"))
         gateway = None
         try:
             ready(child, f"http://127.0.0.1:{PILOT_PORT}")

@@ -19,7 +19,7 @@ PIN = "005127"  # fixture only
 PILOT_PORT = 18765
 ENTRY = "/v1/operator/rpg-pilot/v1/web/utterance"
 
-def launch(home, port, *, gateway):
+def launch(home, port, *, gateway, persistence_endpoint=None):
     env = {k: os.environ[k] for k in ("PATH", "PYTHONPATH") if k in os.environ}
     env.update(HOME=str(home), AMORA_HOME=str(home), AMORA_WEB_ROOT=str(Path("web").absolute()),
                AMORA_SECRET_LOCAL_API_TOKEN=ADMIN if gateway else PILOT,
@@ -31,6 +31,12 @@ def launch(home, port, *, gateway):
         env.update(AMORA_CONTINUITY_LOCAL_V1="1", AMORA_CONTINUITY_WEB_V1="1",
                    AMORA_RPG_PILOT_TABLE_CHILD="1",
                    AMORA_CONTINUITY_PROVIDER_V1="1", AMORA_SECRET_INFERWAY_API_KEY="synthetic-only-never-remote")
+    if persistence_endpoint and not gateway:
+        from amora.continuity.postgres import PostgresJournal
+        PostgresJournal(persistence_endpoint)  # reject external endpoints before spawn
+        env.update(AMORA_CONTINUITY_JOURNAL_POSTGRES_LAB="1",
+                   AMORA_RPG_TABLE_POSTGRES_LAB="1",
+                   AMORA_CONTINUITY_JOURNAL_ENDPOINT=persistence_endpoint)
     code = r"""
 import asyncio, os, json, httpx, uvicorn
 from amora.app import AmoraCore

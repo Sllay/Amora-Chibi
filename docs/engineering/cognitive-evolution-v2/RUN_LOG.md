@@ -813,3 +813,11 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   As fixtures cobrem texto sem vocativo, flag desligada, ausência de
   consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
   Python com dados sintéticos.
+
+## 2026-12-12 — ensaio isolado RPG/PostgreSQL e recibos (fora de C2)
+
+Base 77816771; checkout separado, preservando C1. Escopo: journal migrations reais,
+mesa privada com revisão/idempotência e recibos Core-only. Flags default-off;
+PostgreSQL 18.7 descartável, Discord/provider simulados. Plano, erros, comandos,
+limites e resultados em `../AMORA_PG_PERSISTENCE_VALIDATION.md`.
+Não é promoção de RUN, certificação de host nem captura da mesa viva em produção.

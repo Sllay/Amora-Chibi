@@ -899,6 +899,7 @@ function init() {
     message('scene-status', form ? 'Registrando seu turno…' : 'O mestre e o elenco estão preparando o próximo trecho…');
     const remote = $('remote').checked;
     const result = await request(`${activePath()}/turn`, 'POST', {
+      request_id: crypto.randomUUID(),
       text: content, speaker_id: form ? formVal(form, 'speaker_id') || null : null,
       kind: form ? formVal(form, 'kind') : 'direction',
       remote_processing_allowed: remote, auto: !form || (remote && aiCount() > 0),

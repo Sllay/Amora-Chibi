@@ -1,7 +1,7 @@
-"""Ephemeral RPG table for the owner-only loopback pilot.
+"""Owner-only loopback RPG table, ephemeral unless persistence is opted in.
 
-No disk, Discord, or production memory writes. The gateway grants only bounded
-operations; scoped master-provided fiction is the only remote model input.
+No Discord or personal-memory writes. Scoped master-provided fiction is the only
+remote model input. Optional persistence remains confined to the synthetic lab.
 """
 from __future__ import annotations
 
@@ -79,6 +79,7 @@ class TurnIn(Input):
     remote_processing_allowed: bool = False
     auto: bool = False
     scene_director: bool = False
+    request_id: UUID | None = None
 
 
 @dataclass
@@ -93,6 +94,9 @@ class Campaign:
     cursor: int = 0
     archive: TableArchive = field(default_factory=TableArchive)
     world: table_world.World = field(default_factory=table_world.World)
+
+    requests: dict = field(default_factory=dict)
+    checkpoint: object = field(default=None, repr=False, compare=False)
 
     def view(self):
         # An inactive scene must not lose its place in the UI when another
@@ -111,8 +115,25 @@ class Table:
         self.core = core
         self.campaigns: dict[str, Campaign] = {}
         self.lock = asyncio.Lock()
+        self.durable = False
+        pg_enabled = os.getenv("AMORA_RPG_TABLE_POSTGRES_LAB") == "1"
+        sqlite_return = os.getenv("AMORA_RPG_TABLE_SQLITE_RETURN_V1") == "1"
+        if pg_enabled and sqlite_return:
+            raise ValueError("RPG_TABLE_MULTIPLE_BACKENDS_DENIED")
+        if pg_enabled or sqlite_return:
+            from .persistence_lab import PersistenceLab
+            from .table_persistence import DurableTableLock, SQLiteTableReturn
+            if pg_enabled:
+                backend = PersistenceLab(os.getenv("AMORA_CONTINUITY_JOURNAL_ENDPOINT", ""))
+                backend.migrate()
+            else:
+                backend = SQLiteTableReturn(os.getenv("AMORA_RPG_TABLE_RETURN_PATH", ""))
+            self.lock = DurableTableLock(self, backend, Campaign)
+            self.durable = True
 
     def prune(self):
+        if self.durable:
+            return
         now = time.monotonic()
         self.campaigns = {k: c for k, c in self.campaigns.items() if now - c.last < IDLE_SECONDS}
 
@@ -204,6 +225,8 @@ def _append(campaign, speaker, kind, text, *, origin="human"):
     campaign.archive.record(row)
     campaign.transcript.append(row)
     campaign.transcript[:] = campaign.transcript[-180:]
+    if campaign.checkpoint:
+        campaign.checkpoint()
     return row
 
 
@@ -239,7 +262,7 @@ def _model_scope(campaign, actor):
     return visible_turns, places[-10:], links[-12:]
 
 
-async def _turn(campaign, data, core, actor_errors, round_cast):
+def _turn_preflight(campaign, data):
     speaker_id = str(data.speaker_id) if data.speaker_id else None
     speaker = campaign.characters.get(speaker_id) if speaker_id else None
     if speaker_id and not speaker:
@@ -250,6 +273,14 @@ async def _turn(campaign, data, core, actor_errors, round_cast):
         raise HTTPException(422, "RPG_TABLE_TURN_TEXT_REQUIRED")
     _safe(data.text)
     campaign.archive.reserve_turn(text=data.text, automated=data.auto and data.remote_processing_allowed)
+    if speaker and data.text and data.kind == "direction":
+        raise HTTPException(422, "RPG_TABLE_USE_CHARACTER_ACTION_OR_DIALOGUE")
+    return speaker
+
+
+async def _turn(campaign, data, core, actor_errors, round_cast):
+    speaker_id = str(data.speaker_id) if data.speaker_id else None
+    speaker = _turn_preflight(campaign, data)
     warnings = []
     if data.text:
         kind = data.kind if speaker or data.kind == "direction" else "direction"
@@ -360,6 +391,7 @@ def register_rpg_table(app, core):
     if os.getenv("AMORA_MODE", "local") != "local" or os.getenv("AMORA_RPG_PILOT_TABLE_CHILD") != "1":
         return
     table = Table(core)
+    app.state.rpg_table = table
     async def child_admin(request: Request):
         if getattr(request.state, "security_role", None) != "admin":
             raise HTTPException(403, "RPG_TABLE_INTERNAL_ONLY")
@@ -368,8 +400,9 @@ def register_rpg_table(app, core):
 
     @app.get(ROOT, dependencies=guard, include_in_schema=False)
     async def list_campaigns():
-        table.prune()
-        return {"campaigns": [{"id": row.id, "name": row.name} for row in table.campaigns.values()]}
+        async with table.lock:
+            table.prune()
+            return {"campaigns": [{"id": row.id, "name": row.name} for row in table.campaigns.values()]}
 
     @app.post(ROOT, dependencies=guard, include_in_schema=False)
     async def create_campaign(data: CampaignIn):
@@ -382,6 +415,8 @@ def register_rpg_table(app, core):
             campaign = Campaign(id, data.name, time.monotonic(), {}, {}, {}, [])
             if data.world_preset == table_world.PRESET:
                 table_world.apply_city(campaign, add_place=_place, add_link=_link)
+            if table.durable:
+                campaign.checkpoint = table.lock.checkpoint
             table.campaigns[id] = campaign
             return {"campaign": campaign.view()}
 
@@ -441,6 +476,26 @@ def register_rpg_table(app, core):
     async def submit_turn(id: UUID, data: TurnIn):
         async with table.lock:
             r = table.campaign(id)
+            request_key = str(data.request_id) if data.request_id else None
+            from .persistence_lab import digest
+            request_hash = digest(data.model_dump(mode="json"))
+            if table.durable:
+                if request_key is None:
+                    raise HTTPException(422, "RPG_TABLE_REQUEST_ID_REQUIRED")
+                previous = r.requests.get(request_key)
+                if previous:
+                    if previous["hash"] != request_hash:
+                        raise HTTPException(409, "RPG_TABLE_REQUEST_CONFLICT")
+                    if previous["state"] != "complete":
+                        raise HTTPException(409, "RPG_TABLE_TURN_PENDING_REVIEW")
+                    return {"campaign":r.view(), **previous["outcome"]}
+                if any(x["state"] == "pending" for x in r.requests.values()):
+                    raise HTTPException(409, "RPG_TABLE_TURN_PENDING_REVIEW")
+                if len(r.requests) >= 2000:
+                    raise HTTPException(409, "RPG_TABLE_REQUEST_LIMIT")
+                _turn_preflight(r, data)
+                r.requests[request_key] = {"hash":request_hash, "state":"pending"}
+                r.checkpoint()
             actor_errors, round_cast = [], []
             started = time.monotonic()
             warnings = await _turn(r, data, core, actor_errors, round_cast)
@@ -450,5 +505,25 @@ def register_rpg_table(app, core):
                 round((time.monotonic() - started) * 1000),
                 sum(entry["status"] == "recorded" for entry in round_cast), len(actor_errors),
             )
-            return {"campaign": r.view(), "warnings": warnings, "actor_errors": actor_errors,
-                    "round_cast": round_cast}
+            result = {"campaign": r.view(), "warnings": warnings, "actor_errors": actor_errors,
+                      "round_cast": round_cast}
+            if table.durable:
+                r.requests[request_key] = {"hash":request_hash, "state":"complete",
+                                           "outcome":{k:v for k,v in result.items() if k != "campaign"}}
+            return result
+
+
+    @app.post(ROOT + "/{id}/turns/{request_id}/abandon", dependencies=guard, include_in_schema=False)
+    async def abandon_interrupted_turn(id: UUID, request_id: UUID):
+        # Explicit authenticated review, never an automatic retry of generation.
+        async with table.lock:
+            if not table.durable:
+                raise HTTPException(404, "RPG_TABLE_RECOVERY_DISABLED")
+            r = table.campaign(id)
+            prior = r.requests.get(str(request_id))
+            if prior is None:
+                raise HTTPException(404, "RPG_TABLE_REQUEST_NOT_FOUND")
+            if prior["state"] == "pending":
+                prior.update(state="complete", outcome={"warnings":["RPG_TABLE_INTERRUPTED_REVIEWED"],
+                                                      "actor_errors":[], "round_cast":[]})
+            return {"campaign":r.view(), **prior["outcome"]}

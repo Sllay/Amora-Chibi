@@ -181,6 +181,11 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
         if settings.cloud and len(messaging_service_token.encode()) < 32:
             raise ValueError("cloud messaging service token must contain at least 32 bytes")
 
+    cleanup_service_token = os.getenv("AMORA_CLEANUP_INTERNAL_TOKEN", "") if os.getenv("AMORA_CLEANUP_POSTGRES_LAB") == "1" else ""
+    if cleanup_service_token and any(token_equal(cleanup_service_token, other) for other in
+                                     (expected_token(), messaging_service_token, voice_service_token) if other):
+        raise ValueError("cleanup service token must be distinct")
+
     def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
         if getattr(request.state, "security_role", None) in {"admin", "web", "avatar", "operator", "messaging"}:
             return
@@ -242,6 +247,8 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
     register_memory_routes(app, core, require_auth)
     from amora.continuity.routes import register_continuity_routes
     register_continuity_routes(app, core, require_auth)
+    from amora.continuity.receipt_routes import register_receipt_lab
+    register_receipt_lab(app)
     from amora.continuity.pilot_gateway import register_pilot_gateway
     from amora.continuity.privacy import safe_metadata
     def table_reference(template):
@@ -590,6 +597,9 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
         path = scope["path"]
         method = scope["method"]
         import re
+        if role == "cleanup":
+            return method == "POST" and bool(re.fullmatch(
+                r"/v1/internal/cleanup/[a-f0-9]{64}/(?:reserve|settle|lookup)", path))
         if role == "messaging":
             return path.startswith("/v1/messaging/worker/") and method in {"GET", "POST"}
         if role == "operator":
@@ -642,6 +652,8 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
         return JSONResponse({"detail": "internal error"}, status_code=500)
 
     def authenticate(supplied: str):
+        if cleanup_service_token and token_equal(supplied, cleanup_service_token):
+            return "cleanup"
         if messaging_service_token and token_equal(supplied, messaging_service_token):
             return "messaging"
         return (

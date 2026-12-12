@@ -23,7 +23,7 @@ _TABLE_CAMPAIGN = rf"{_TABLE}/{_ID}"
 _TABLE_ACTORS = rf"{_TABLE_CAMPAIGN}/characters"
 _ALLOWED = {
     "GET": rf"(?:{_CHARACTER}/decisions|{_TABLE}|{_TABLE_CAMPAIGN}(?:/export)?)",
-    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn|scenes))",
+    "POST": rf"(?:/v1/web/utterance|{_CAMPAIGN}/evidence|{_CHARACTER}/(?:recall|open|drafts/{_ID}/accept)|{_TABLE}|{_TABLE_REFERENCE}|{_TABLE_CAMPAIGN}/(?:characters|places|links|turn|scenes|turns/{_ID}/abandon))",
     "PUT": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_ACTORS}/{_ID}|{_TABLE_CAMPAIGN}/(?:active-scene|world))",
     "DELETE": rf"(?:{_CHARACTER}/compact/{_ID}|{_TABLE_CAMPAIGN})",
 }
