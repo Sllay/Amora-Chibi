@@ -418,3 +418,82 @@ def test_operator_cli_is_core_only_counts_and_private_new_rollback(store,tmp_pat
     run('export','--namespace',NS,'--file',str(export))
     run('rollback-sqlite','--namespace',NS,'--file',str(export),'--output',str(output))
     assert read_sqlite(output)==read_sqlite(source)
+
+
+def test_gateway_bulk_20_uses_one_lookup_and_one_parameterized_receipt_select(core_app,store,monkeypatch):
+    import hashlib
+    import socket
+    import subprocess
+    import threading
+    import time
+    from datetime import timedelta
+    import uvicorn
+    from amora.api import create_api
+    import amora.messaging.cleanup_receipt_routes as routes
+    core,_=core_app
+    app_id,channel='111111111111111111','222222222222222222'
+    ids=[str(444444444444444440+i) for i in range(20)]
+    keys=[hashlib.sha256(json.dumps([app_id,'primary',channel,id],separators=(',',':')).encode()).hexdigest() for id in ids]
+    store.reserve(NS,keys[:3]);store.settle(NS,[keys[1]],'accepted');store.settle(NS,[keys[2]],'uncertain')
+    observed={'connections':0,'receipt_selects':0,'http_lookups':0,'fail':False}
+    class BatchQuerySpy(Proxy):
+        def execute(self,sql,args=()):
+            if sql.startswith(f'SELECT scope_hash,state FROM {SCHEMA}.receipts'):
+                observed['receipt_selects']+=1
+                assert 'scope_hash=ANY(%s)' in sql and len(args)==2 and len(args[1])==20
+                assert all(key not in sql for key in args[1])
+                if observed['fail']:raise OSError('synthetic bulk lookup failure')
+            return self.raw.execute(sql,args)
+    def factory():
+        observed['connections']+=1
+        return BatchQuerySpy(store.factory())
+    batch_store=ReceiptStore(factory,store.target,namespace=NS)
+    monkeypatch.setattr(routes,'receipt_store_from_environment',lambda:batch_store)
+    app=create_api(core)
+    async def timed_app(scope,receive,send):
+        core.clock.advance(timedelta(seconds=61))
+        if scope['path'].endswith('/lookup'):observed['http_lookups']+=1
+        await app(scope,receive,send)
+    listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen()
+    server=uvicorn.Server(uvicorn.Config(timed_app,log_level='error',lifespan='off'))
+    thread=threading.Thread(target=lambda:server.run(sockets=[listener]),daemon=True);thread.start()
+    for _ in range(200):
+        if server.started:break
+        time.sleep(.01)
+    assert server.started
+    code=r'''
+import assert from 'node:assert/strict';
+import {CoreCleanupReceipts} from './workers/discord/cleanup-core-receipts.mjs';
+import {MessagingCoreClient} from './workers/common/core-client.mjs';
+import {DiscordWorker} from './workers/discord/worker.mjs';
+const [baseUrl,token,namespace,messaging,offset]=process.argv.slice(1);
+const ids=Array.from({length:20},(_,i)=>String(444444444444444440n+BigInt(offset)+BigInt(i)));
+let queries=0,invalidations=0;
+const journal=new CoreCleanupReceipts({baseUrl,token,namespace,account:'primary',fetchImpl:async(u,o)=>{queries++;return fetch(u,o);}});
+const core=new MessagingCoreClient({baseUrl,token:messaging,platform:'discord',accountScope:'primary'});
+const original=core.invalidateSource.bind(core);
+core.invalidateSource=async data=>{const result=await original(data);invalidations++;return result;};
+const worker=new DiscordWorker({token:'synthetic-no-gateway',core,applicationId:'111111111111111111',cleanupReceiptsPath:null,rest:{},imageGenerationConfig:{enabled:false}});
+worker.cleanup.journal=journal;
+try {
+ await worker.handleMessageBulkDelete({channel_id:'222222222222222222',ids});
+ assert.equal(queries,1);assert.equal(invalidations,offset==='0'?17:0);
+} finally {worker.stop();}
+'''
+    try:
+        node='/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node'
+        def run(offset):
+            result=subprocess.run([node,'--input-type=module','-e',code,f'http://127.0.0.1:{listener.getsockname()[1]}',TOKEN,NS,MESSAGING,str(offset)],
+                cwd=Path(__file__).resolve().parents[1],env={'PATH':os.environ['PATH']},capture_output=True,text=True,timeout=30)
+            assert result.returncode==0,result.stdout+result.stderr
+        run(0)
+        assert observed['http_lookups']==observed['connections']==observed['receipt_selects']==1
+        session='MSG_DISCORD_'+core.messaging._hash('primary|'+channel)
+        assert [core.messaging.reflections.source_invalidated(session,core.messaging._hash(id),1) for id in ids]==[False]*3+[True]*17
+        observed['fail']=True
+        run(100)
+        assert observed['http_lookups']==observed['connections']==observed['receipt_selects']==2
+        assert not any(core.messaging.reflections.source_invalidated(session,core.messaging._hash(str(444444444444444540+i)),1) for i in range(20))
+    finally:
+        server.should_exit=True;thread.join(timeout=10);listener.close()
+    assert not thread.is_alive()

@@ -41,3 +41,85 @@ test('remote selector is off by default and cannot fall back to a sqlite path',(
   assert.throws(()=>configuredCoreReceipts({AMORA_DISCORD_CLEANUP_CORE_V1:'1',AMORA_DISCORD_CLEANUP_RECEIPTS_PATH:'/tmp/unused'},'synthetic'),/MULTIPLE_BACKENDS/);
   assert.throws(()=>configuredCoreReceipts({AMORA_DISCORD_CLEANUP_CORE_V1:'1'},'synthetic'));
 });
+
+// The real Gateway handler must perform one lookup for an ordinary bulk event.
+import { DiscordWorker } from '../workers/discord/worker.mjs';
+const bulkIds = count => Array.from({length:count},(_,i)=>String(444444444444444440n+BigInt(i)));
+function bulkWorker(journal) {
+  const invalidated=[];
+  const worker=new DiscordWorker({token:'synthetic-no-gateway',applicationId:APP,
+    core:{invalidateSource:async data=>{invalidated.push(data.nativeMessageId);}},rest:{},
+    cleanupReceiptsPath:null,imageGenerationConfig:{enabled:false}});
+  worker.cleanup.journal=journal;
+  return {worker,invalidated};
+}
+
+test('20 Gateway deletions use one lookup and invalidate only confirmed missing receipts',async()=>{
+  let calls=0;const ids=bulkIds(20);
+  const journal=client(async(url,options)=>{
+    calls++;const {keys}=JSON.parse(options.body);
+    return Response.json({states:Object.fromEntries(keys.map((k,i)=>[k,[null,'armed','accepted','uncertain'][i%4]]))});
+  });
+  const {worker,invalidated}=bulkWorker(journal);
+  try {
+    await worker.handleMessageBulkDelete({channel_id:CH,ids});
+    assert.equal(calls,1);
+    assert.deepEqual(invalidated,ids.filter((_,i)=>i%4===0));
+    await worker.handleMessageBulkDelete({channel_id:CH,ids});
+    assert.equal(calls,1); // duplicate Gateway event does not re-query or invalidate
+  } finally {worker.stop();}
+});
+
+test('20 Gateway deletions fail closed on lookup outage with no retry or memory invalidation',async()=>{
+  let calls=0;
+  const {worker,invalidated}=bulkWorker(client(async()=>{calls++;return new Response('',{status:503});}));
+  try {
+    await worker.handleMessageBulkDelete({channel_id:CH,ids:bulkIds(20)});
+    assert.equal(calls,1);assert.deepEqual(invalidated,[]);
+  } finally {worker.stop();}
+});
+
+test('partial batch response never treats omitted states as missing receipts',async()=>{
+  let calls=0;
+  const {worker,invalidated}=bulkWorker(client(async(url,options)=>{
+    calls++;const {keys}=JSON.parse(options.body);
+    return Response.json({states:Object.fromEntries(keys.slice(0,-1).map(k=>[k,null]))});
+  }));
+  try {
+    await worker.handleMessageBulkDelete({channel_id:CH,ids:bulkIds(20)});
+    assert.equal(calls,1);assert.deepEqual(invalidated,[]);
+  } finally {worker.stop();}
+});
+
+test('larger events serialize bounded lookups; late error blocks the whole event',async()=>{
+  let calls=0,active=0,peak=0;
+  const {worker,invalidated}=bulkWorker(client(async(url,options)=>{
+    calls++;active++;peak=Math.max(peak,active);
+    const {keys}=JSON.parse(options.body);assert.ok(keys.length<=100);
+    await new Promise(resolve=>setTimeout(resolve,2));active--;
+    if(calls===3)return new Response('',{status:503});
+    return Response.json({states:Object.fromEntries(keys.map(k=>[k,null]))});
+  }));
+  try {
+    await worker.handleMessageBulkDelete({channel_id:CH,ids:bulkIds(220)});
+    assert.equal(calls,3);assert.equal(peak,1);assert.deepEqual(invalidated,[]);
+  } finally {worker.stop();}
+});
+
+test('in-flight outcomes are awaited before bulk decisions without per-ID queries',async()=>{
+  let calls=0,release;
+  const ids=bulkIds(20);
+  const {worker,invalidated}=bulkWorker(client(async(url,options)=>{
+    calls++;const {keys}=JSON.parse(options.body);assert.equal(keys.length,18);
+    return Response.json({states:Object.fromEntries(keys.map(k=>[k,null]))});
+  }));
+  const pending=new Promise(resolve=>{release=resolve;});
+  worker.cleanup.inflight.set(`${APP}/${CH}/${ids[0]}`,pending);
+  worker.cleanup.inflight.set(`${APP}/${CH}/${ids[1]}`,Promise.resolve(false));
+  try {
+    const event=worker.handleMessageBulkDelete({channel_id:CH,ids});
+    await Promise.resolve();assert.equal(calls,0);assert.deepEqual(invalidated,[]);
+    release(true);await event;
+    assert.equal(calls,1);assert.deepEqual(invalidated,ids.slice(1));
+  } finally {release(true);worker.stop();}
+});

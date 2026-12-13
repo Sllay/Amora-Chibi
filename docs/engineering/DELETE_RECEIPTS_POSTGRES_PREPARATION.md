@@ -223,3 +223,50 @@ real de privilégios/CA/pins/conta/capacidade, backup/restore, prova de quiescê
 binding do ledger, paridade do snapshot real e smoke real não destrutivo com memória.
 Todos exigem autorização operacional posterior. Sem push, merge, deploy, acesso
 Aiven/Discord real, alteração de apps, secrets ou volume/job de recuperação.
+
+## 2026-12-13 — correção local do lookup de MESSAGE_DELETE_BULK
+
+Pai: 11f6e89c6e15a7c3c4980646a1a415ad69d4cda8. Escopo somente do evento em lote;
+sem alteração de schema, API Python de runtime, flags, auth, migração ou produção.
+
+Repro vermelho: os dois testes com 20 IDs observaram **20 lookups, em vez de 1**
+(exit 1, duas falhas). O caminho anterior consultava o recibo dentro de Promise.all
+para cada mensagem, pressionando o pool limitado a quatro conexões.
+
+Agora `cleanupDeletes` aguarda os resultados já em trânsito e chama `getMany` uma
+vez por lote de até 100 IDs. Core continua recebendo apenas hashes e usando seu
+`ANY(%s)` parametrizado existente. SQLite usa um SELECT IN com placeholders.
+Lotes maiores são processados em partes sequenciais, concorrência de lookup = 1.
+Nenhuma invalidação começa antes de todos os resultados terem sido validados.
+Resposta incompleta, estado inválido ou erro de qualquer parte bloqueiam o evento
+inteiro, inclusive IDs que pareciam ausentes em partes anteriores. Não há retry.
+Recibos armed/accepted/uncertain continuam protegidos; só ausência confirmada ou
+rejeição definitiva já confirmada da chamada em trânsito permite a invalidação.
+As invalidações permitidas também são enviadas em sequência, sem uma segunda
+rajada de chamadas ao Core. Sem mudança de autorização ou semântica dos recibos.
+
+Verificações adicionais: 20 mensagens/mistura dos quatro estados, outage sem
+retry, resposta parcial, evento de 220 mensagens com erro tardio e concorrência
+máxima 1, pending em trânsito, duplicata Gateway e um SELECT SQLite para 20 IDs.
+O teste integrado Node → HTTP → Core completo → PG18/TLS comprova uma chamada
+lookup, uma conexão de recibos e um SELECT de dados parametrizado para 20 IDs,
+17 fontes comuns invalidadas e três recibos protegidos. Falha real injetada na
+consulta do store produz 503 e zero novas fontes invalidadas num segundo evento
+de 20 IDs. As verificações preexistentes de metadados do schema continuam; não
+se afirma que toda a transação tenha somente um statement SQL.
+
+Comandos: mesmos conjuntos Node/Python acima, no container descartável
+`amora-delete-bulk-synthetic`, network none, banco locale C, TLS sintético e
+checkouts readonly. Node também foi executado localmente com `umask 022`:
+
+```sh
+node --test tests/discord_cleanup.test.mjs tests/discord_cleanup_receipts.test.mjs tests/discord_cleanup_core_receipts.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs
+```
+
+Resultado: **59 Node aprovados**, zero falhas/skips; **52 Python aprovados**,
+quatro avisos existentes, zero skips; diff --check verde. Limites globais do Core
+não foram removidos: o harness usa o relógio sintético existente para separar
+janelas de requisições. Isso não é certificação de throughput de uma rajada real
+nem alteração da política de Retry-After. Nenhum Discord/Aiven real foi acessado.
+Commit separado, somente local; patch de entrega corresponde ao format-patch desse
+commit, sem ZIP, push ou deploy.

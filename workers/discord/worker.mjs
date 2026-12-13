@@ -1052,15 +1052,16 @@ export class DiscordWorker {
     );
     const entries = this.runtime.recordBulkDelete(event);
     const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
-    await Promise.all(relevant.map(async (entry) => {
-      if (await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, entry.id)) return;
-      return this.core.invalidateSource({
+    const cleanup = await this.cleanup.cleanupDeletes(this.applicationId, event.channel_id, relevant.map(entry => entry.id));
+    for (const entry of relevant) {
+      if (cleanup.has(entry.id)) continue;
+      await this.core.invalidateSource({
         conversationId: event.channel_id,
         nativeMessageId: entry.id,
         reason: 'DISCORD_MESSAGE_BULK_DELETED',
         transportRevision: entry.revision,
       }).catch(() => {});
-    }));
+    }
   }
 
   handleReaction(event, added) {

@@ -822,3 +822,11 @@ restrito e transferência somente de recibos. Defaults OFF. 51 testes Python e 5
 Node verdes, sem skips, PG18.7/TLS sintético em namespace sem rede externa.
 Não há aceite real Aiven/Discord nem alteração do volume/job de recuperação.
 Detalhes, erros do ensaio, limites e roteiro em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md.
+
+## 2026-12-13 — lookup de recibos em lote, correção sobre 11f6e89c
+
+Repro 20 consultas para 20 mensagens. Corrigido para getMany parametrizado nos
+adaptadores Core/SQLite; partes sequenciais, validação integral antes de qualquer
+invalidação e fail-closed em erro. Nenhuma mudança do backend Python de runtime.
+59 testes Node e 52 Python verdes, sem skips, incluindo Core/PG18/TLS sintético.
+Detalhes em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md. Somente commit local.

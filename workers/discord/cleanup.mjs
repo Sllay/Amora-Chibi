@@ -113,6 +113,44 @@ export class DiscordCleanup {
     }
   }
 
+  async cleanupDeletes(applicationId, channel, ids) {
+    const unique = [...new Set(ids)];
+    if (!this.journal || !unique.length) return new Set();
+    if (!snowflake(applicationId)) {
+      this.report('CLEANUP_RECEIPT_SCOPE_UNAVAILABLE');
+      return new Set(unique);
+    }
+    const blocked = new Set(), lookup = [];
+    try {
+      // Snapshot current in-flight promises before any await. A confirmed
+      // rejection releases its receipt; all other outcomes protect memory.
+      const pending = unique.map(id => [id, this.inflight.get(`${applicationId}/${channel}/${id}`)]);
+      for (const [id, outcome] of pending) {
+        if (!outcome) lookup.push(id);
+        else if (await outcome !== false) blocked.add(id);
+      }
+      // Gateway batches normally fit 100. Larger input is serialized, never
+      // Promise.all against the bounded PG pool. Validate ALL before delivery.
+      for (let offset = 0; offset < lookup.length; offset += 100) {
+        const batch = lookup.slice(offset, offset + 100);
+        const states = await this.journal.getMany(applicationId, channel, batch);
+        if (!(states instanceof Map) || !batch.every(id => states.has(id)
+            && [null, 'armed', 'accepted', 'uncertain'].includes(states.get(id)))) {
+          throw new Error('CLEANUP_RECEIPT_INVALID_RESPONSE');
+        }
+        for (const id of batch) {
+          const state = states.get(id);
+          if (state === 'armed' || state === 'uncertain') this.report('CLEANUP_RECEIPT_AMBIGUOUS_EVENT');
+          if (state !== null) blocked.add(id);
+        }
+      }
+      return blocked;
+    } catch {
+      this.report('CLEANUP_RECEIPT_READ_FAILED');
+      return new Set(unique); // including earlier chunks: no partial invalidation
+    }
+  }
+
   io(deadline, current, { continuing = false } = {}) {
     let budget = continuing ? EXECUTION_REQUESTS : 320;
     const limited = () => Object.assign(new Error('COOLDOWN'), { status: 429 });

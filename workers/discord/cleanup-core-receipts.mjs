@@ -44,11 +44,22 @@ export class CoreCleanupReceipts {
     if (result.settled !== true) throw new Error('CLEANUP_CORE_INVALID_RESPONSE');
   }
   async get(app, channel, id) {
-    const hash = key(app, this.account, channel, id);
-    const result = await this.call('lookup', { keys: [hash] });
-    if (!result.states || !Object.hasOwn(result.states, hash)
-        || ![null, 'armed', 'accepted', 'uncertain'].includes(result.states[hash])) throw new Error('CLEANUP_CORE_INVALID_RESPONSE');
-    return result.states[hash];
+    return (await this.getMany(app, channel, [id])).get(id);
+  }
+  async getMany(app, channel, ids) {
+    if (!Array.isArray(ids) || ids.length > 100 || new Set(ids).size !== ids.length) {
+      throw new Error('CLEANUP_CORE_LOOKUP_BATCH_LIMIT');
+    }
+    if (!ids.length) return new Map();
+    const keys = ids.map(id => key(app, this.account, channel, id));
+    const result = await this.call('lookup', { keys });
+    if (!result.states || typeof result.states !== 'object' || Array.isArray(result.states)
+        || Object.keys(result.states).length !== keys.length
+        || !keys.every(hash => Object.hasOwn(result.states, hash)
+          && [null, 'armed', 'accepted', 'uncertain'].includes(result.states[hash]))) {
+      throw new Error('CLEANUP_CORE_INVALID_RESPONSE');
+    }
+    return new Map(ids.map((id, i) => [id, result.states[keys[i]]]));
   }
 }
 
