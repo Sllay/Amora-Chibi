@@ -270,3 +270,91 @@ janelas de requisições. Isso não é certificação de throughput de uma rajad
 nem alteração da política de Retry-After. Nenhum Discord/Aiven real foi acessado.
 Commit separado, somente local; patch de entrega corresponde ao format-patch desse
 commit, sem ZIP, push ou deploy.
+
+## 2026-12-13 — invalidação em lote na mesma janela HTTP (sobre 83d831e7)
+
+Pai: `83d831e75bec6cfccb241f1983e16a67b156ff20`; mesma branch local
+`handoff/amora-delete-receipts-pg-local`. O checkpoint anterior resolveu o lookup,
+mas ainda enviava uma invalidação HTTP por mensagem: a sequência excedia o limite
+20/60s e descartava 429. A evidência anterior com relógio avançado não cobria essa
+rajada. Esta seção acrescenta o teste dessa lacuna, preservando o registro anterior.
+
+Novo POST `/v1/messaging/worker/invalidate-batch`, com a autenticação de messaging
+já existente, mesmo escopo externo de plataforma/conta/conversa e 1..100 itens
+únicos. Cada item conserva ID nativo e revisão; escopo por item, campos extras,
+revisão inválida, lote vazio, repetido ou maior que 100 são rejeitados. O endpoint
+reutiliza a invalidação canônica: fences persistidos, reflexão, memória derivada,
+outbound, floor, geração e previews. Não há schema, autorização, limite HTTP,
+credencial, dependência ou gate de persistência novo/relaxado.
+
+O worker primeiro confirma todos os recibos pelo lookup existente, retira bots e
+recibos protegidos e envia partes sequenciais de até 100 itens comuns. Não captura
+silenciosamente erro HTTP, não faz retry automático e não avança após falha. A
+camada Gateway existente registra o erro sanitizado. Reentrega refaz a conferência
+de recibos e reaplica as operações idempotentes do Core; dedupe transitório do
+Gateway não substitui ACK. Não se promete que Discord sempre reentregue eventos:
+recuperação automática durável de um evento perdido continua fora deste patch.
+
+### Ensaio integrado e contrato
+
+`test_gateway_bulk_100_one_real_rate_window_and_idempotent_memory_invalidation`:
+Node/worker real → HTTP loopback → API/Core completos → PostgreSQL **18.7** com
+TLS verify-full e pin sintéticos. Container `amora-delete-batch-synthetic`,
+`--network none`, sem porta publicada, hostname fictício resolvido em loopback,
+checkouts/dependências readonly, locale C e bancos descartáveis. Discord e as
+entradas cognitivas são sintéticos; não há gateway, LLM remoto, Aiven ou produção.
+
+- Um evento com 100 IDs: **um lookup/SELECT de recibos parametrizado e um POST de
+  invalidação**, 97 fences/memórias comuns invalidados/arquivados e três protegidos
+  (armed/accepted/uncertain) sem fence nem arquivamento.
+- Reentrega por outro worker: datas de arquivamento de todos os 100 permanecem
+  idênticas. Os estados dos recibos também permanecem iguais.
+- Consulta PG com falha injetada: 503, zero POST de invalidação e zero novo fence;
+  erro não vira ausência de recibo.
+- Segundo evento sintético de 100 IDs: falha HTTP 500 injetada depois de sete
+  operações já persistidas; reentrega pelo mesmo worker converge para 97/97,
+  conserva datas das sete primeiras e preserva as três memórias protegidas.
+- Auth errada e credencial exclusiva de recibos não autorizam o endpoint. Teste
+  separado também rejeita browser/web, campos de escopo por item e lote >100.
+- O relógio é **SystemClock**, sem avanço por request. Evento, reentrega, outage,
+  falha parcial/reentrega e controle de saturação terminaram em **3,703 s reais**
+  no ensaio focado. Controle recebeu **429, Retry-After: 60**, provando que o
+  limitador continua ativo na mesma janela. Não é latência Discord nem benchmark
+  de produção. Testes históricos que avançam relógio continuam identificados como
+  tais; não são usados como prova desta janela.
+- Contrato SQLite também cobre revisões distintas, isolamento de conta/conversa,
+  exclusão final, repetição sem novos cancelamentos e perda de ACK após operação.
+- Node cobre 429 propagado sem retry oculto, reentrega e eventos >100 em partes
+  sequenciais [100,100,20], além dos controles de consulta parcial/indisponível.
+
+### Comandos e resultados
+
+No container descartável já preparado com as dependências existentes, sem rede:
+
+```sh
+docker exec -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/workspace/amora-delete-pg-production/core -e AMORA_DELETE_PG_SYNTHETIC=1 -w /workspace/amora-delete-pg-production amora-delete-batch-synthetic /tmp/amora-pgv-venv/bin/python -m pytest tests/test_messaging_batch_invalidation.py tests/test_delete_receipts_pg.py -p no:cacheprovider -s -x
+```
+
+**21 passaram**, quatro avisos existentes, zero falhas/skips, 17,82 s. O 500
+injetado é esperado e conferido pelo teste. Na montagem inicial do teste, uma
+consulta ad hoc de `archived_at` foi recusada com `PG_RUNTIME_SQL_NOT_REVIEWED`;
+a asserção passou a usar `core.memory.get`, sem alterar a allowlist ou o produto.
+
+Regressão por impacto (recibos/cleanup, auth, memória derivada, geração/floor,
+filas/reflexão, adaptadores PG/SQLite e TLS):
+
+```sh
+docker exec -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/workspace/amora-delete-pg-production/core -e AMORA_DELETE_PG_SYNTHETIC=1 -e AMORA_PG_SYNTHETIC_LAB=1 -w /workspace/amora-delete-pg-production amora-delete-batch-synthetic /tmp/amora-pgv-venv/bin/python -m pytest tests/test_delete_receipts_pg.py tests/test_messaging_batch_invalidation.py tests/test_aiven_production_core_selector.py tests/test_aiven_staging_core_selector.py tests/test_postgres_runtime_connection.py tests/test_postgres_runtime_domain_contract.py tests/test_postgres_run2_core_bootstrap.py tests/test_postgres_run2_discord_core.py tests/test_postgres_domain_parity.py tests/test_postgres_privacy_parity.py tests/test_postgres_run2_messaging_queue.py tests/test_postgres_run2_reflection_queue.py tests/test_messaging_direct_reply_lease.py tests/test_messaging_shared_conversation_floor_step3.py tests/test_memory_reflection_queue.py tests/test_security_predeploy.py tests/test_platform_messaging_step2.py tests/test_platform_messaging_remote.py tests/test_messaging_cognition_budget.py -p no:cacheprovider -ra
+umask 022
+node --test tests/discord_cleanup.test.mjs tests/discord_cleanup_receipts.test.mjs tests/discord_cleanup_core_receipts.test.mjs tests/messaging_workers.test.mjs tests/messaging_privacy_scope_contract.test.mjs tests/discord_realtime_delivery.test.mjs
+git diff --check
+```
+
+**154 Python passaram** em 36,73 s (quatro avisos existentes); **71 Node passaram**
+em 3,56 s. Zero falhas, zero skips, todos os comandos com saída 0; diff limpo.
+Não é CI integral nem certificação Aiven/Discord. Voz, RPG, providers e deploy não
+foram alterados; a seleção inclui os consumidores compartilhados de messaging.
+Defaults de PG/recibos continuam OFF. Rollback do patch: reverter somente o commit
+filho desta seção, com Core e worker compatíveis; nenhum schema/dado exige retorno.
+Não há push, merge, deploy, serviços reais, dados reais ou custo novo. O patch
+privado é `git format-patch -1` do commit local, sem ZIP.

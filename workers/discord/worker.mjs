@@ -1051,16 +1051,22 @@ export class DiscordWorker {
       (event?.ids || []).filter((id) => this.isBotAuthored(null, this.runtime.state(event.channel_id, id))).map(String),
     );
     const entries = this.runtime.recordBulkDelete(event);
-    const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
+    // Re-delivery must also retry an unacknowledged invalidation. Core owns
+    // persisted per-message revision fences; local Gateway dedupe is not an ACK.
+    const relevant = [...new Map(entries.filter(entry => !botIds.has(String(entry.id)))
+      .map(entry => [entry.id, entry])).values()];
     const cleanup = await this.cleanup.cleanupDeletes(this.applicationId, event.channel_id, relevant.map(entry => entry.id));
-    for (const entry of relevant) {
-      if (cleanup.has(entry.id)) continue;
-      await this.core.invalidateSource({
+    const ordinary = relevant.filter(entry => !cleanup.has(entry.id));
+    for (let offset = 0; offset < ordinary.length; offset += 100) {
+      // Do not swallow HTTP errors (including 429), and do not retry in a loop.
+      // A later Gateway re-delivery rechecks receipts before safely replaying.
+      await this.core.invalidateSources({
         conversationId: event.channel_id,
-        nativeMessageId: entry.id,
         reason: 'DISCORD_MESSAGE_BULK_DELETED',
-        transportRevision: entry.revision,
-      }).catch(() => {});
+        items: ordinary.slice(offset, offset + 100).map(entry => ({
+          nativeMessageId: entry.id, transportRevision: entry.revision,
+        })),
+      });
     }
   }
 

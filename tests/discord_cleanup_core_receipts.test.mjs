@@ -48,7 +48,7 @@ const bulkIds = count => Array.from({length:count},(_,i)=>String(444444444444444
 function bulkWorker(journal) {
   const invalidated=[];
   const worker=new DiscordWorker({token:'synthetic-no-gateway',applicationId:APP,
-    core:{invalidateSource:async data=>{invalidated.push(data.nativeMessageId);}},rest:{},
+    core:{invalidateSources:async data=>{invalidated.push(...data.items.map(item=>item.nativeMessageId));}},rest:{},
     cleanupReceiptsPath:null,imageGenerationConfig:{enabled:false}});
   worker.cleanup.journal=journal;
   return {worker,invalidated};
@@ -66,7 +66,7 @@ test('20 Gateway deletions use one lookup and invalidate only confirmed missing 
     assert.equal(calls,1);
     assert.deepEqual(invalidated,ids.filter((_,i)=>i%4===0));
     await worker.handleMessageBulkDelete({channel_id:CH,ids});
-    assert.equal(calls,1); // duplicate Gateway event does not re-query or invalidate
+    assert.equal(calls,2); // re-delivery rechecks receipts; Core owns idempotence
   } finally {worker.stop();}
 });
 
@@ -122,4 +122,41 @@ test('in-flight outcomes are awaited before bulk decisions without per-ID querie
     release(true);await event;
     assert.equal(calls,1);assert.deepEqual(invalidated,ids.slice(1));
   } finally {release(true);worker.stop();}
+});
+
+test('100 messages use one bounded invalidation and preserve revisions; 429 is surfaced, replay rechecks',async()=>{
+  const ids=bulkIds(100);let lookups=0,batches=0,fail=true;
+  const {worker}=bulkWorker(client(async(url,options)=>{
+    lookups++;const {keys}=JSON.parse(options.body);
+    return Response.json({states:Object.fromEntries(keys.map(k=>[k,null]))});
+  }));
+  worker.core.invalidateSources=async data=>{
+    batches++;
+    assert.deepEqual(data.items,ids.map(id=>({nativeMessageId:id,transportRevision:1})));
+    if(fail)throw Object.assign(new Error('synthetic HTTP 429'),{status:429});
+    return {status:'ok'};
+  };
+  try {
+    await assert.rejects(worker.handleMessageBulkDelete({channel_id:CH,ids}),e=>e.status===429);
+    assert.equal(batches,1);assert.equal(lookups,1); // no hidden retry
+    fail=false;
+    await worker.handleMessageBulkDelete({channel_id:CH,ids});
+    assert.equal(batches,2);assert.equal(lookups,2);
+  } finally {worker.stop();}
+});
+
+test('events larger than 100 serialize bounded invalidations after complete receipt lookup',async()=>{
+  const ids=bulkIds(220);let lookups=0,active=0,peak=0;const sizes=[];
+  const {worker}=bulkWorker(client(async(url,options)=>{
+    lookups++;const {keys}=JSON.parse(options.body);
+    return Response.json({states:Object.fromEntries(keys.map(k=>[k,null]))});
+  }));
+  worker.core.invalidateSources=async data=>{
+    assert.equal(lookups,3);active++;peak=Math.max(peak,active);sizes.push(data.items.length);
+    await new Promise(resolve=>setTimeout(resolve,1));active--;
+  };
+  try {
+    await worker.handleMessageBulkDelete({channel_id:CH,ids});
+    assert.deepEqual(sizes,[100,100,20]);assert.equal(peak,1);
+  } finally {worker.stop();}
 });

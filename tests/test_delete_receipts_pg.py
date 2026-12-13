@@ -201,19 +201,19 @@ def test_runtime_minimum_privileges_no_ddl_or_other_domain_access(store):
 
 
 @pytest.fixture
-def core_app(store,settings):
+def core_app(store,settings,request):
     import psycopg
     from amora.storage.postgres_runtime_synthetic_setup import prepare_disposable_core_v18
     from amora.app import AmoraCore
     from amora.api import create_api
-    from amora.time import SimulatedClock
+    from amora.time import SimulatedClock, SystemClock
     # Original test-only schema builder keeps its loopback gate unchanged.
     raw=psycopg.connect(host='127.0.0.1',port=5432,dbname='amora_pg_synthetic',user='amora_ci',password='synthetic_only',autocommit=True)
     raw.execute('DROP SCHEMA IF EXISTS amora_pg_v18_lab CASCADE')
     prepare_disposable_core_v18(raw)
     core=None
     try:
-        core=AmoraCore.bootstrap(clock=SimulatedClock()) # real production selector, synthetic pinned TLS server
+        core=AmoraCore.bootstrap(clock=SystemClock() if request.node.name.startswith("test_gateway_bulk_100") else SimulatedClock()) # real selector, synthetic TLS
         assert core.database.backend.capabilities.name=='postgres-candidate'
         yield core,create_api(core)
     finally:
@@ -420,27 +420,29 @@ def test_operator_cli_is_core_only_counts_and_private_new_rollback(store,tmp_pat
     assert read_sqlite(output)==read_sqlite(source)
 
 
-def test_gateway_bulk_20_uses_one_lookup_and_one_parameterized_receipt_select(core_app,store,monkeypatch):
+def test_gateway_bulk_100_one_real_rate_window_and_idempotent_memory_invalidation(core_app,store,monkeypatch):
     import hashlib
     import socket
     import subprocess
     import threading
     import time
-    from datetime import timedelta
     import uvicorn
     from amora.api import create_api
     import amora.messaging.cleanup_receipt_routes as routes
     core,_=core_app
     app_id,channel='111111111111111111','222222222222222222'
-    ids=[str(444444444444444440+i) for i in range(20)]
+    ids=[str(444444444444444440+i) for i in range(100)]
     keys=[hashlib.sha256(json.dumps([app_id,'primary',channel,id],separators=(',',':')).encode()).hexdigest() for id in ids]
-    store.reserve(NS,keys[:3]);store.settle(NS,[keys[1]],'accepted');store.settle(NS,[keys[2]],'uncertain')
-    observed={'connections':0,'receipt_selects':0,'http_lookups':0,'fail':False}
+    partial_ids=[str(444444444444444640+i) for i in range(100)]
+    partial_keys=[hashlib.sha256(json.dumps([app_id,'primary',channel,id],separators=(',',':')).encode()).hexdigest() for id in partial_ids]
+    for group in (keys,partial_keys):
+        store.reserve(NS,group[:3]);store.settle(NS,[group[1]],'accepted');store.settle(NS,[group[2]],'uncertain')
+    observed={'connections':0,'receipt_selects':0,'http_lookups':0,'fail':False,'http_batches':0}
     class BatchQuerySpy(Proxy):
         def execute(self,sql,args=()):
             if sql.startswith(f'SELECT scope_hash,state FROM {SCHEMA}.receipts'):
                 observed['receipt_selects']+=1
-                assert 'scope_hash=ANY(%s)' in sql and len(args)==2 and len(args[1])==20
+                assert 'scope_hash=ANY(%s)' in sql and len(args)==2 and len(args[1])==100
                 assert all(key not in sql for key in args[1])
                 if observed['fail']:raise OSError('synthetic bulk lookup failure')
             return self.raw.execute(sql,args)
@@ -449,9 +451,25 @@ def test_gateway_bulk_20_uses_one_lookup_and_one_parameterized_receipt_select(co
         return BatchQuerySpy(store.factory())
     batch_store=ReceiptStore(factory,store.target,namespace=NS)
     monkeypatch.setattr(routes,'receipt_store_from_environment',lambda:batch_store)
+    from uuid import uuid4
+    from test_memory_reflection_queue import _request
+    from test_memory_v03 import important_candidate
+    from amora.memory.models import MemoryProvenance,ProvenanceKind
+    session='MSG_DISCORD_'+core.messaging._hash('primary|'+channel)
+    memories=[]
+    for index,id in enumerate(ids+partial_ids):
+        request=_request().model_copy(update={'turn_id':uuid4(),'session_id':session,
+            'metadata':{**_request().metadata,'native_message_id_hash':core.messaging._hash(id),'transport_revision':1}})
+        core.cognition.observe_input(request)
+        memory=core.memory.remember(important_candidate(content=f'Informação sintética do lote {index}.',
+            provenance=MemoryProvenance(kind=ProvenanceKind.INFERENCE,source='cognition:synthetic-fixture',actor_id='ENTITY_AMORA',confidence=.95),
+            owner_entity_id='PERSON_BK',remote_processing_allowed=False,metadata={'turn_id':str(request.turn_id)})).memory
+        assert memory is not None
+        memories.append(memory.id)
     app=create_api(core)
+    started=time.monotonic()
     async def timed_app(scope,receive,send):
-        core.clock.advance(timedelta(seconds=61))
+        if scope['path'].endswith('/invalidate-batch'):observed['http_batches']+=1
         if scope['path'].endswith('/lookup'):observed['http_lookups']+=1
         await app(scope,receive,send)
     listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen()
@@ -467,17 +485,24 @@ import {CoreCleanupReceipts} from './workers/discord/cleanup-core-receipts.mjs';
 import {MessagingCoreClient} from './workers/common/core-client.mjs';
 import {DiscordWorker} from './workers/discord/worker.mjs';
 const [baseUrl,token,namespace,messaging,offset]=process.argv.slice(1);
-const ids=Array.from({length:20},(_,i)=>String(444444444444444440n+BigInt(offset)+BigInt(i)));
+const ids=Array.from({length:100},(_,i)=>String(444444444444444440n+BigInt(offset)+BigInt(i)));
 let queries=0,invalidations=0;
 const journal=new CoreCleanupReceipts({baseUrl,token,namespace,account:'primary',fetchImpl:async(u,o)=>{queries++;return fetch(u,o);}});
 const core=new MessagingCoreClient({baseUrl,token:messaging,platform:'discord',accountScope:'primary'});
-const original=core.invalidateSource.bind(core);
-core.invalidateSource=async data=>{const result=await original(data);invalidations++;return result;};
+const original=core.invalidateSources.bind(core);
+core.invalidateSources=async data=>{invalidations++;return original(data);};
 const worker=new DiscordWorker({token:'synthetic-no-gateway',core,applicationId:'111111111111111111',cleanupReceiptsPath:null,rest:{},imageGenerationConfig:{enabled:false}});
 worker.cleanup.journal=journal;
 try {
- await worker.handleMessageBulkDelete({channel_id:'222222222222222222',ids});
- assert.equal(queries,1);assert.equal(invalidations,offset==='0'?17:0);
+ const event={channel_id:'222222222222222222',ids};
+ if(offset==='200'){
+   await assert.rejects(worker.handleMessageBulkDelete(event),e=>e.status===500);
+   await worker.handleMessageBulkDelete(event);
+   assert.equal(queries,2);assert.equal(invalidations,2);
+ }else{
+   await worker.handleMessageBulkDelete(event);
+   assert.equal(queries,1);assert.equal(invalidations,offset==='0'?1:0);
+ }
 } finally {worker.stop();}
 '''
     try:
@@ -488,12 +513,57 @@ try {
             assert result.returncode==0,result.stdout+result.stderr
         run(0)
         assert observed['http_lookups']==observed['connections']==observed['receipt_selects']==1
-        session='MSG_DISCORD_'+core.messaging._hash('primary|'+channel)
-        assert [core.messaging.reflections.source_invalidated(session,core.messaging._hash(id),1) for id in ids]==[False]*3+[True]*17
+        assert [core.messaging.reflections.source_invalidated(session,core.messaging._hash(id),1) for id in ids]==[False]*3+[True]*97
+        first=[core.memory.get(id).archived_at for id in memories[:100]]
+        assert all(value is None for value in first[:3]) and all(value is not None for value in first[3:])
+        assert observed['http_batches']==1
+        run(0) # new worker / same event: persisted idempotence, not local dedupe
+        replay=[core.memory.get(id).archived_at for id in memories[:100]]
+        assert replay==first
+        assert observed['http_batches']==2
         observed['fail']=True
         run(100)
-        assert observed['http_lookups']==observed['connections']==observed['receipt_selects']==2
-        assert not any(core.messaging.reflections.source_invalidated(session,core.messaging._hash(str(444444444444444540+i)),1) for i in range(20))
+        assert observed['http_lookups']==observed['connections']==observed['receipt_selects']==3
+        assert observed['http_batches']==2
+        assert not any(core.messaging.reflections.source_invalidated(session,core.messaging._hash(str(444444444444444540+i)),1) for i in range(100))
+        # A fresh event loses its response after seven committed items. Replay
+        # runs the real worker again, rechecks receipts and completes remaining IDs.
+        observed['fail']=False
+        original=core.messaging.invalidate_transport
+        interrupted=[]
+        partial_snapshot=[]
+        def fail_after_seventh(item):
+            result=original(item)
+            if item.native_message_id in partial_ids:
+                interrupted.append(item.native_message_id)
+                if len(interrupted)==7:
+                    partial_snapshot.extend(core.memory.get(id).archived_at for id in memories[100:])
+                    raise OSError('synthetic lost partial batch acknowledgement')
+            return result
+        monkeypatch.setattr(core.messaging,'invalidate_transport',fail_after_seventh)
+        run(200)
+        assert partial_snapshot[:3]==[None]*3
+        assert all(value is not None for value in partial_snapshot[3:10])
+        assert all(value is None for value in partial_snapshot[10:])
+        completed=[core.memory.get(id).archived_at for id in memories[100:]]
+        assert completed[:3]==[None]*3 and all(value is not None for value in completed[3:])
+        assert completed[3:10]==partial_snapshot[3:10] # no repeated archive effects
+        assert observed['http_batches']==4
+        for group in (keys,partial_keys):
+            assert store.lookup(NS,group[:3])==dict(zip(group[:3],['armed','accepted','uncertain']))
+        import httpx
+        url=f'http://127.0.0.1:{listener.getsockname()[1]}/v1/messaging/worker/invalidate-batch'
+        payload={'platform':'discord','account_scope':'primary','conversation_id':channel,'reason':'DISCORD_MESSAGE_BULK_DELETED',
+                 'items':[{'native_message_id':'synthetic-limit-control','transport_revision':2}]}
+        with httpx.Client(trust_env=False) as client:
+            for credential in ('wrong',TOKEN):
+                assert client.post(url,json=payload,headers={'Authorization':'Bearer '+credential}).status_code in (401,403)
+            responses=[client.post(url,json=payload,headers={'Authorization':'Bearer '+MESSAGING}) for _ in range(21)]
+        assert any(r.status_code==429 and r.headers.get('Retry-After')=='60' for r in responses)
+        assert all(r.status_code in (200,429) for r in responses)
+        elapsed=time.monotonic()-started
+        assert elapsed<60 # no clock advances: event, replay, failure and active limit in one real window
+        print(f"bulk100: ordinary=97 protected=3 lookup_failure_invalidated=0 replay_unchanged=100 partial_replay=97/97 elapsed={elapsed:.3f}s limit429=confirmed")
     finally:
         server.should_exit=True;thread.join(timeout=10);listener.close()
     assert not thread.is_alive()

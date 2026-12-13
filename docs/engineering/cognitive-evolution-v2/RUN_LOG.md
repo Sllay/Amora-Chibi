@@ -830,3 +830,16 @@ adaptadores Core/SQLite; partes sequenciais, validação integral antes de qualq
 invalidação e fail-closed em erro. Nenhuma mudança do backend Python de runtime.
 59 testes Node e 52 Python verdes, sem skips, incluindo Core/PG18/TLS sintético.
 Detalhes em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md. Somente commit local.
+
+## 2026-12-13 — invalidações /delete em lote sobre 83d831e7
+
+Endpoint messaging autenticado, limitado a 100 itens/revisões individuais, usando
+as fences e operações canônicas; worker envia somente ausências confirmadas e
+propaga erros. Reentrega reconsulta recibos e converge inclusive após sete itens
+persistidos e resposta 500. Um evento de 100 IDs passa com um POST: 97 comuns
+invalidados, três protegidos intactos. Core/PG18.7/TLS descartáveis, SystemClock,
+sem avanço por request; controle 429/Retry-After confirmado em 3,703 s reais.
+154 Python e 71 Node verdes, zero falhas/skips; quatro avisos existentes, diff
+--check verde. Sem serviços reais/push/deploy; somente commit/patch privado.
+Evidência, comandos, falha inicial da asserção SQL e limites em
+../DELETE_RECEIPTS_POSTGRES_PREPARATION.md. Não é certificação live ou CI integral.

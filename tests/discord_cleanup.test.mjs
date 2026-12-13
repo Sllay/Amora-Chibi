@@ -95,6 +95,7 @@ function lab({ ownerId = K, receiptFile = undefined,
     assert.fail(`unexpected fake route ${path}`);
   } });
   const core = new Proxy({}, { get: (_, prop) => {
+    if (prop === 'invalidateSources') return async data => { unrelated.push(...data.items.map(item => ({ conversationId: data.conversationId, reason: data.reason, ...item }))); };
     if (prop === 'invalidateSource') return async data => { unrelated.push(data); };
     assert.fail(`cleanup must not access Core.${String(prop)}`);
   } });

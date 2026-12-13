@@ -29,6 +29,7 @@ from .models import (
     OutboundMessage,
     RoutingAction,
     TransportInvalidation,
+    TransportInvalidationBatch,
 )
 from .reflection_queue import ReflectionQueue
 from .explicit_memory import (
@@ -1677,6 +1678,16 @@ class PlatformMessagingService:
             message, decision, outbound, reason_codes, lease=_GENERATION_LEASE.get(),
             native_hash=self._hash(message.native_source_message_id),
         )
+
+    def invalidate_transport_batch(self, batch: TransportInvalidationBatch) -> dict[str, object]:
+        # Reuse the canonical revision fences and idempotent cancellation/archive
+        # operations. A partial failure is not acknowledged; replay safely reapplies
+        # every item, including operations after a fence that already committed.
+        common = batch.model_dump(exclude={"items"})
+        results = [self.invalidate_transport(TransportInvalidation(
+            **common, **item.model_dump(),
+        )) for item in batch.items]
+        return {"status": "ok", "results": results}
 
     def invalidate_transport(self, invalidation: TransportInvalidation) -> dict[str, object]:
         generation, floor_invalidated = self.attention.floor.invalidate_source(
