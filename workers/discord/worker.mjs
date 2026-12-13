@@ -9,6 +9,7 @@ import {
 } from './commands.mjs';
 import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
 import { CleanupReceipts } from './cleanup-receipts.mjs';
+import { configuredCoreReceipts } from './cleanup-core-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
 import { DiscordImageGeneration } from './image-generation.mjs';
 import { pollinationsConfig } from './pollinations.mjs';
@@ -169,7 +170,8 @@ export class DiscordWorker {
     });
     this.cleanup = new DiscordCleanup({
       rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
-      journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
+      journal: configuredCoreReceipts(process.env, this.accountScope)
+        ?? (cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null),
       live: (applicationId, botId) => this.ready && !this.stopped
         && this.applicationId === applicationId && this.botUserId === botId,
     });
@@ -262,7 +264,7 @@ export class DiscordWorker {
   async connect(presence) {
     if (this.socket || this.terminalGatewayError) return;
     if (this.cleanup.journal) {
-      try { this.cleanup.journal.open(); }
+      try { await this.cleanup.journal.open(); }
       catch { this.cleanup.report('CLEANUP_RECEIPT_STARTUP_FAILED'); }
     }
     await this.core.reportPresence('connecting', { generation: presence.generation }).catch(() => {});

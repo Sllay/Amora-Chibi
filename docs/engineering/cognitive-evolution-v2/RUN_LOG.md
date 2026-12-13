@@ -813,3 +813,12 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   As fixtures cobrem texto sem vocativo, flag desligada, ausência de
   consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
   Python com dados sintéticos.
+
+## 2026-12-13 — preparação local PG somente para recibos /delete
+
+Checkout separado da base 77816771; referência 4ce4e916 usada sem mesclar o lab.
+Schema próprio, gates/TLS do Core preservados, migração fora do startup, endpoint
+restrito e transferência somente de recibos. Defaults OFF. 51 testes Python e 53
+Node verdes, sem skips, PG18.7/TLS sintético em namespace sem rede externa.
+Não há aceite real Aiven/Discord nem alteração do volume/job de recuperação.
+Detalhes, erros do ensaio, limites e roteiro em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md.

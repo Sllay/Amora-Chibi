@@ -102,7 +102,7 @@ export class DiscordCleanup {
     const pending = this.inflight.get(`${applicationId}/${channel}/${id}`);
     if (pending) return pending;
     try {
-      const state = this.journal.get(applicationId, channel, id);
+      const state = await this.journal.get(applicationId, channel, id);
       if (state === 'armed' || state === 'uncertain') this.report('CLEANUP_RECEIPT_AMBIGUOUS_EVENT');
       return state !== null;
     } catch {
@@ -313,7 +313,7 @@ export class DiscordCleanup {
   async remove(request, applicationId, channelId, ids, bulk) {
     let reserved;
     try {
-      reserved = this.journal.reserve(applicationId, channelId, ids);
+      reserved = await this.journal.reserve(applicationId, channelId, ids);
     } catch (error) {
       this.report('CLEANUP_RECEIPT_RESERVE_FAILED');
       throw new Error(error?.message === 'RECEIPT_CAPACITY' ? 'RECEIPT_CAPACITY' : 'RECEIPT_UNAVAILABLE');
@@ -339,7 +339,7 @@ export class DiscordCleanup {
         ? 'uncertain' : null;
     }
     try {
-      this.journal.settle(applicationId, channelId, ids, state);
+      await this.journal.settle(applicationId, channelId, ids, state);
     } catch {
       // The durable armed record still protects against later invalidation.
       this.report('CLEANUP_RECEIPT_SETTLE_FAILED');
