@@ -9,6 +9,7 @@ import {
 } from './commands.mjs';
 import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
 import { CleanupReceipts } from './cleanup-receipts.mjs';
+import { configuredCoreReceipts } from './cleanup-core-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
 import { DiscordImageGeneration } from './image-generation.mjs';
 import { pollinationsConfig } from './pollinations.mjs';
@@ -169,7 +170,8 @@ export class DiscordWorker {
     });
     this.cleanup = new DiscordCleanup({
       rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
-      journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
+      journal: configuredCoreReceipts(process.env, this.accountScope)
+        ?? (cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null),
       live: (applicationId, botId) => this.ready && !this.stopped
         && this.applicationId === applicationId && this.botUserId === botId,
     });
@@ -262,7 +264,7 @@ export class DiscordWorker {
   async connect(presence) {
     if (this.socket || this.terminalGatewayError) return;
     if (this.cleanup.journal) {
-      try { this.cleanup.journal.open(); }
+      try { await this.cleanup.journal.open(); }
       catch { this.cleanup.report('CLEANUP_RECEIPT_STARTUP_FAILED'); }
     }
     await this.core.reportPresence('connecting', { generation: presence.generation }).catch(() => {});
@@ -1049,16 +1051,23 @@ export class DiscordWorker {
       (event?.ids || []).filter((id) => this.isBotAuthored(null, this.runtime.state(event.channel_id, id))).map(String),
     );
     const entries = this.runtime.recordBulkDelete(event);
-    const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
-    await Promise.all(relevant.map(async (entry) => {
-      if (await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, entry.id)) return;
-      return this.core.invalidateSource({
+    // Re-delivery must also retry an unacknowledged invalidation. Core owns
+    // persisted per-message revision fences; local Gateway dedupe is not an ACK.
+    const relevant = [...new Map(entries.filter(entry => !botIds.has(String(entry.id)))
+      .map(entry => [entry.id, entry])).values()];
+    const cleanup = await this.cleanup.cleanupDeletes(this.applicationId, event.channel_id, relevant.map(entry => entry.id));
+    const ordinary = relevant.filter(entry => !cleanup.has(entry.id));
+    for (let offset = 0; offset < ordinary.length; offset += 100) {
+      // Do not swallow HTTP errors (including 429), and do not retry in a loop.
+      // A later Gateway re-delivery rechecks receipts before safely replaying.
+      await this.core.invalidateSources({
         conversationId: event.channel_id,
-        nativeMessageId: entry.id,
         reason: 'DISCORD_MESSAGE_BULK_DELETED',
-        transportRevision: entry.revision,
-      }).catch(() => {});
-    }));
+        items: ordinary.slice(offset, offset + 100).map(entry => ({
+          nativeMessageId: entry.id, transportRevision: entry.revision,
+        })),
+      });
+    }
   }
 
   handleReaction(event, added) {

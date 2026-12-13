@@ -104,8 +104,20 @@ export class CleanupReceipts {
   }
 
   get(application, channel, id) {
-    return this.open().prepare('SELECT state FROM cleanup_receipt_v1 WHERE scope_hash=?')
-      .get(scopeKey(application, this.account, channel, id))?.state ?? null;
+    return this.getMany(application, channel, [id]).get(id);
+  }
+
+  getMany(application, channel, ids) {
+    if (!Array.isArray(ids) || ids.length > 100 || new Set(ids).size !== ids.length) {
+      throw new Error('CLEANUP_LOOKUP_BATCH_LIMIT');
+    }
+    if (!ids.length) return new Map();
+    const keys = ids.map(id => scopeKey(application, this.account, channel, id));
+    const rows = this.open().prepare(
+      `SELECT scope_hash,state FROM cleanup_receipt_v1 WHERE scope_hash IN (${keys.map(() => '?').join(',')})`,
+    ).all(...keys);
+    const found = new Map(rows.map(row => [row.scope_hash, row.state]));
+    return new Map(ids.map((id, i) => [id, found.get(keys[i]) ?? null]));
   }
 
   close() {

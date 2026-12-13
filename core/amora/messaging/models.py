@@ -437,6 +437,31 @@ class TransportInvalidation(BaseModel):
     transport_revision: int | None = Field(default=None, ge=1, le=1_000_000)
 
 
+class TransportInvalidationItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    native_message_id: str = Field(min_length=1, max_length=512)
+    transport_revision: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class TransportInvalidationBatch(BaseModel):
+    """One bounded transport event; identity and scope cannot vary per item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: MessagingPlatform
+    account_scope: str = Field(default="primary", min_length=1, max_length=96)
+    conversation_id: str = Field(min_length=1, max_length=512)
+    reason: str = Field(min_length=1, max_length=120)
+    items: list[TransportInvalidationItem] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def distinct_messages(self):
+        if len({item.native_message_id for item in self.items}) != len(self.items):
+            raise ValueError("duplicate native message")
+        return self
+
+
 class AttentionDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -813,3 +813,33 @@ reuso de grant e metadados falsos na API. Não altera schema, histórico ou fila
   As fixtures cobrem texto sem vocativo, flag desligada, ausência de
   consentimento e outro autor. Após o ajuste, passaram 39 testes Node e 103
   Python com dados sintéticos.
+
+## 2026-12-13 — preparação local PG somente para recibos /delete
+
+Checkout separado da base 77816771; referência 4ce4e916 usada sem mesclar o lab.
+Schema próprio, gates/TLS do Core preservados, migração fora do startup, endpoint
+restrito e transferência somente de recibos. Defaults OFF. 51 testes Python e 53
+Node verdes, sem skips, PG18.7/TLS sintético em namespace sem rede externa.
+Não há aceite real Aiven/Discord nem alteração do volume/job de recuperação.
+Detalhes, erros do ensaio, limites e roteiro em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md.
+
+## 2026-12-13 — lookup de recibos em lote, correção sobre 11f6e89c
+
+Repro 20 consultas para 20 mensagens. Corrigido para getMany parametrizado nos
+adaptadores Core/SQLite; partes sequenciais, validação integral antes de qualquer
+invalidação e fail-closed em erro. Nenhuma mudança do backend Python de runtime.
+59 testes Node e 52 Python verdes, sem skips, incluindo Core/PG18/TLS sintético.
+Detalhes em ../DELETE_RECEIPTS_POSTGRES_PREPARATION.md. Somente commit local.
+
+## 2026-12-13 — invalidações /delete em lote sobre 83d831e7
+
+Endpoint messaging autenticado, limitado a 100 itens/revisões individuais, usando
+as fences e operações canônicas; worker envia somente ausências confirmadas e
+propaga erros. Reentrega reconsulta recibos e converge inclusive após sete itens
+persistidos e resposta 500. Um evento de 100 IDs passa com um POST: 97 comuns
+invalidados, três protegidos intactos. Core/PG18.7/TLS descartáveis, SystemClock,
+sem avanço por request; controle 429/Retry-After confirmado em 3,703 s reais.
+154 Python e 71 Node verdes, zero falhas/skips; quatro avisos existentes, diff
+--check verde. Sem serviços reais/push/deploy; somente commit/patch privado.
+Evidência, comandos, falha inicial da asserção SQL e limites em
+../DELETE_RECEIPTS_POSTGRES_PREPARATION.md. Não é certificação live ou CI integral.

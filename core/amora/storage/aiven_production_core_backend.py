@@ -23,6 +23,12 @@ def production_core_backend_from_environment() -> PostgresBackendCandidate:
     restored independently and verified, and new-memory read/write tested.
     This function is fail-closed and never performs migrations/import/cutover.
     """
+    require_production_core_policy()
+    return _tls_pinned_aiven_backend("amora-pg18-production-guarded")
+
+
+def require_production_core_policy():
+    """Shared gate; no credentials, sockets or migrations."""
     if os.getenv("AMORA_STORAGE_BACKEND", "") != "postgres":
         raise PostgresRuntimeError("PG_PRODUCTION_SELECTOR_REQUIRED")
     if os.getenv("AMORA_PG_PRODUCTION_APPROVAL", "") != _PRODUCTION_APPROVAL:
@@ -36,4 +42,3 @@ def production_core_backend_from_environment() -> PostgresBackendCandidate:
         and os.getenv("AMORA_ASSET_STORAGE", "") != "database"
     ):
         raise PostgresRuntimeError("PG_PRODUCTION_AVATAR_DURABILITY_REQUIRED")
-    return _tls_pinned_aiven_backend("amora-pg18-production-guarded")
