@@ -1,3 +1,4 @@
+import { installCleanupDrain } from './cleanup-drain-export.mjs';
 import { createHash } from 'node:crypto';
 import { coreJsonBytes, MessagingCoreClient, workerConfig } from '../common/core-client.mjs';
 import {
@@ -1488,7 +1489,10 @@ async function main() {
   });
   process.on('SIGTERM', () => worker.stop());
   process.on('SIGINT', () => worker.stop());
-  await worker.run();
+  const stopDrain = installCleanupDrain(worker,
+    process.env.AMORA_DISCORD_CLEANUP_CUTOVER === '1',
+    safeLog, process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH);
+  try { await worker.run(); } finally { stopDrain(); }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

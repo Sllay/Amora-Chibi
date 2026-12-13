@@ -81,10 +81,20 @@ export class DiscordCleanup {
     this.sleep = sleep;
     this.preview = null;
     this.busy = false;
+    this.draining = false;
     this.journal = journal;
     this.inflight = new Map();
     this.seen = new Map();
     this.cooldownUntil = 0;
+  }
+
+  startDrain() {
+    this.draining = true;
+    this.preview = null;
+  }
+
+  get drained() {
+    return this.draining && !this.busy && this.inflight.size === 0;
   }
 
   sweep() {
@@ -215,6 +225,10 @@ export class DiscordCleanup {
         await respond('Limpeza indisponível para esta conta ou neste contexto.');
         return true;
       }
+      if (this.draining) {
+        await respond('Limpeza pausada durante a migração. Nenhuma nova exclusão foi iniciada.');
+        return true;
+      }
       if (!this.journal) {
         await respond('Limpeza indisponível sem registro durável configurado.');
         return true;
@@ -255,7 +269,7 @@ export class DiscordCleanup {
         { type: 2, style: 2, label: 'Cancelar', custom_id: `${PREFIX}${nonce}:cancel` },
       ] }] : [];
       const preview = await this.edit(interaction, previewText(scope, found), buttons);
-      if (found.count && snowflake(preview?.id) && current()) {
+      if (!this.draining && found.count && snowflake(preview?.id) && current()) {
         this.preview = { nonce, messageId: preview.id, scope, found, botId, applicationId: interaction.application_id, expires: this.now() + PREVIEW_TTL };
       }
       this.report('CLEANUP_PREVIEW', `selected=${found.count} channels=${found.groups.length} partial=${Boolean(found.gaps.size)}`);

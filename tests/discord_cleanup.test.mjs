@@ -599,3 +599,53 @@ for (const emptyFile of [false, true]) {
     assert.equal(replacement.deletes.length, 0);
   });
 }
+
+test('drain rejects new requests and confirmations, waits for settlement, and exports exactly once', async () => {
+  const { exportDrainedLedger } = await import('../workers/discord/cleanup-drain-export.mjs');
+  const { createHash } = await import('node:crypto');
+  const { readFileSync, statSync } = await import('node:fs');
+  const { CleanupReceipts } = await import('../workers/discord/cleanup-receipts.mjs');
+  const l = lab(), cleanup = l.worker.cleanup;
+  const a = l.message(ROOM, DAY, 1), b = l.message(ROOM, DAY, 2);
+  l.history.set(ROOM, [a, b]);
+  let enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const paused = new Promise(resolve => { release = resolve; });
+  l.controls.onDelete = () => { enter(); return paused; };
+  await l.invoke('delete');
+  const active = l.press('confirm');
+  await entered;
+  cleanup.startDrain();
+  const out = l.receiptFile + '.export';
+  try {
+    assert.equal(cleanup.drained, false);
+    await assert.rejects(exportDrainedLedger(cleanup, cleanup.journal, out), /NOT_DRAINED/);
+    await l.invoke('wipe');
+    await l.press('confirm');
+    assert.equal(l.deletes.length, 1);
+    assert.ok(l.callbacks.slice(-2).every(x => x.data.content.includes('Limpeza pausada')));
+  } finally { release(); }
+  await active;
+  assert.equal(cleanup.drained, true);
+  const digest = await exportDrainedLedger(cleanup, cleanup.journal, out);
+  assert.equal(statSync(out).mode & 0o777, 0o600);
+  assert.equal(digest, createHash('sha256').update(readFileSync(out)).digest('hex'));
+  const copy = new CleanupReceipts(out, 'primary');
+  try {
+    assert.equal(copy.get(APP, ROOM, a.id), 'accepted');
+    assert.equal(copy.get(APP, ROOM, b.id), 'accepted');
+  } finally { copy.close(); }
+  await assert.rejects(exportDrainedLedger(cleanup, cleanup.journal, out), { code: 'EEXIST' });
+  assert.equal(digest, createHash('sha256').update(readFileSync(out)).digest('hex'));
+});
+
+test('newly draining worker does not accept a pre-existing delete preview', async () => {
+  const l = lab();
+  l.history.set(ROOM, [l.message(ROOM, DAY, 1)]);
+  await l.invoke('delete');
+  l.worker.cleanup.startDrain();
+  await l.press('confirm');
+  assert.equal(l.deletes.length, 0);
+  assert.equal(l.worker.cleanup.drained, true);
+  assert.match(l.callbacks.at(-1).data.content, /Limpeza pausada/);
+});
