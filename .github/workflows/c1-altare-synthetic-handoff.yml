@@ -1,0 +1,86 @@
+name: C1 synthetic handoff image
+on:
+  push:
+    branches: [handoff/c1-altare-synthetic-oci-20261216]
+    paths:
+      - .github/workflows/c1-altare-synthetic-handoff.yml
+      - tools/ops/c1-altare-synthetic-handoff/**
+permissions: {}
+concurrency:
+  group: c1-altare-synthetic-handoff
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Sllay/Amora-Chibi' && github.ref == 'refs/heads/handoff/c1-altare-synthetic-oci-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_IMAGE: ghcr.io/sllay/amora-c1-candidate-d850f7b8-20261213-c7f4e2@sha256:8439c35fb58ad311d4499364d148a5f554f866ef034eaeb60f948dbff8b03036
+      TARGET_IMAGE: ghcr.io/sllay/amora-c1-altare-synthetic-20261216:03512f965139
+      TARGET_DIGEST: sha256:03512f965139509d095a9592f56bcae4227ee30d084cc5027b41bdfcec2ca190
+      HANDOFF_DIR: tools/ops/c1-altare-synthetic-handoff
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ops/c1-altare-synthetic-handoff
+      - name: Verify ORAS distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/c1"
+          cd "$RUNNER_TEMP/c1"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 60             https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz             -o oras.tar.gz
+          printf '%s\n' 'd8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1  oras.tar.gz' | sha256sum --check --strict
+          tar -xzf oras.tar.gz oras
+      - name: Require access to the existing private candidate
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/c1"
+          trap 'rm -f "$PWD/auth.json"' EXIT
+          umask 077
+          printf '%s' "$GHCR_TOKEN" | ./oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$PWD/auth.json" >/dev/null
+          unset GHCR_TOKEN
+          if ! ./oras manifest fetch --registry-config "$PWD/auth.json" "$SOURCE_IMAGE" >/dev/null; then
+            echo '::error::This workflow cannot read the existing private candidate by digest; no package write attempted.'
+            exit 1
+          fi
+          ./oras cp --from-registry-config "$PWD/auth.json" --to-oci-layout "$SOURCE_IMAGE" input:candidate
+      - name: Build and verify the pinned synthetic OCI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$HANDOFF_DIR/build.py" "$RUNNER_TEMP/c1/input" "$RUNNER_TEMP/c1/output"
+      - name: Upload only the pinned synthetic image and verify it stays private
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/c1"
+          umask 077
+          trap 'rm -f "$PWD/auth.json" "$PWD/empty.json"' EXIT
+          printf '%s' "$GHCR_TOKEN" | ./oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$PWD/auth.json" >/dev/null
+          unset GHCR_TOKEN
+          printf '{"auths":{}}' > empty.json
+          if ./oras repo tags --registry-config "$PWD/empty.json" "${TARGET_IMAGE%:*}" >/dev/null 2>&1; then
+            echo '::error::Target is already accessible without credentials; refusing publication.'
+            exit 1
+          fi
+          ./oras cp --from-oci-layout --to-registry-config "$PWD/auth.json" output:c1-synthetic "$TARGET_IMAGE"
+          test "$(./oras manifest fetch --registry-config "$PWD/auth.json" "$TARGET_IMAGE" | sha256sum | cut -d ' ' -f 1)" = "${TARGET_DIGEST#sha256:}"
+          if ./oras manifest fetch --registry-config "$PWD/empty.json" "${TARGET_IMAGE%:*}@$TARGET_DIGEST" >/dev/null 2>&1; then
+            echo '::error::Anonymous read succeeded; do not use this image.'
+            exit 1
+          fi
+          printf 'Validated exact digest: %s\n' "$TARGET_DIGEST"
+      - name: Clean runner files
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/c1"
