@@ -35,8 +35,9 @@ class LiveTransportError(RuntimeError):
 
 
 class InferwayOnly:
-    def __init__(self, send, budget):
+    def __init__(self, send, budget, *, require_explicit_zero=False):
         self.send = send
+        self.require_explicit_zero = require_explicit_zero
         self.budget = budget
         self.failure = None
         self.attempts = 0
@@ -88,8 +89,8 @@ class InferwayOnly:
                 if not valid:
                     self.stop("nonzero or unreadable Inferway cost metadata")
                 cost_confirmed = True
-        # Missing cost fields are not evidence of zero. The existing attestation
-        # is the admission rule; review the control receipt before full corpus.
+        # The single control may be reconciled afterward by request ID.
+        # Once the batch starts, missing cost must stop further dispatches.
         request_id = response.headers.get("X-Request-ID") or body.get("id")
         record = {"request_id": request_id, "model": EXPECTED_MODEL, "status": response.status_code}
         if case_id is not None:
@@ -99,6 +100,8 @@ class InferwayOnly:
         if cost_confirmed:
             record["cost_signal"] = 0
         self.receipts.append(record)
+        if self.require_explicit_zero and not cost_confirmed:
+            self.stop("Inferway batch cost metadata missing; no retry")
         return response
 
 
@@ -133,7 +136,11 @@ async def execute(args, cases):
         async def send(*a, **kw):
             return await direct_post(client, *a, **kw)
 
-        transport = InferwayOnly(send, len(cases) * (2 if args.rewrite else 1))
+        transport = InferwayOnly(
+            send,
+            len(cases) * (2 if args.rewrite else 1),
+            require_explicit_zero=args.control_verdict is not None,
+        )
         try:
             with tempfile.TemporaryDirectory(prefix="c5-live-private-") as root:
                 data = await run(cases, Path(root), 1, live_transport=transport)

@@ -106,12 +106,20 @@ IDs de origem separado e privado. Exemplo de uma linha fictícia:
 {"request_ref":"REQ-1","binding_ref":"KEY-1","model":"inferway/qwen3.8-27b-uncensored","started_at":"19/12/2026 17:01:13,012 BRT","final":true,"cost":"0,00","unit":"USD"}
 ```
 
+No bloco `capture`, só declare `source: "requests_manual"` depois de ler
+Requests; anote `captured_at` com fuso, os limites fixos `window_start` e
+`window_stop` e a `cost_unit` exibida na fonte. O template deixa origem,
+hora e unidade nulas. Unidade ausente ou divergente da linha impede
+conciliação. O bloco é uma transcrição, não autenticação do provedor.
 O campo `attributed_request_ref` fica nulo até atribuição humana independente;
 uma única linha na janela não basta. `cost` e `unit` ausentes na origem ficam
 nulos. Honre a precisão e o fuso da fonte. O leitor aceita ISO com offset ou Z
 e DD/MM/AAAA HH:MM:SS com BRT/UTC explícito; horários ambíguos não são inferidos.
-Deduplica linhas equivalentes independentemente da ordem; conflito não é
-silenciado. A saída contém só decisão histórica, contagens e custo agregado
+Detecta cópias equivalentes independentemente da ordem, mas não as
+usa para conciliar: cópia ou conflito torna a captura inconclusiva.
+Qualquer linha fora da janela, de outra chave ou de outro modelo
+também invalida a captura desta tentativa. O leitor não descarta dados
+de um recorte misturado para atribuir um zero à linha restante. A saída contém só decisão histórica, contagens e custo agregado
 quando conclusivo, sem aliases ou dados de origem.
 
 ```text
@@ -143,3 +151,24 @@ janela invertida/vazia e correspondência do template e exemplo com o
 código. Todos os casos de erro retornam inconclusivo e não liberam o lote.
 
 Para a consulta autorizada, use o [roteiro de captura em uma página](AMORA_C5_CAPTURA_REQUESTS.md).
+
+### Custo por chamada na execução futura
+
+O par de controle pode devolver um identificador sem sinal de custo,
+para conciliação individual em leitura. Isso não libera o lote. Já no
+lote, depois dos dois controles válidos, a primeira resposta sem custo
+explícito interrompe novas chamadas. O executor preserva os recibos parciais
+em arquivo privado com `released: false`; não produz relatório normal.
+O bloqueio não presume cobrança nem permite tentar outra rota.
+
+### Completude e total da captura
+
+`complete` só é verdadeiro após cobrir todas as páginas do recorte, e
+`expected_rows` é a contagem observada na origem, antes da transcrição.
+Se não for possível confirmar a cobertura ou se a contagem não bater,
+o leitor retorna inconclusivo. Captura completa de zero linhas continua
+sem evidência da chamada. `reported_total` é opcional: só copie o total
+explícito do mesmo recorte e na mesma unidade, se existir; nunca saldo
+ou total da conta. Se informado e divergente do custo individual da
+única linha atribuída, bloqueia a conciliação. Zero continua exigindo
+custo individual explícito; o agregado não substitui esse campo.

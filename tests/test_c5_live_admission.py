@@ -126,7 +126,7 @@ def test_live_failure_preserves_private_receipts_without_normal_output(tmp_path,
         live_transport.receipts.append({"request_id": "fictional", "status": 200, "cost_signal": 0})
         raise LiveDeliveryError("unusable_outbox_reply")
     monkeypatch.setattr(probe, "run", reject)
-    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False)
+    args = SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False)
     with pytest.raises(LiveDeliveryError):
         asyncio.run(probe.execute(args, [{}]))
     assert not out.exists()
@@ -177,7 +177,7 @@ def test_http_failure_keeps_earlier_receipt_and_preserves_original_error(tmp_pat
 
     monkeypatch.setattr(probe, "run", fake_run)
     with pytest.raises(probe.LiveTransportError, match="429; Retry-After 11s"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=True), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=True), [{}]))
     assert not out.exists()
     if collision:
         assert original.read_text() == "previous evidence"
@@ -204,7 +204,7 @@ def test_diagnostic_write_error_leaves_the_original_failure(tmp_path, monkeypatc
     monkeypatch.setattr(probe, "write_failed_evidence", unwritable)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed") as caught:
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=False), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{}]))
     assert caught.value.__notes__ == ["C5 failed evidence could not be written"]
     assert not out.exists()
 
@@ -223,9 +223,53 @@ def test_network_error_writes_non_admitting_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=False), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{}]))
     evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
     assert evidence["released"] is False
     assert evidence["http_attempts"] == 1
     assert evidence["private_receipts"] == []
     assert not out.exists()
+
+
+def test_control_records_missing_cost_without_calling_it_zero():
+    async def send(*_args, **_kwargs):
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": "fixture-control",
+                                        "usage": {"prompt_tokens": 1}})
+    transport = InferwayOnly(send, 1)
+    assert invoke(transport).status_code == 200
+    assert transport.receipts[0]["request_id"] == "fixture-control"
+    assert "cost_signal" not in transport.receipts[0]
+
+
+def test_admitted_batch_aborts_on_first_missing_cost_and_preserves_partial_receipts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+
+    calls = []
+    async def fake_run(*_args, live_transport):
+        async def fake_send(*_args, **_kwargs):
+            calls.append(1)
+            current = len(calls)
+            usage = {"cost": "0.00"} if current == 1 else {"prompt_tokens": 1}
+            return httpx.Response(200, json={"model": EXPECTED_MODEL,
+                "id": f"fixture-{current}", "usage": usage})
+        live_transport.send = fake_send
+        assert (await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})).status_code == 200
+        for _ in range(2):
+            with pytest.raises(probe.LiveTransportError, match="batch cost metadata missing"):
+                await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+        live_transport.require_healthy()
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "batch.json"
+    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False,
+                           control_verdict=tmp_path / "validated-before-execute.json")
+    with pytest.raises(probe.LiveTransportError, match="batch cost metadata missing"):
+        asyncio.run(probe.execute(args, [{}, {}, {}]))
+    assert len(calls) == 2 and not out.exists()
+    evidence = json.loads((tmp_path / "batch.json.failed.json").read_text())
+    assert evidence["released"] is False and evidence["http_attempts"] == 2
+    before, stopped = evidence["private_receipts"]
+    assert before["cost_signal"] == 0 and "cost_signal" not in stopped
+    assert stopped["request_id"] == "fixture-2"

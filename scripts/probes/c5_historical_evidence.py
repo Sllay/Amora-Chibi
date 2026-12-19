@@ -13,6 +13,10 @@ START = datetime.fromisoformat("2026-12-19T20:01:00.159+00:00")
 STOP = datetime.fromisoformat("2026-12-19T20:01:23.106+00:00")
 MODEL = "inferway/qwen3.8-27b-uncensored"
 ALIAS = re.compile(r"(?:REQ|KEY)-[0-9]{1,4}")
+CAPTURE_FIELDS = {
+    "source", "captured_at", "window_start", "window_stop", "cost_unit",
+    "complete", "expected_rows", "reported_total",
+}
 ROW_FIELDS = {"request_ref", "binding_ref", "model", "started_at", "final", "cost", "unit"}
 
 
@@ -36,6 +40,14 @@ def alias(value, prefix):
     return value
 
 
+def amount(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d{1,12}(?:[.,]\d{1,12})?", value):
+        raise ValueError
+    return Decimal(value.replace(",", ".")).normalize()
+
+
 def normalize(row):
     if not isinstance(row, dict) or set(row) != ROW_FIELDS or type(row["final"]) is not bool:
         raise ValueError
@@ -46,19 +58,31 @@ def normalize(row):
         raise ValueError
     if unit is not None and (not isinstance(unit, str) or not re.fullmatch(r"[A-Z]{3}", unit)):
         raise ValueError
-    if cost is not None:
-        if not isinstance(cost, str) or not re.fullmatch(r"\d{1,12}(?:[.,]\d{1,12})?", cost):
-            raise ValueError
-        cost = Decimal(cost.replace(",", ".")).normalize()
-    return req, binding, model, parse_time(row["started_at"]), row["final"], cost, unit
+    return req, binding, model, parse_time(row["started_at"]), row["final"], amount(cost), unit
 
 
 def reconcile(data):
     result = {"released": False, "decision": "inconclusivo"}
     if START >= STOP:
         return {**result, "reason": "janela_invalida"}
-    if not isinstance(data, dict) or set(data) != {"test_binding_ref", "attributed_request_ref", "rows"}:
+    if not isinstance(data, dict) or set(data) != {"capture", "test_binding_ref", "attributed_request_ref", "rows"}:
         return {**result, "reason": "entrada_invalida"}
+    capture = data["capture"]
+    if not isinstance(capture, dict) or set(capture) != CAPTURE_FIELDS:
+        return {**result, "reason": "metadados_invalidos"}
+    if capture["source"] is None or capture["captured_at"] is None or capture["cost_unit"] is None:
+        return {**result, "reason": "metadados_nao_confirmados"}
+    unit_declared = capture["cost_unit"]
+    try:
+        if (capture["source"] != "requests_manual"
+                or not isinstance(unit_declared, str)
+                or not re.fullmatch(r"[A-Z]{3}", unit_declared)
+                or parse_time(capture["captured_at"]) < STOP
+                or parse_time(capture["window_start"]) != START
+                or parse_time(capture["window_stop"]) != STOP):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError):
+        return {**result, "reason": "metadados_invalidos"}
     try:
         key = alias(data["test_binding_ref"], "KEY")
         attested = data["attributed_request_ref"]
@@ -66,16 +90,30 @@ def reconcile(data):
             alias(attested, "REQ")
         if not isinstance(data["rows"], list):
             raise ValueError
+        reported_total = amount(capture["reported_total"])
+        expected = capture["expected_rows"]
+        if type(capture["complete"]) is not bool or (
+            expected is not None and (type(expected) is not int or expected < 0)
+        ):
+            raise ValueError
         rows = [normalize(row) for row in data["rows"]]
     except (ValueError, TypeError, OverflowError):
         return {**result, "reason": "entrada_invalida"}
 
+    if not capture["complete"] or expected is None or expected != len(rows):
+        return {**result, "reason": "captura_incompleta"}
+
     unique = set(rows)
     eligible = [row for row in unique if row[1:3] == (key, MODEL) and START <= row[3] <= STOP]
     counts = {"candidates": len(eligible), "exact_duplicates": len(rows) - len(unique)}
-    for req in {row[0] for row in eligible}:
-        if sum(row[0] == req for row in unique) != 1:
-            return {**result, **counts, "reason": "duplicata_conflitante"}
+    if len({row[0] for row in unique}) != len(unique):
+        return {**result, **counts, "reason": "duplicata_conflitante"}
+    if counts["exact_duplicates"]:
+        return {**result, **counts, "reason": "captura_duplicada"}
+    if any(not START <= row[3] <= STOP for row in unique):
+        return {**result, **counts, "reason": "fora_da_janela"}
+    if any(row[1:3] != (key, MODEL) for row in unique):
+        return {**result, **counts, "reason": "escopo_divergente"}
     if len(eligible) != 1:
         return {**result, **counts, "reason": "sem_linha" if not eligible else "linhas_ambiguas"}
     req, _, _, _, final, cost, unit = eligible[0]
@@ -83,6 +121,12 @@ def reconcile(data):
         return {**result, **counts, "reason": "atribuicao_nao_confirmada"}
     if not final or cost is None or unit is None:
         return {**result, **counts, "reason": "custo_final_nao_confirmado"}
+    if unit != unit_declared:
+        return {**result, **counts, "reason": "unidade_divergente"}
+    # A confirmed historical attempt has at most one eligible request, so
+    # this individual cost is also the qualified total for this capture.
+    if reported_total is not None and reported_total != cost:
+        return {**result, **counts, "reason": "total_divergente"}
     return {**result, **counts, "decision": "cobranca" if cost > 0 else "zero",
             "reason": "custo_final_explicito", "total": format(cost, "f"), "unit": unit}
 

@@ -13,19 +13,39 @@ def row():
                 started_at="2026-12-19T20:01:13.012Z", final=True, cost="0.000", unit="USD")
 
 
-def run(rows, attributed="REQ-1"):
-    return reconcile(dict(test_binding_ref="KEY-1", attributed_request_ref=attributed, rows=rows))
+def capture_metadata(expected_rows=1):
+    return dict(source="requests_manual", captured_at="19/12/2026 20:02:00 UTC",
+                window_start="19/12/2026 17:01:00,159 BRT",
+                window_stop="2026-12-19T20:01:23.106Z", cost_unit="USD",
+                complete=True, expected_rows=expected_rows, reported_total=None)
 
 
-def test_equivalent_zones_decimal_and_reordered_deduplication(row):
+def run(rows, attributed="REQ-1", capture=None):
+    return reconcile(dict(capture=capture_metadata(len(rows)) if capture is None else capture,
+                          test_binding_ref="KEY-1", attributed_request_ref=attributed, rows=rows))
+
+
+def test_equivalent_zones_and_decimal_do_not_hide_duplicate_capture(row):
     dup = dict(row, started_at="19/12/2026 17:01:13,012 BRT", cost="0,00")
-    before = dict(row, request_ref="REQ-2", started_at="19/12/2026 20:00:59 UTC")
-    after = dict(row, request_ref="REQ-3", started_at="2026-12-19 17:01:24-03:00")
-    first = run([after, dup, before, row])
-    assert first == run([row, before, dup, after])
-    assert first["decision"] == "zero" and first["exact_duplicates"] == 1
-    assert first["released"] is False
+    first = run([dup, row])
+    assert first == run([row, dup])
+    assert first["reason"] == "captura_duplicada" and first["exact_duplicates"] == 1
+    assert first["decision"] == "inconclusivo" and first["released"] is False
     assert "REQ-" not in str(first) and "KEY-" not in str(first)
+
+
+def test_mixed_capture_with_outside_row_never_assigns_cost(row):
+    outside = dict(row, request_ref="REQ-2", started_at="19/12/2026 17:01:24 BRT")
+    result = run([outside, row])
+    assert result == run([row, outside])
+    assert result["reason"] == "fora_da_janela" and "total" not in result
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+
+
+def test_only_unambiguous_capture_of_explicit_zero_assigns_zero(row):
+    result = run([row])
+    assert result["decision"] == "zero" and result["total"] == "0"
+    assert result["released"] is False
 
 
 @pytest.mark.parametrize("value", ["2026-12-19 17:01:13", "20:01:13 UTC", "19/12/2026 17:01 BRT"])
@@ -36,7 +56,7 @@ def test_missing_timezone_or_precision_is_not_guessed(value):
 
 @pytest.mark.parametrize("value", ["2026-12-19 17:01:00.158-03:00", "2026-12-19 20:01:23.107Z"])
 def test_subsecond_boundaries_do_not_expand(row, value):
-    assert run([dict(row, started_at=value)])["reason"] == "sem_linha"
+    assert run([dict(row, started_at=value)])["reason"] == "fora_da_janela"
 
 
 def test_conflicting_duplicate_outside_window_blocks(row):
@@ -99,7 +119,7 @@ def test_cli_rejects_corrupt_json_and_duplicate_fields_without_echo(tmp_path, ro
     import subprocess
 
     private_marker = "fixture-hidden-marker"
-    correct = json.dumps(dict(test_binding_ref="KEY-1", attributed_request_ref="REQ-1", rows=[row]))
+    correct = json.dumps(dict(capture=capture_metadata(), test_binding_ref="KEY-1", attributed_request_ref="REQ-1", rows=[row]))
     if kind == "malformed":
         raw = '{"rows": [ "' + private_marker
     elif kind == "duplicate_top_level":
@@ -128,8 +148,10 @@ def test_documented_template_and_example_match_parser_schema():
     example = json.loads(re.search(r"```json\n([^\n]+)\n```", doc)[1])
     assert set(example) == reader.ROW_FIELDS
     assert run([example])["decision"] == "zero"
-    assert reconcile(template)["reason"] == "sem_linha"
-    assert reconcile({**template, "rows": [example]})["reason"] == "atribuicao_nao_confirmada"
+    assert reconcile(template)["reason"] == "metadados_nao_confirmados"
+    assert reconcile({**template, "capture": capture_metadata(0)})["reason"] == "sem_linha"
+    assert reconcile({**template, "capture": capture_metadata(),
+                      "rows": [example]})["reason"] == "atribuicao_nao_confirmada"
 
 
 def test_capture_runbook_sample_and_empty_template_cannot_admit_batch(tmp_path):
@@ -155,3 +177,100 @@ def test_capture_runbook_sample_and_empty_template_cannot_admit_batch(tmp_path):
         verdict.write_text(result.stdout, encoding="utf-8")
         with pytest.raises(ValueError, match="live batch not admitted"):
             require_control_verdict(verdict, {"cases": [{"id": "casual-01"}]}, "540c8b8")
+
+
+@pytest.mark.parametrize("field", ["source", "captured_at", "window_start", "window_stop", "cost_unit"])
+def test_capture_with_missing_origin_or_window_field_is_inconclusive(row, field):
+    capture = capture_metadata()
+    capture.pop(field)
+    result = run([row], capture=capture)
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "metadados_invalidos"}
+
+
+@pytest.mark.parametrize("change", [
+    {"source": "unverified"},
+    {"window_start": "2026-12-19T20:01:00Z"},
+    {"window_stop": "2026-12-19T20:02:00Z"},
+    {"captured_at": "2026-12-19T20:01:00Z"},
+])
+def test_wrong_source_or_declared_window_never_attributes_cost(row, change):
+    result = run([row], capture=capture_metadata() | change)
+    assert result["reason"] == "metadados_invalidos"
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result
+
+
+@pytest.mark.parametrize(("override", "reason"), [
+    ({"unit": None}, "custo_final_nao_confirmado"),
+    ({"unit": "BRL"}, "unidade_divergente"),
+    ({"request_ref": None}, "entrada_invalida"),
+    ({"request_ref": ""}, "entrada_invalida"),
+])
+def test_explicit_zero_without_matching_unit_and_unique_identifier_is_not_assigned(row, override, reason):
+    result = run([row | override])
+    assert result["reason"] == reason
+    assert result["released"] is False and result["decision"] == "inconclusivo"
+    assert "total" not in result
+
+
+@pytest.mark.parametrize("change,rows_mode", [
+    ({"complete": False}, "one"),
+    ({"expected_rows": None}, "one"),
+    ({"expected_rows": 2}, "one"),
+    ({"expected_rows": 0}, "one"),
+    ({"expected_rows": 1}, "empty"),
+])
+def test_partial_pagination_or_truncation_cannot_assign_cost(row, change, rows_mode):
+    result = run([row] if rows_mode == "one" else [], capture=capture_metadata() | change)
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "captura_incompleta"}
+
+
+def test_empty_complete_capture_is_still_not_zero():
+    result = run([], capture=capture_metadata(0))
+    assert result["reason"] == "sem_linha"
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result
+
+
+@pytest.mark.parametrize(("individual", "total"), [("0", "0.001"), ("0.001", "0")])
+def test_divergent_reported_total_never_assigns_cost(row, individual, total):
+    result = run([dict(row, cost=individual)], capture=capture_metadata() | {"reported_total": total})
+    assert result["reason"] == "total_divergente"
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result
+
+
+def test_matching_total_does_not_replace_the_individual_receipt(row):
+    capture = capture_metadata() | {"reported_total": "0,0000"}
+    missing = run([dict(row, cost=None)], capture=capture)
+    complete = run([row], capture=capture)
+    assert missing["reason"] == "custo_final_nao_confirmado"
+    assert complete["decision"] == "zero" and complete["released"] is False
+
+
+@pytest.mark.parametrize("total", ["-0.001", "NaN", "Infinity"])
+def test_invalid_declared_total_is_not_decoded(row, total):
+    result = run([row], capture=capture_metadata() | {"reported_total": total})
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
+
+
+@pytest.mark.parametrize("change", [
+    {"binding_ref": "KEY-2"},
+    {"model": "inferway/modelo-ficticio"},
+    {"binding_ref": "KEY-2", "model": "inferway/modelo-ficticio"},
+])
+def test_mixed_key_or_model_capture_cannot_erase_other_rows(row, change):
+    other = dict(row, request_ref="REQ-2", cost="0.01") | change
+    result = run([row, other], capture=capture_metadata(2) | {"reported_total": "0"})
+    assert result == run([other, row], capture=capture_metadata(2) | {"reported_total": "0"})
+    assert result["reason"] == "escopo_divergente"
+    assert result["candidates"] == 1
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result and "unit" not in result
+
+
+def test_attribution_cannot_override_mismatched_test_binding(row):
+    result = run([dict(row, binding_ref="KEY-2")])
+    assert result["reason"] == "escopo_divergente" and result["candidates"] == 0
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result

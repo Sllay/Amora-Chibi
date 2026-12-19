@@ -20,7 +20,10 @@ por leitura local, na mesma ordem.
    deixou Request ID local. Uma única linha parecida ainda não prova autoria.
 4. **Transcrição sanitizada.** Na folha privada, anote início/fuso, estado
    final, custo individual com precisão e unidade da fonte, e evidência
-   de atribuição. Pseudonimize a chave como `KEY-1` e o ID como `REQ-1`;
+   de atribuição. Preencha a origem e os horários no bloco `capture`,
+   sem anexar o export bruto. Percorra todas as páginas do recorte; só marque
+   `complete: true` sem lacuna, e declare `expected_rows` contado na fonte,
+   antes de transcrever. Sem uma contagem confiável, deixe nulo. Pseudonimize a chave como `KEY-1` e o ID como `REQ-1`;
    use o mesmo pseudônimo na mesma entidade. Não grave token, nome, e-mail,
    IDs brutos, saldo, payload, resposta nem captura de tela sem mascarar.
    Só preencha `attributed_request_ref` depois de atribuição inequívoca.
@@ -28,9 +31,10 @@ por leitura local, na mesma ordem.
 **Decisão.** Uma chamada atribuída, custo final explícito em zero →
 concilie **só o custo histórico**. Custo positivo inequívoco →
 registre valor/unidade e **pare**; não arredonde para zero. Sem linha,
-custo ausente/pendente, atribuição incerta ou duplicatas conflitantes →
-**inconclusivo**; duplicatas idênticas normalizadas contam uma vez,
-sem criar evidência nova. IDs brutos e o cruzamento ficam fora do chat
+custo ausente/pendente, atribuição incerta, janela/chave/modelo divergente ou
+duplicata (mesmo idêntica após normalização) → **inconclusivo**.
+Volte à origem para confirmar a linha única; não descarte cópias só
+para fazer a captura passar. IDs brutos e o cruzamento ficam fora do chat
 e do arquivo sanitizado. Nenhuma decisão destas libera os 28 pares.
 Depois da conciliação, qualquer novo controle ainda exige liberação.
 
@@ -38,7 +42,7 @@ Depois da conciliação, qualquer novo controle ainda exige liberação.
 exemplo abaixo é fictício e tem atribuição apenas para exercitar o leitor:
 
 ```json
-{"test_binding_ref":"KEY-1","attributed_request_ref":"REQ-1","rows":[{"request_ref":"REQ-1","binding_ref":"KEY-1","model":"inferway/qwen3.8-27b-uncensored","started_at":"19/12/2026 17:01:12,500 BRT","final":true,"cost":"0,0000","unit":"USD"}]}
+{"capture":{"source":"requests_manual","captured_at":"19/12/2026 20:02:00 UTC","window_start":"2026-12-19T20:01:00.159Z","window_stop":"2026-12-19T20:01:23.106Z","cost_unit":"USD","complete":true,"expected_rows":1,"reported_total":"0,0000"},"test_binding_ref":"KEY-1","attributed_request_ref":"REQ-1","rows":[{"request_ref":"REQ-1","binding_ref":"KEY-1","model":"inferway/qwen3.8-27b-uncensored","started_at":"19/12/2026 17:01:12,500 BRT","final":true,"cost":"0,0000","unit":"USD"}]}
 ```
 
 Os dois retornam `released: false`. Veja
