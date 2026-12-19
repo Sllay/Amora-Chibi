@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { BrowserState } from '../../web/browser-state.mjs';
+import { createWebSurface } from '../../web/c4-web-surface.mjs';
 import { WavPlayer } from '../../web/audio-player.mjs';
 
 export function storage() {
@@ -15,7 +16,7 @@ const html = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf
 
 class Element {
   constructor() {
-    this.children = []; this.textContent = ''; this.value = ''; this.style = {}; this.listeners = {}; this.attributes = {}; this.open = false;
+    this.children = []; this.textContent = ''; this.value = ''; this.style = {}; this.listeners = {}; this.attributes = {}; this.events = []; this.open = false;
     const classes = new Set();
     this.classList = { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name), toggle: (name, flag) => flag ? classes.add(name) : classes.delete(name) };
   }
@@ -23,6 +24,7 @@ class Element {
   replaceChildren() { this.children = []; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
   addEventListener(name, handler) { this.listeners[name] = handler; }
+  dispatchEvent(event) { this.events.push(event); }
   setAttribute(key, value) { this.attributes[key] = value; }
   showModal() { this.open = true; }
   close() { this.open = false; }
@@ -63,7 +65,7 @@ export async function app(local, options = {}) {
       sources.push(source); return source;
     }
   } };
-  const context = vm.createContext({ BrowserState, WavPlayer, browserStorage: name => name === 'localStorage' ? local : storage(), window,
+  const context = vm.createContext({ BrowserState, WavPlayer, createWebSurface, CustomEvent: globalThis.CustomEvent ?? class { constructor(type, { detail }) { Object.assign(this, { type, detail }); } }, browserStorage: name => name === 'localStorage' ? local : storage(), window,
     document: { getElementById: id => nodes.get(id), createElement: () => new Element(), addEventListener() {} },
     fetch, Headers, URL, URLSearchParams, AbortController, DOMException, performance, TextDecoder, setTimeout, clearTimeout,
     setInterval: fn => intervals.push(fn), requestAnimationFrame: fn => fn(),

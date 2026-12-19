@@ -21,6 +21,7 @@ from .incoming_vision import (
 )
 from .models import InboundImageContent
 from .visual_focus import visual_focus, focus_instruction
+from .visual_http_body import post_inline_visual
 
 
 class NvidiaMistralIncomingImageVision:
@@ -50,7 +51,7 @@ class NvidiaMistralIncomingImageVision:
 
     async def _analyze(self, image: InboundImageContent, user_text: str = "") -> dict:
         # Revalidate even though the primary and the Core already checked this.
-        valid_image_bytes(image)
+        content = valid_image_bytes(image)
         key = self.secrets.get("NVIDIA_API_KEY")
         if not key:
             raise GroqVisionError("NVIDIA_VISION_NOT_CONFIGURED", "NVIDIA vision key unavailable")
@@ -98,11 +99,9 @@ class NvidiaMistralIncomingImageVision:
                 ),
                 follow_redirects=False,
             ) as client:
-                from .visual_authorization import require_visual_authorization
-                await require_visual_authorization()
-                response = await client.post(
-                    self.endpoint,
-                    json=body,
+                response = await post_inline_visual(
+                    client, self.endpoint, payload=body,
+                    mime=image.content_mime.lower(), content=content,
                     headers={
                         "Authorization": "Bearer " + key,
                         "Content-Type": "application/json",

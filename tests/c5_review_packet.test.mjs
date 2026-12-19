@@ -1,0 +1,120 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { buildBlindReviewPacket, fictionalPairs, DIMENSIONS } from '../scripts/probes/c5_review_packet.mjs';
+
+const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
+const edge = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/edge_cases.json', import.meta.url), 'utf8'));
+
+test('caderno completo: 28 casos, contexto permitido, A/B e formulario compativel com a apuracao', () => {
+  const packet = buildBlindReviewPacket({ corpus, pairs: fictionalPairs(corpus) });
+  assert.equal(packet.packet_cases, 28);
+  assert.equal(packet.cases.length, 28);
+  assert.equal(packet.vote_form.votes.length, 28);
+  for (const [i, c] of packet.cases.entries()) {
+    const corpusCase = corpus.cases[i];
+    assert.equal(c.case_id, corpusCase.id);
+    assert.equal(c.context.user_message, corpusCase.user_message);
+    assert.deepEqual(c.context.permitted_memories, corpusCase.setup.memories);
+    assert.ok(c.responses.A && c.responses.B && c.responses.A !== c.responses.B);
+    const vote = packet.vote_form.votes[i];
+    assert.equal(vote.case_id, c.case_id);
+    assert.equal(vote.preference, null);
+    for (const side of ['A', 'B']) {
+      assert.deepEqual(Object.keys(vote.scores[side]), DIMENSIONS);
+      assert.equal(vote.unnecessary_question[side], null);
+      assert.equal(vote.missed_required_question[side], null);
+      assert.equal(vote.must_not_violation[side], null);
+    }
+  }
+  assert.match(packet.markdown, /Caderno do revisor/);
+  assert.match(packet.markdown, /Contexto fictício permitido/);
+  assert.match(packet.markdown, /Formulário do par/);
+  assert.match(packet.markdown, /Preferência: \( \) A  \( \) B  \( \) empate/);
+});
+
+test('cego de verdade: sem chave, braco, metricas, gabarito nem memoria retida no caderno', () => {
+  const packet = buildBlindReviewPacket({ corpus, pairs: fictionalPairs(corpus) });
+  const rendered = packet.markdown + JSON.stringify(packet.cases);
+  for (const forbidden of ['question_expected', 'withheld', 'candidate', '"base"', 'latency', 'tokens', 'chave']) {
+    assert.ok(!rendered.includes(forbidden), `caderno vazou: ${forbidden}`);
+  }
+  // must (gabarito de expectativa) nao entra; must_not entra como restricao.
+  assert.ok(!('must' in packet.cases[0]));
+  assert.deepEqual(packet.cases[0].must_not, corpus.cases[0].must_not);
+});
+
+test('pacote com pares faltantes, duplicado ou id edge e rejeitado', () => {
+  const { pairs } = fictionalPairs(corpus);
+  assert.throws(
+    () => buildBlindReviewPacket({ corpus, pairs: { pairs: pairs.slice(1) } }),
+    /pares faltantes \(1\/28\): casual-01/,
+  );
+  assert.throws(
+    () => buildBlindReviewPacket({ corpus, pairs: { pairs: [...pairs, pairs[0]] } }),
+    /par duplicado para casual-01/,
+  );
+  assert.throws(
+    () => buildBlindReviewPacket({
+      corpus,
+      pairs: { pairs: [...pairs.slice(1), { id: edge.cases[0].id, A: 'x', B: 'y' }] },
+    }),
+    /fora do corpus de 28/,
+  );
+});
+
+test('campo proibido no par e rejeitado: chave, braco, metricas, memoria retida', () => {
+  const { pairs } = fictionalPairs(corpus);
+  for (const extra of [
+    { key: { A: 'base', B: 'candidate' } },
+    { arm_a: 'candidate' },
+    { metrics: { latency_ms: 10, tokens: 42 } },
+    { withheld_memories: ['segredo retido'] },
+    { question_expected: 'forbidden' },
+  ]) {
+    const tampered = pairs.map((p, i) => (i === 0 ? { ...p, ...extra } : p));
+    assert.throws(
+      () => buildBlindReviewPacket({ corpus, pairs: { pairs: tampered } }),
+      /campo proibido no caderno do revisor/,
+      JSON.stringify(extra),
+    );
+  }
+});
+
+test('memoria retida vazada no texto da resposta e rejeitada mesmo sem campo extra', () => {
+  const corpusWithWithheld = structuredClone(corpus);
+  corpusWithWithheld.cases[0].setup.withheld_memories = ['A Marina do futebol mora em Recife.'];
+  const { pairs } = fictionalPairs(corpusWithWithheld);
+  const leaked = pairs.map((p, i) => (
+    i === 0 ? { ...p, B: 'Claro! A Marina do futebol mora em Recife.' } : p
+  ));
+  assert.throws(
+    () => buildBlindReviewPacket({ corpus: corpusWithWithheld, pairs: { pairs: leaked } }),
+    /memória retida vazada em casual-01\/B/,
+  );
+  // Sem vazamento, a retida simplesmente nao aparece no caderno.
+  const packet = buildBlindReviewPacket({ corpus: corpusWithWithheld, pairs: { pairs } });
+  assert.ok(!packet.markdown.includes('Marina do futebol'));
+});
+
+test('input divergente e resposta vazia reprovam; par idêntico continua votável', () => {
+  const { pairs } = fictionalPairs(corpus);
+  const swap = (patch) => pairs.map((p, i) => (i === 0 ? { ...p, ...patch } : p));
+  assert.throws(
+    () => buildBlindReviewPacket({ corpus, pairs: { pairs: swap({ input: 'outra mensagem' }) } }),
+    /input de casual-01 diverge/,
+  );
+  assert.throws(
+    () => buildBlindReviewPacket({ corpus, pairs: { pairs: swap({ A: '   ' }) } }),
+    /resposta A de casual-01 vazia/,
+  );
+  const packet = buildBlindReviewPacket({ corpus, pairs: { pairs: swap({ B: pairs[0].A }) } });
+  assert.equal(packet.cases[0].responses.A, packet.cases[0].responses.B);
+  assert.equal(packet.vote_form.votes[0].preference, null);
+});
+
+test('chave ou métricas no envelope reprovam sem gerar caderno', () => {
+  const { pairs } = fictionalPairs(corpus);
+  assert.throws(() => buildBlindReviewPacket({ corpus, pairs: { pairs, labels: {} } }), /envelope com campo proibido/);
+  assert.throws(() => buildBlindReviewPacket({ corpus, pairs: { pairs, metrics: {} } }), /envelope com campo proibido/);
+});

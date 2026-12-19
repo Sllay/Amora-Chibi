@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import * as c3People from "../web/c3-people-relationships.mjs";
 import { installAgenda } from "../web/agenda.mjs";
 
 const panelSource = readFileSync(new URL("../web/operator-panel.js", import.meta.url), "utf8");
@@ -63,7 +64,7 @@ test("Agenda is a valid native JavaScript module and renders independently", asy
 test("Chat, Pessoas and Console remain navigable even if Agenda module cannot load", async () => {
   assert.doesNotMatch(panelSource, /^import\s+\{\s*installAgenda\s*\}/m);
   assert.match(panelSource, /import\("\.\/agenda\.mjs\?v=/);
-  assert.match(shellSource, /operator-panel\.js\?v=20261116-2/);
+  assert.match(shellSource, /operator-panel\.js\?v=20261219-c3/);
 
   const elements = new Map();
   const get = (id) => {
@@ -86,10 +87,10 @@ test("Chat, Pessoas and Console remain navigable even if Agenda module cannot lo
   }
   const executable = panelSource.replace(
     /^import\s+\{\s*OperatorState\s*\}\s+from\s+["'][^"']+["'];\s*\n/, "",
-  );
-  assert.notEqual(executable, panelSource, "test must remove only the known static import");
+  ).replace(/^import\s+\{[^}]+\}\s+from\s+["']\.\/c3-people-relationships\.mjs\?v=20261219-c3["'];\s*\n/m, "");
+  assert.doesNotMatch(executable, /^import\s/m, "the VM fixture supplies the known static imports");
   const sandbox = {
-    document: doc, localStorage: {}, OperatorState: MockOperatorState,
+    document: doc, localStorage: {}, OperatorState: MockOperatorState, ...c3People,
     Headers, fetch: () => new Promise(() => {}), clearInterval() {},
     setInterval() { throw new Error("no refresh timer expected in this navigation test"); },
     console, URL, Intl, Date,

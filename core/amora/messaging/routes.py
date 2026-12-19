@@ -244,6 +244,10 @@ def register_messaging_routes(app, core, require_auth) -> None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="outbound message not claimable")
             return {"status": "ok"}
 
+    @app.post("/v1/messaging/worker/outbound/{message_id}/authorize-send", dependencies=[Depends(require_auth)])
+    def messaging_outbound_authorize_send(message_id: UUID):
+        return {"allowed": core.messaging_store.outbound_memory_send_allowed(message_id)}
+
     @app.post("/v1/messaging/worker/outbound/{message_id}/cancel", dependencies=[Depends(require_auth)])
     def messaging_outbound_cancel(message_id: UUID, payload: OutboundCancelRequest):
         if not core.messaging_store.cancel_outbound(message_id, reason=payload.reason):

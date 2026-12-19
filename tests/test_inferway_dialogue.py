@@ -135,3 +135,48 @@ async def test_core_tries_the_exact_chain_and_persists_only_final_reply(tmp_path
         assert plan.speech_segments == ["Era da Joana."]
     finally:
         core.close()
+
+
+@pytest.mark.asyncio
+async def test_inferway_reuses_lifespan_client_and_closes_it(monkeypatch):
+    import httpx
+
+    clients = []
+
+    async def send(client, url, **kwargs):
+        clients.append(client)
+        assert client.timeout.connect == 8.0
+        assert client.timeout.read == 25.0
+        return httpx.Response(200, json={"model": InferwayCognitiveProvider.MODEL,
+            "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    provider = InferwayCognitiveProvider(Secret())
+    await provider.start_transport()
+    try:
+        await provider.realize(context())
+        await provider.realize(context())
+        assert clients[0] is clients[1]
+        assert not clients[0].is_closed
+    finally:
+        await provider.stop_transport()
+    assert clients[0].is_closed
+
+
+def test_api_lifespan_owns_inferway_transport(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from amora.api import create_api
+    from amora.app import AmoraCore
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    monkeypatch.setenv("AMORA_SECRET_INFERWAY_API_KEY", "synthetic-offline")
+    core = AmoraCore.bootstrap()
+    provider = core.cognition._providers["inferway"]
+    try:
+        with TestClient(create_api(core)):
+            client = provider._http_client
+            assert client is not None and not client.is_closed
+        assert client.is_closed
+        assert provider._http_client is None
+    finally:
+        core.close()

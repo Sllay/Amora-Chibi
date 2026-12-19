@@ -400,6 +400,43 @@ class MessagingStore:
                                               candidate.conversation_id)).fetchall()
         return expected=={row["turn_id"]:(row["native_id"],int(row["transport_revision"])) for row in rows}
 
+    def _selected_memories_deliverable(self, message, now):
+        ids = message.metadata.get("selected_memory_ids", [])
+        if not isinstance(ids, list) or len(ids) > 32:
+            return False
+        sql = ("PG_MEMORY_GET" if self.database.backend.capabilities.name == "postgres-candidate"
+               else "SELECT * FROM memory_records WHERE id=?")
+        recipient = message.target_entity_id
+        for id_ in ids:
+            if not isinstance(id_, str) or not recipient:
+                return False
+            row = self.database._conn.execute(sql, (id_,)).fetchone()
+            if (row is None or row["archived_at"] is not None or not row["remote_processing_allowed"]
+                    or row["retrievability"] <= 0 or row["privacy_scope"] in {"AUTH", "SECRET"}
+                    or (row["valid_from"] and datetime.fromisoformat(row["valid_from"]) > now)
+                    or (row["valid_until"] and datetime.fromisoformat(row["valid_until"]) < now)):
+                return False
+            audience = json.loads(row["audience_json"] or "[]")
+            owner = row["owner_entity_id"]
+            if (row["privacy_scope"] != "PUBLIC" and recipient != owner and recipient not in audience
+                    and (owner or audience or recipient != row["actor_id"])):
+                return False
+        return True
+
+    def outbound_memory_send_allowed(self, outbound_id):
+        now = self.clock.now()
+        with trace_lock(self.database._lock), self.database._conn:
+            row = self.database._conn.execute(
+                "SELECT * FROM messaging_outbound_queue WHERE id=?", (str(outbound_id),),
+            ).fetchone()
+            if (row is None or row["status"] != "claimed" or not row["claim_expires_at"]
+                    or datetime.fromisoformat(row["claim_expires_at"]) < now):
+                return False
+            if self._selected_memories_deliverable(self._outbound_from_row(row), now):
+                return True
+            self.cancel_outbound(outbound_id, reason="SELECTED_MEMORY_REVOKED")
+            return False
+
     def realtime_final_item(self, outbound_id, account):
         """Reauthorize final delivery against the canonical claimed outbox."""
         with trace_lock(self.database._lock):
@@ -418,6 +455,8 @@ class MessagingStore:
                  else SQLITE_STATEMENTS["DELIVERY_ALLOWED"])
             if self.database._conn.execute(sql,(str(candidate.id),candidate.account_scope,
                     candidate.conversation_id,candidate.source_message_id)).fetchone() is None:
+                return None
+            if not self._selected_memories_deliverable(candidate, self.clock.now()):
                 return None
             return candidate if self._causal_group_delivery_allowed(candidate) else None
 
@@ -468,6 +507,9 @@ class MessagingStore:
                     continue
                 if CHECKPOINT in candidate.metadata and not segmented_delivery:
                     continue
+                if SECTION not in candidate.metadata and not self._selected_memories_deliverable(candidate, now):
+                    self.cancel_outbound(candidate.id, reason="SELECTED_MEMORY_REVOKED")
+                    continue
                 if SECTION in candidate.metadata:
                     from .reply_jobs import ReplyJobRepository
                     meta = candidate.metadata[SECTION]
@@ -477,7 +519,8 @@ class MessagingStore:
                             "UPDATE messaging_outbound_queue SET status='failed',error_code='DISCORD_DETAIL_DELIVERY_UNCERTAIN',"
                             "claim_expires_at=NULL WHERE id=? AND status='claimed'", (row["id"],))
                         continue
-                    if (not self._detail_delivery_allowed(candidate)
+                    if (not self._selected_memories_deliverable(candidate, now)
+                            or not self._detail_delivery_allowed(candidate)
                             or ReplyJobRepository(self.database, self.clock)._causal_snapshot(meta["session_id"])
                                 != meta.get("causal_snapshot")):
                         meta["cancelled_before_claim"] = True

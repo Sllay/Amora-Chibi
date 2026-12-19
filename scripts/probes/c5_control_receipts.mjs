@@ -1,0 +1,174 @@
+// Amora C5 — conciliação offline dos recibos do par de controle
+// (lote c5/uriel-recibos).
+//
+// Antes de liberar os 28 pares reais, o operador confere em leitura os DOIS
+// recibos do caso de controle (um por revisão, mesmo caso, mesmo modelo).
+// Este módulo só recebe metadados e devolve um parecer de liberação: não
+// chama provedor, não lê credencial, não vê resposta nem chave A/B.
+//
+// Regras (docs/engineering/AMORA_ETAPA_1_C5_STATUS.md, "Admissão da rodada
+// real" / "Retomada 19/12"):
+// - exatamente dois recibos distintos, um de cada revisão, mesmo caso;
+// - mesmo modelo nos dois (troca de modelo reprova);
+// - request_id presente e distinto (repetido reprova: não prova duas
+//   chamadas);
+// - custo zero EXPLÍCITO nos dois: campo de custo ausente reprova (não
+//   inferir custo zero porque o campo não apareceu), custo diferente de
+//   zero reprova;
+// - status de erro reprova (401/402/403/429 e qualquer outro não-2xx);
+// - recibo com campo fora da allowlist reprova (resposta, texto, chave ou
+//   credencial nunca entram nesta conciliação).
+//
+// Uso CLI:
+//   node scripts/probes/c5_control_receipts.mjs recibos.json
+//   node scripts/probes/c5_control_receipts.mjs --fictional
+//
+// recibos.json: { "receipts": [ { "case_id": "casual-01",
+//   "revision": "540c8b8", "model": "inferway/qwen3.8-27b-uncensored",
+//   "request_id": "...", "cost_signal": 0, "status": 200 }, { ... } ],
+//   "expected_case_ids": ["casual-01", ...] }   // opcional: os 28 do corpus
+// Saída: parecer JSON; exit 0 só se liberar o lote, 1 se reprovar.
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const ALLOWED_FIELDS = new Set([
+  'case_id', 'id', 'revision', 'model', 'request_id', 'cost_signal', 'status', 'attempt',
+]);
+const EXPECTED_MODEL = 'inferway/qwen3.8-27b-uncensored';
+const EXPECTED_PAIRS = 28;
+const EXPECTED_INITIAL_CALLS = 56; // 28 pares x 2 revisões
+const MAX_REWRITES = 28;
+
+function isExplicitZero(value) {
+  return value === 0 || value === 'zero' || (typeof value === 'string' && /^0(?:\.0+)?$/.test(value));
+}
+
+export function reconcileControlReceipts(input = {}) {
+  const reasons = [];
+  const receipts = Array.isArray(input)
+    ? input
+    : (input && Array.isArray(input.receipts) ? input.receipts : null);
+  const expected = input?.expectedCaseIds
+    ?? (input && Array.isArray(input.expected_case_ids) ? input.expected_case_ids : null);
+
+  if (!receipts) {
+    return verdict(false, ['entrada sem lista de recibos (receipts)'], null);
+  }
+  if (receipts.length !== 2) {
+    reasons.push(`esperados exatamente 2 recibos de controle, vieram ${receipts.length}`);
+  }
+
+  const normalized = receipts.map((r, i) => {
+    const label = `recibo ${i + 1}`;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) {
+      reasons.push(`${label}: não é um objeto de metadados`);
+      return null;
+    }
+    for (const field of Object.keys(r)) {
+      if (!ALLOWED_FIELDS.has(field)) {
+        reasons.push(`${label}: campo fora da allowlist de metadados: ${field} (resposta/chave/credencial não entram)`);
+      }
+    }
+    const caseId = r.case_id ?? r.id;
+    if (!caseId || typeof caseId !== 'string') reasons.push(`${label}: sem case_id`);
+    if (!r.revision || typeof r.revision !== 'string') reasons.push(`${label}: sem revision`);
+    if (!r.model || typeof r.model !== 'string') reasons.push(`${label}: sem model`);
+    if (!r.request_id || typeof r.request_id !== 'string') reasons.push(`${label}: sem request_id`);
+    if (!('cost_signal' in r) || r.cost_signal === null || r.cost_signal === undefined) {
+      reasons.push(`${label}: custo ausente reprova (não inferir zero de campo que não apareceu)`);
+    } else if (!isExplicitZero(r.cost_signal)) {
+      reasons.push(`${label}: cost_signal diferente de zero`);
+    }
+    if (!Number.isInteger(r.status)) {
+      reasons.push(`${label}: status HTTP explícito ausente ou inválido`);
+    } else if (r.status < 200 || r.status >= 300) {
+      reasons.push(`${label}: status ${r.status} reprova (401/402/403/429 ou outro não-2xx para o lote)`);
+    }
+    if (r.attempt !== undefined && r.attempt !== 'initial') reasons.push(`${label}: controle requer uma chamada inicial por braço`);
+    if (r.model !== EXPECTED_MODEL) reasons.push(`${label}: rota/modelo fixado não confere`);
+    return { caseId, revision: r.revision, model: r.model, requestId: r.request_id };
+  });
+
+  const [a, b] = normalized;
+  if (a && b) {
+    if (a.caseId && b.caseId && a.caseId !== b.caseId) {
+      reasons.push(`casos divergentes no controle: ${a.caseId} x ${b.caseId} (mesmo caso nas duas revisões)`);
+    }
+    if (a.revision && b.revision && a.revision === b.revision) {
+      reasons.push(`mesma revisão nos dois recibos: ${a.revision} (um recibo de cada revisão)`);
+    }
+    if (a.model && b.model && a.model !== b.model) {
+      reasons.push(`modelos divergentes: ${a.model} x ${b.model} (troca de modelo reprova)`);
+    }
+    if (a.requestId && b.requestId && a.requestId === b.requestId) {
+      reasons.push(`request_id repetido (não prova duas chamadas distintas)`);
+    }
+  }
+
+  if (expected !== null) {
+    if (!Array.isArray(expected) || expected.length !== EXPECTED_PAIRS
+        || new Set(expected).size !== EXPECTED_PAIRS
+        || expected.some((id) => typeof id !== 'string' || !id)) {
+      reasons.push(`expected_case_ids deve listar os ${EXPECTED_PAIRS} ids distintos do corpus`);
+    } else if (a?.caseId && !expected.includes(a.caseId)) {
+      reasons.push(`caso de controle fora do corpus de ${EXPECTED_PAIRS}: ${a.caseId}`);
+    }
+  }
+
+  const summary = a && b && reasons.length === 0 ? {
+    control_case_id: a.caseId,
+    revisions: [a.revision, b.revision],
+    model: a.model,
+    control_receipts: 2,
+    expected_pairs: EXPECTED_PAIRS,
+    expected_initial_calls: EXPECTED_INITIAL_CALLS,
+    max_rewrites: MAX_REWRITES,
+    cost_zero_explicit: true,
+  } : null;
+  return verdict(reasons.length === 0, reasons, summary);
+}
+
+function verdict(released, reasons, summary) {
+  return {
+    released,
+    verdict: released
+      ? 'liberado: par de controle conciliado, pode rodar os 28 pares na mesma rota/modelo/carga'
+      : 'reprovado: não liberar o lote; parar e conciliar recibo e atestado antes de qualquer chamada nova',
+    reasons,
+    summary,
+  };
+}
+
+export function fictionalControlReceipts() {
+  return {
+    receipts: [
+      {
+        case_id: 'casual-01', revision: 'ficticia-base',
+        model: 'inferway/qwen3.8-27b-uncensored',
+        request_id: 'req-ficticio-1', cost_signal: 0, status: 200,
+      },
+      {
+        case_id: 'casual-01', revision: 'ficticia-candidata',
+        model: 'inferway/qwen3.8-27b-uncensored',
+        request_id: 'req-ficticio-2', cost_signal: 0, status: 200,
+      },
+    ],
+  };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const arg = process.argv[2];
+  if (!arg) {
+    console.error('uso: node scripts/probes/c5_control_receipts.mjs recibos.json | --fictional');
+    process.exit(2);
+  }
+  const input = arg === '--fictional'
+    ? fictionalControlReceipts()
+    : JSON.parse(readFileSync(arg === '-' ? 0 : arg, 'utf8'));
+  const result = reconcileControlReceipts(input);
+  console.log(JSON.stringify(arg === '--fictional'
+    ? { fictional: true, ...result, released: false, verdict: 'smoke fictício: não libera chamadas' }
+    : result, null, 2));
+  process.exit(result.released ? 0 : 1);
+}

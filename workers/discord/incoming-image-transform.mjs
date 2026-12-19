@@ -27,6 +27,10 @@ const PRESETS = Object.freeze([
   { size: 1280, quality: 82 },
 ]);
 
+const COMPACT_PRESETS = Object.freeze([
+  ...PRESETS, { size: 896, quality: 82 }, { size: 640, quality: 80 }, { size: 512, quality: 80 },
+]);
+
 export class ImageTransformError extends Error {
   constructor(code) {
     super(code);
@@ -67,6 +71,8 @@ function runVips(args, timeoutMs) {
  */
 export async function transcodeOversizedImage(bytes, mime, {
   maxBytes = MAX_VISION_WIRE_BYTES,
+  budgetMs = TRANSFORM_BUDGET_MS,
+  compact = false,
   now = Date.now,
   run = runVips,
 } = {}) {
@@ -74,12 +80,12 @@ export async function transcodeOversizedImage(bytes, mime, {
   if (!ext || !Buffer.isBuffer(bytes) || bytes.length < 12) {
     throw new ImageTransformError('IMAGE_TRANSFORM_INPUT_INVALID');
   }
-  const deadline = now() + TRANSFORM_BUDGET_MS;
+  const deadline = now() + Math.min(budgetMs, TRANSFORM_BUDGET_MS);
   const dir = await mkdtemp(join(tmpdir(), 'amora-vision-'));
   try {
     const source = join(dir, 'native.' + ext);
     await writeFile(source, bytes, { mode: 0o600, flag: 'wx' });
-    for (const preset of PRESETS) {
+    for (const preset of compact ? COMPACT_PRESETS : PRESETS) {
       const left = deadline - now();
       if (left < 200) throw new ImageTransformError('IMAGE_TRANSFORM_TIMEOUT');
       const target = join(dir, 'visual-' + preset.size + '.webp');

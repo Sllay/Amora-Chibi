@@ -1,6 +1,8 @@
 """Structured dialogue only, through the pinned Inferway Qwen endpoint."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
 from time import perf_counter
 
@@ -27,6 +29,9 @@ class InferwayCognitiveProvider:
     def __init__(self, secrets, *, timeout_seconds: float = 25.0):
         self.secrets = secrets
         self.timeout_seconds = timeout_seconds
+        self._http_client = None
+        self._http_loop = None
+        self._http_config = None
         self.descriptor = ProviderDescriptor(
             name="inferway", model=self.MODEL,
             capabilities=frozenset({TaskClass.SOCIAL_DIALOGUE}),
@@ -35,6 +40,43 @@ class InferwayCognitiveProvider:
             allowed_privacy_scopes=frozenset({PrivacyScope.PUBLIC, PrivacyScope.PERSONAL}),
             supports_structured_output=True, context_window_tokens=262144,
         )
+
+    def _new_http_client(self):
+        return httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds, connect=8.0),
+                                 follow_redirects=False)
+
+    def _config(self, key):
+        return (key, self.API_URL, self.timeout_seconds)
+
+    async def start_transport(self):
+        loop = asyncio.get_running_loop()
+        if self._http_client is not None:
+            if self._http_loop is not loop:
+                raise RuntimeError("Inferway transport belongs to a different event loop")
+            return
+        key = self.secrets.get("INFERWAY_API_KEY")
+        if key:
+            self._http_client = self._new_http_client()
+            self._http_loop = loop
+            self._http_config = self._config(key)
+
+    async def stop_transport(self):
+        if self._http_client is None:
+            return
+        if self._http_loop is not asyncio.get_running_loop():
+            raise RuntimeError("Inferway transport belongs to a different event loop")
+        client = self._http_client
+        self._http_client = self._http_loop = self._http_config = None
+        await client.aclose()
+
+    @asynccontextmanager
+    async def _client_scope(self, key):
+        if (self._http_client is not None and self._http_loop is asyncio.get_running_loop()
+                and self._http_config == self._config(key)):
+            yield self._http_client
+        else:
+            async with self._new_http_client() as client:
+                yield client
 
     async def realize(self, context):
         if (not context.remote_processing_allowed
@@ -57,8 +99,7 @@ class InferwayCognitiveProvider:
         ensure_payload(context, payload, descriptor=self.descriptor)
         log_payload_metrics("inferway", self.API_URL, payload, phase="realization")
         started = perf_counter()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds, connect=8.0),
-                                     follow_redirects=False) as client:
+        async with self._client_scope(api_key) as client:
             response = await client.post(self.API_URL,
                 headers={"Authorization": f"Bearer {api_key}"}, json=payload)
         elapsed_ms = (perf_counter() - started) * 1000

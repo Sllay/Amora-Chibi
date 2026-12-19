@@ -196,10 +196,22 @@ class CognitiveContext(BaseModel):
     token_budget: int = Field(default=16384, ge=256, le=32000)
     reason_codes: list[str] = Field(default_factory=list)
 
+    def selected_memory_ids(self) -> list[str]:
+        return list(dict.fromkeys(item.id for item in (*self.memories, *self.behavioral_guidance)))
+
 
 class CognitiveRequest(BaseModel):
-    _web_text_authority: Literal["web", "local_operator"] | None = PrivateAttr(default=None)
+    _web_text_authority: Literal["web", "paired_owner", "local_operator"] | None = PrivateAttr(default=None)
     _fiction_authorized: bool = PrivateAttr(default=False)
+    def is_owner_private_reply_surface(self) -> bool:
+        if (self.speaker_id != "PERSON_BK" or self.privacy_scope != PrivacyScope.PERSONAL
+                or self.metadata.get("cognitive_mode", "reply") != "reply"):
+            return False
+        if self.metadata.get("surface") == "platform_messaging":
+            return self.metadata.get("platform") == "discord" and self.metadata.get("channel_type") == "dm"
+        return (self._web_text_authority in {"paired_owner", "local_operator"}
+                and self.metadata.get("speech_device_id") == "WEB_SAFARI")
+
     text: str = Field(min_length=1, max_length=12000)
     speaker_id: str
     target_id: str | None = "ENTITY_AMORA"
@@ -212,6 +224,8 @@ class CognitiveRequest(BaseModel):
 
 
 class CognitiveResponsePlan(BaseModel):
+    # Internal evidence for the canonical outbox; never serialized as plan data.
+    _delivery_memory_ids: tuple[str, ...] = PrivateAttr(default=())
     turn_id: UUID
     display_text: str
     speech_text: str

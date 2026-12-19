@@ -149,7 +149,11 @@ class ContextCompiler:
         try:
             while True:
                 step = steps.send(value)
-                value = None if step is None else self.store.list_messages(**step)
+                if isinstance(step, tuple):
+                    service, query = step
+                    value = service.recall(query)
+                else:
+                    value = None if step is None else self.store.list_messages(**step)
         except StopIteration as done:
             return done.value
         finally:
@@ -170,12 +174,25 @@ class ContextCompiler:
                     # loop and are never split across an await.
                     await asyncio.sleep(0)
                     value = None
+                elif isinstance(step, tuple):
+                    value = await lane.recall(*step)
                 else:
                     value = await lane.call("list_messages", **step)
         except StopIteration as done:
             return done.value
         finally:
             steps.close()
+
+    def selected_memories_allowed(self, ids, recipient_id):
+        now = self.clock.now()
+        for id_ in ids:
+            record = self.memory.get(id_)
+            if (record is None or record.archived_at is not None or record.retrievability <= 0
+                    or (record.valid_from is not None and record.valid_from > now)
+                    or (record.valid_until is not None and record.valid_until < now)
+                    or not self.privacy_gate.memory_allowed(record, remote=True, recipient_id=recipient_id)):
+                return False
+        return True
 
     def _compile_steps(self, request: CognitiveRequest, *, token_budget: int):
         from .expressive_profile import configured_profile, profile_text
@@ -365,7 +382,7 @@ class ContextCompiler:
         )
         # A fictional premise isn't a factual recall query. Keep the character's
         # normal voice but don't retrieve real episodic memories for the scene.
-        hits = [] if fiction or scoped_web else (projection.recall(query) if use_projection else self.memory.recall(query))
+        hits = [] if fiction or scoped_web else (yield (projection if use_projection else self.memory, query))
         from amora.memory.behavioral_resolution import resolve_behavioral_guidance
         feedback_candidates = []
         guidance: list[ContextMemory] = []
@@ -500,8 +517,10 @@ class ContextCompiler:
                                "timestamp_source": timestamp_source})
         timeline_recent = recent
         if memory_v2:
-            memories = select_memories(memories, request.text)
-            recent, historical_turns = select_recent(recent, request.text)
+            on_demand = (request.metadata.get("platform") == "discord"
+                         and not explicit_recall and recall_intent is None)
+            memories = select_memories(memories, request.text, on_demand=on_demand)
+            recent, historical_turns = select_recent(recent, request.text, on_demand=on_demand)
             reasons.append("MEMORY_V2_BOUNDED_CONTEXT")
             if historical_turns:
                 reasons.append("MEMORY_V2_RELEVANT_DIALOGUE_RECALLED")
@@ -565,10 +584,30 @@ class ContextCompiler:
             reasons.append("BEHAVIORAL_GUIDANCE_PROJECTED")
 
         with span("acir"):
+            # Parent slots edited by the operator are not public edges. The
+            # verified owner's private Web or Discord turn can use the current slot,
+            # not the previously retired one or the operator history.
+            owner_parent_sources = {}
+            if not shared and request.is_owner_private_reply_surface():
+                for kind in ("mother_of", "father_of"):
+                    parents = [rel for rel in self.identities.relationships
+                               if (rel.relation_type, rel.target) == (kind, "ENTITY_AMORA")]
+                    if len(parents) == 1:
+                        rel = parents[0]
+                        owner_parent_sources[(rel.source, kind, rel.target)] = (
+                            self.identities.get(rel.source).canonical_name
+                        )
+                authorized_relations.update(owner_parent_sources)
             reference_registry = scoped_registry(self.identities, request.speaker_id,
                                                  authorized_relations=authorized_relations,
                                                  include_recipient_edges=not shared)
-            relationships = [relation.model_dump(mode="json") for relation in reference_registry.relationships]
+            relationships = []
+            for relation in reference_registry.relationships:
+                projected = relation.model_dump(mode="json")
+                name = owner_parent_sources.get((relation.source, relation.relation_type, relation.target))
+                if name is not None:
+                    projected["source_name"] = name
+                relationships.append(projected)
             if compile_acir:
                 resolver = PerspectiveResolver(reference_registry)
                 perspective = PerspectiveStack(PerspectiveFrame(speaker_id=request.speaker_id, addressee_id=request.target_id))

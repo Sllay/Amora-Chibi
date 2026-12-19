@@ -543,6 +543,45 @@ async def test_integrated_invalidation_before_generation_and_before_delivery(lab
 
 
 @pytest.mark.asyncio
+async def test_dm_deleted_after_recall_cannot_be_delivered(lab):
+    core, _, _ = lab
+    runtime = await _start_runtime(core)
+    recall_completed = asyncio.Event()
+    resume = asyncio.Event()
+
+    class PausedProvider(CountingStructuredProvider):
+        async def realize(self, context):
+            recall_completed.set()
+            await resume.wait()
+            return await super().realize(context)
+
+    provider = PausedProvider(name="post-recall-invalidation")
+    core.cognition.register_provider(provider)
+    message = _dm(core, "post-recall-delete", text="O que você acha da cor azul?")
+    task = None
+    try:
+        core.cognition.store.start_async_lane()
+        assert "DURABLE_REPLY_ACCEPTED" in (await core.messaging.receive(message)).decision.reason_codes
+        task = asyncio.create_task(runtime.run_once())
+        await asyncio.wait_for(recall_completed.wait(), 5)
+        core.messaging.invalidate_transport(TransportInvalidation(
+            platform=message.platform, account_scope=message.account_scope,
+            conversation_id=message.conversation_id, native_message_id=message.native_source_message_id,
+            reason="MESSAGE_DELETED"))
+        resume.set()
+        await task
+        assert core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD,
+            account_scope="primary") == ()
+        assert (await runtime.call("state", core.messaging._turn_id(message)))["status"] == "cancelled"
+    finally:
+        resume.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await _stop_runtime(core)
+        await core.cognition.store.stop_async_lane()
+
+
+@pytest.mark.asyncio
 async def test_integrated_unknown_sender_and_local_only_never_join_queue(lab):
     core, clock, _ = lab
     runtime = await _start_runtime(core)
@@ -2159,7 +2198,7 @@ async def test_run03_pending_native_order_revision_and_batch_review(lab):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("event", ["resume", "uncertain", "correction", "topic_change"])
+@pytest.mark.parametrize("event", ["resume", "uncertain", "correction", "topic_change", "memory_control", "memory_revoked"])
 async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_receipt(lab, monkeypatch, event, caplog):
     from amora.messaging.detail_delivery import SECTION, early_section_id
     core, clock, _ = lab
@@ -2169,6 +2208,13 @@ async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_re
     fake = CountingStructuredProvider(name="detail-tests")
     core.cognition.register_provider(fake)
     calls = []
+    memory = None
+    if event.startswith("memory_"):
+        from test_memory_v03 import important_candidate
+        memory = core.memory.remember(important_candidate(
+            owner_entity_id="PERSON_BK", content="A arquitetura do armazenamento usa o índice púrpura.",
+        )).memory
+        assert memory is not None
 
     async def realize(context):
         section = context._detail_section
@@ -2183,8 +2229,11 @@ async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_re
         kind = next(k for k in context.dialogue_plan["response_moves"]
                     if k not in {"ask_followup", "ask_question", "request_more", "offer_help",
                                  "offer_support", "invite_request", "stay_silent"})
-        return {"moves": [{"kind": kind,
-                           "text": "Primeira seção confirmada." if first else "Segunda seção retomada."}],
+        text = "Primeira seção confirmada." if first else "Segunda seção retomada."
+        if memory is not None and first:
+            assert str(memory.id) in context.selected_memory_ids()
+            text = f"Índice púrpura. Referência {memory.id}."
+        return {"moves": [{"kind": kind, "text": text}],
                 "closing": "statement", "_usage": usage}
 
     fake.realize = realize
@@ -2202,6 +2251,17 @@ async def test_detail_section_can_be_sent_during_backoff_and_suffix_waits_for_re
         assert calls == [1]
         assert (await runtime.call("state", turn))["status"] == "retry_wait"
         assert core.messaging_store.get_outbound(service._outbound_id(message)) is None
+        if memory is not None:
+            queued = core.messaging_store.get_outbound(early_section_id(turn))
+            assert queued.status.value == "queued" and str(memory.id) in queued.text
+            if event == "memory_revoked":
+                assert core.memory.archive(memory.id)
+                assert claim() == ()
+                assert core.messaging_store.get_outbound(queued.id).status.value == "cancelled"
+            else:
+                first, = claim()
+                assert "Índice púrpura" in first.text and str(memory.id) in first.text
+            return
         first, = claim()
         assert first.id == early_section_id(turn) and SECTION in first.metadata
         assert first.text == "Primeira seção confirmada."
@@ -2301,3 +2361,75 @@ async def test_integrated_durable_ingress_voice_keeps_fifo_and_claims_audio(lab,
         assert second.id == service._outbound_id(text) and VOICE_REQUEST not in second.metadata
     finally:
         await _stop_runtime(core)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+@pytest.mark.parametrize("phase", ["generation", "queued", "claimed"])
+async def test_dm_selected_memory_revocation_discards_prepared_reply(lab, revoked, phase):
+    after_enqueue = phase != "generation"
+    from test_memory_v03 import important_candidate
+
+    core, _, _ = lab
+    fact = "A maquete do avatar tem um farol púrpura."
+    marker = "farol púrpura"
+    memory = core.memory.remember(important_candidate(content=fact, owner_entity_id="PERSON_BK")).memory
+    assert memory is not None and memory.provenance.source_event_id is None
+    runtime = await _start_runtime(core)
+    ready, resume = asyncio.Event(), asyncio.Event()
+    attempts = []
+
+    class MemoryProvider(CountingStructuredProvider):
+        async def realize(self, context):
+            selected = [item.id for item in context.memories]
+            attempts.append(selected)
+            if len(attempts) == 1:
+                ready.set()
+                await resume.wait()
+            result = await super().realize(context)
+            if str(memory.id) in selected:
+                result["moves"][0]["text"] = f"Você me contou sobre o {marker}. Referência {memory.id}."
+            return result
+
+    core.cognition.register_provider(MemoryProvider(name="memory-revocation"))
+    message = _dm(core, "selected-memory-revocation", text="O que você acha da maquete do avatar?")
+    task = None
+    try:
+        core.cognition.store.start_async_lane()
+        assert "DURABLE_REPLY_ACCEPTED" in (await core.messaging.receive(message)).decision.reason_codes
+        task = asyncio.create_task(runtime.run_once())
+        await asyncio.wait_for(ready.wait(), 5)
+        assert str(memory.id) in attempts[0]
+        if revoked and not after_enqueue:
+            assert core.memory.archive(memory.id)
+        resume.set()
+        assert await task
+        if after_enqueue:
+            queued = core.messaging_store.get_outbound(core.messaging._outbound_id(message))
+            assert queued.status.value == "queued" and marker in queued.text and str(memory.id) in queued.text
+            if revoked and phase == "queued":
+                assert core.memory.archive(memory.id)
+        claimed = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+        if phase == "queued" and revoked:
+            assert claimed == ()
+            assert core.messaging_store.get_outbound(queued.id).status.value == "cancelled"
+            return
+        output, = claimed
+        if phase == "claimed":
+            if revoked:
+                assert core.memory.archive(memory.id)
+            assert core.messaging_store.outbound_memory_send_allowed(output.id) is not revoked
+            if revoked:
+                assert core.messaging_store.get_outbound(output.id).status.value == "cancelled"
+                return
+        wire = output.model_dump_json()
+        assert (marker in wire) is not revoked
+        assert (str(memory.id) in wire) is not revoked
+        if revoked:
+            assert len(attempts) == 2 and str(memory.id) not in attempts[1]
+    finally:
+        resume.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await _stop_runtime(core)
+        await core.cognition.store.stop_async_lane()

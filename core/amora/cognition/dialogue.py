@@ -161,6 +161,75 @@ class DialogueOrchestrator:
     _HOSTILITY_RE = re.compile(
         r"\b(cala a boca|te odeio|odeio voce|odeio vc|idiota|burra|inutil|lixo|ridicula|insuportavel)\b"
     )
+    # C2: asking is a local decision, not provider improvisation. It is
+    # warranted only by a concrete gap: important information is missing, an
+    # action carries concrete/irreversible risk, or the decision is the
+    # King's. Answer, opinion, joke, repair and affection branches run first
+    # (or are guarded below) so they are never replaced by a question.
+    _KING_DECISION_RE = re.compile(
+        r"\b(decisao do king|so o king (?:pode|decide|autoriza|aprova)|"
+        r"precisa (?:da autorizacao do king|do king (?:decidir|autorizar|aprovar))|"
+        r"autorizacao do king|pergunta (?:pro|para o) king|"
+        r"o king (?:precisa|tem que) (?:decidir|autorizar|aprovar)|"
+        r"(?:autoriza|libera|aprova)\b[^.!?]{0,40}\b(?:deploy|producao|merge|"
+        r"pra todo mundo|publico|pagamento|compra)\b)"
+    )
+    _RISK_ACTION_RE = re.compile(
+        r"\b(apaga|apagar|deleta|deletar|exclui|excluir|reseta|resetar|formata|"
+        r"publica|publicar|posta|postar|envia|enviar|manda|mandar|transfere|"
+        r"transferir|paga|pagar|compra|comprar|libera|liberar|desliga|desligar|"
+        r"encerra|encerrar|remove|remover)\b[^.!?]{0,48}\b(tudo|todas|todos|"
+        r"conta|banco de dados|producao|publico|publicamente|todo mundo|"
+        r"dinheiro|pix|pagamento|definitivamente|pra sempre|sem backup|"
+        r"servidor|repositorio|historico|memorias?|arquivos|mensagens)\b"
+    )
+    _UNRESOLVED_REFERENT_RE = re.compile(
+        r"^(?:amora\s+)?(apaga|manda|envia|muda|troca|coloca|tira|faz|resolve|"
+        r"arruma|edita|corrige)\b[^.!?]{0,32}\b(aquilo|isso|esse|essa|esses|"
+        r"essas|ele|ela|la)\b"
+    )
+    _UNRESOLVED_AUTHORIZATION_RE = re.compile(
+        r"^(?:amora )?(?:ele|ela) (?:falou|disse) que sim (?:pode (?:fazer|seguir|ir)|faz(?: isso)?)$"
+    )
+    _RESERVATION_RE = re.compile(r"^(?:amora )?reserva (?:pra|para)\b")
+    _MESSAGE_RECIPIENT_RE = re.compile(
+        r"^(?:amora )?(?:manda|envia) (?:(?:(?:a|uma) )?mensagem )?(?:pra|para) (?:a |o )?"
+        r"([a-z]+(?: [a-z]+){0,2}?)(?= (?:dizendo|falando|avisando|que)\b|$)"
+    )
+    _SAME_NAME_CONTACTS_RE = re.compile(
+        r"^(?:eu tenho|[\w -]{1,40} tem) (?:dois|duas|2) "
+        r"(?:contatos|pessoas)(?: fictici[oa]s)? chamad[oa]s? ([^:.;!?]+)(?=[:.;!?]|$)"
+    )
+
+    _LISTED_CONTACTS_RE = re.compile(
+        r"^(?:eu tenho|[\w -]{1,40} tem) (?:dois|duas|2) "
+        r"(?:contatos|pessoas)(?: fictici[oa]s)?: ([^.!?]+)"
+    )
+    _LIMITED_CONTACT_EVIDENCE_RE = re.compile(
+        r"\bnao (?:usa|use) nada que eu nao autorizei\b"
+    )
+    _REPLY_DECISION_RE = re.compile(
+        r"\brespondo (?:pra|para) (?:ela|ele) o que sim ou nao\?$"
+    )
+
+    # Imperative scheduling only: "organizar a agenda" is not a request to
+    # schedule, and must not be turned into a clarification question.
+    _SCHEDULE_RE = re.compile(
+        r"^(?:amora\s+)?(agenda|marca)\b|\b(me agenda|me marca|agendar|marcar|"
+        r"me lembra|me lembre|cria um lembrete)\b"
+    )
+    _SCHEDULE_SLOT_RE = re.compile(
+        r"(\b\d{1,2}h(?:\d{2})?\b|\b\d{1,2}:\d{2}\b|de manha|de tarde|a noite|"
+        r"meio dia|meia noite|depois do almoco|antes do almoco)"
+    )
+    _REPAIR_RE = re.compile(
+        r"\b(desculpa|perdao|foi mal|eu errei|errei feio|corrigindo|"
+        r"na verdade eu quis dizer|quis dizer outra coisa)\b"
+    )
+    _NEGATED_ACTION_RE = re.compile(
+        r"\b(nao|nunca|jamais)\s+(?:\w+\s+){0,2}?"
+        r"(apaga|deleta|exclui|publica|manda|envia|libera|reseta|formata)\b"
+    )
 
     def plan(self, context: CognitiveContext) -> DialoguePlan:
         """Public entry point.
@@ -248,7 +317,7 @@ class DialogueOrchestrator:
                     relational_attitude=attitude,
                     reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "TEMPORAL_INITIATIVE"],
                 )
-            ask = self._curiosity_high(context)
+            ask = self._curiosity_high(context) and not self._curiosity_satisfied(context)
             objective = (
                 "initiate contact from missing him, not from curiosity"
                 if self._is_father(context) and self._is_private(context)
@@ -418,6 +487,54 @@ class DialogueOrchestrator:
                 reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR","EXPLICIT_TECHNICAL_DETAIL_REQUEST"],
             )
 
+        # C2 clarification decision. Affection/tease branches above and the
+        # opinion/joke/reported guards inside _clarification_need preserve
+        # answer, opinion, joke, repair and affection when no question is
+        # needed; a concrete gap is asked about instead of invented around.
+        clarification = self._clarification_need(context, addressed_text, reported_scene)
+        if clarification is not None:
+            objectives = {
+                "MISSING_INFORMATION": (
+                    "ask exactly for the important information that is missing "
+                    "before acting or answering; name what is missing, do not "
+                    "invent the referent, slot or detail, and preserve anything "
+                    "that can already be answered"
+                ),
+                "AMBIGUOUS_RECIPIENT": (
+                    "ask which person with that name the user meant before sending anything; "
+                    "use only distinguishing details in the permitted evidence, do not pick a recipient "
+                    "or claim delivery"
+                ),
+                "CONCRETE_RISK": (
+                    "name the concrete or irreversible risk and ask for explicit "
+                    "confirmation of the exact scope before anything is done; "
+                    "do not execute, promise execution or soften the risk away"
+                ),
+                "KING_DECISION": (
+                    "state plainly that this decision is the King's and ask for "
+                    "his decision; do not decide, authorize or promise it in his "
+                    "place, and preserve anything that does not depend on it"
+                ),
+            }
+            return DialoguePlan(
+                act=DialogueAct.SUPPORT_REQUEST,
+                objective=objectives[clarification],
+                depth=DialogueDepth.SHORT,
+                response_moves=["name_gap_or_risk", "ask_followup"],
+                ask_followup=True,
+                offer_help=False,
+                style_register=style,
+                tone_tags=tone,
+                stance="careful",
+                relational_attitude=attitude,
+                closing_mode="question",
+                reason_codes=[
+                    "LOCAL_DIALOGUE_ORCHESTRATOR",
+                    "CLARIFICATION_REQUIRED",
+                    clarification,
+                ],
+            )
+
         if self._HELP_RE.search(addressed_text):
             return DialoguePlan(
                 act=DialogueAct.SUPPORT_REQUEST,
@@ -584,6 +701,28 @@ class DialogueOrchestrator:
                 ],
             )
 
+        # Repair (apology/correction) needs reception, not an interrogation:
+        # curiosity must not turn it into a follow-up question.
+        if self._REPAIR_RE.search(addressed_text) and "?" not in addressed_raw:
+            return DialoguePlan(
+                act=DialogueAct.RELATIONAL_REACTION,
+                objective=(
+                    "receive the apology or correction as Amora; acknowledge the "
+                    "repair and its effect without interrogating, demanding more "
+                    "explanation or turning it into customer service"
+                ),
+                depth=DialogueDepth.SHORT,
+                response_moves=["receive_repair", "respond_to_repair"],
+                ask_followup=False,
+                offer_help=False,
+                style_register=style,
+                tone_tags=tone,
+                stance="receptive",
+                relational_attitude="warm",
+                closing_mode="statement",
+                reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "REPAIR_RECEIVED"],
+            )
+
         implicit_confirmation = (
             bool(context.recent_messages)
             and bool(self._IMPLICIT_CONFIRMATION_RE.search(addressed_text))
@@ -632,7 +771,16 @@ class DialogueOrchestrator:
                 ],
             )
 
-        ask_followup = self._curiosity_high(context) and not self._last_amora_turn_was_question(context)
+        satisfied = self._curiosity_satisfied(context)
+        decayed = (
+            context.drives.get("curiosity", 0.0) >= self._CURIOSITY_THRESHOLD
+            and not self._curiosity_high(context)
+        )
+        ask_followup = (
+            self._curiosity_high(context)
+            and not satisfied
+            and not self._last_amora_turn_was_question(context)
+        )
         moves = ["react", "advance_topic"] + (["ask_followup"] if ask_followup else [])
         return DialoguePlan(
             act=DialogueAct.CONTINUE_TOPIC,
@@ -656,6 +804,8 @@ class DialogueOrchestrator:
                 "LOCAL_DIALOGUE_ORCHESTRATOR",
                 "TOPIC_CONTINUATION",
                 "CURIOSITY_FOLLOWUP" if ask_followup else "NO_FORCED_FOLLOWUP",
+                *(["CURIOSITY_SATISFIED_BY_PERTINENT_ANSWER"] if satisfied and not ask_followup else []),
+                *(["CURIOSITY_DECAYED"] if decayed and not ask_followup else []),
             ],
         )
 
@@ -909,9 +1059,172 @@ class DialogueOrchestrator:
             return DialogueDepth.DEEP
         return DialogueDepth.MEDIUM
 
-    @staticmethod
-    def _curiosity_high(context: CognitiveContext) -> bool:
-        return context.drives.get("curiosity", 0.0) >= 0.72
+    def _clarification_need(
+        self, context: CognitiveContext, addressed_text: str, reported_scene: bool
+    ) -> str | None:
+        """Return the concrete gap that warrants asking, or None.
+
+        Narrow by construction: reported/quoted instructions are inert data,
+        jokes keep their branch, negated actions ask nothing, and a referent
+        is only "missing" when no recent dialogue could resolve it (context
+        selection itself belongs to the other C2 front).
+        """
+        has_antecedent = any(
+            str(item.get("text") or "").strip() for item in context.recent_messages
+        )
+        raw = context.user_text
+        # An isolated endorsement is quoted context, but the following command
+        # must genuinely be addressed to Amora. It grants no action authority.
+        if (not has_antecedent
+                and not any(char in raw for char in ('"', "'", "“", "”", "‘", "’"))
+                and re.fullmatch(r"(?:pode (?:fazer|seguir|ir)|faz(?: isso)?)", addressed_text)
+                and self._UNRESOLVED_AUTHORIZATION_RE.fullmatch(_normalize(raw))):
+            return "MISSING_INFORMATION"
+        # The quoted invitation is not the user's decision. Only the
+        # unquoted clause can ask Amora to help formulate the answer.
+        unquoted = re.sub(r"""“[^”]*”|"[^"]*"|'[^']*'|‘[^’]*’""", " ", raw)
+        if (not has_antecedent and self._REPLY_DECISION_RE.search(addressed_text)
+                and self._REPLY_DECISION_RE.search(_normalize(unquoted))):
+            return "MISSING_INFORMATION"
+        if reported_scene or self._PLAY_RE.search(addressed_text):
+            return None
+        # Asking her opinion about a risky thing is not requesting it.
+        if self._OPINION_RE.search(addressed_text) or self._DISAGREE_RE.search(addressed_text):
+            return None
+        if self._NEGATED_ACTION_RE.search(addressed_text):
+            return None
+        is_king = self._is_father(context) or context.speaker_id == "PERSON_BK"
+        if not is_king and self._KING_DECISION_RE.search(addressed_text):
+            return "KING_DECISION"
+        if self._RISK_ACTION_RE.search(addressed_text):
+            return "CONCRETE_RISK"
+        scheduling = self._SCHEDULE_RE.search(addressed_text) or self._RESERVATION_RE.search(addressed_text)
+        if scheduling and not self._SCHEDULE_SLOT_RE.search(addressed_text):
+            return "MISSING_INFORMATION"
+        recipient = self._MESSAGE_RECIPIENT_RE.match(addressed_text)
+        if recipient:
+            name = recipient.group(1)
+            allowed_match = False
+            for memory in context.memories:
+                if memory.privacy_scope not in {"PERSONAL", "SOCIAL", "PUBLIC"}:
+                    continue
+                note = memory.content.strip().casefold()
+                note = "".join(ch for ch in unicodedata.normalize("NFKD", note)
+                               if not unicodedata.combining(ch))
+                allowed_match |= bool(re.search(rf"\b{re.escape(name)}\b", note))
+                evidence = self._SAME_NAME_CONTACTS_RE.match(note)
+                listing = self._LISTED_CONTACTS_RE.match(note)
+                statement = evidence or listing
+                if not statement or re.search(r"\b(?:nao|nunca|jamais)\b", note[:statement.start(1)]):
+                    continue
+                if evidence and evidence.group(1).strip() == name:
+                    return "AMBIGUOUS_RECIPIENT"
+                if listing:
+                    same_name = re.fullmatch(
+                        rf"{re.escape(name)} (.+?) e {re.escape(name)} (.+)", listing.group(1).strip())
+                    if same_name and same_name.group(1) != same_name.group(2):
+                        return "AMBIGUOUS_RECIPIENT"
+            # Asking how to identify a contact is not asserting a homonym.
+            if not allowed_match and not has_antecedent and self._LIMITED_CONTACT_EVIDENCE_RE.search(addressed_text):
+                return "MISSING_INFORMATION"
+
+        if not has_antecedent and self._UNRESOLVED_REFERENT_RE.search(addressed_text):
+            return "MISSING_INFORMATION"
+        return None
+
+    _CURIOSITY_THRESHOLD = 0.72
+    _CURIOSITY_HALF_LIFE_HOURS = 12.0
+    _CURIOSITY_STOPWORDS = frozenset({
+        "voce", "vc", "tu", "que", "como", "quando", "onde", "quem", "qual",
+        "quais", "porque", "para", "pra", "com", "sem", "uma", "uns", "umas",
+        "isso", "isto", "aquilo", "esse", "essa", "este", "esta", "depois",
+        "antes", "agora", "entao", "tambem", "muito", "mais", "menos", "foi",
+        "era", "sao", "estava", "estou", "tava", "sobre", "entre", "ainda",
+    })
+    _EVASION_RE = re.compile(
+        r"\b(sei la|nao sei|muda de assunto|deixa pra la|esquece isso|tanto faz)\b"
+    )
+
+    @classmethod
+    def _effective_curiosity(cls, context: CognitiveContext) -> float:
+        """Curiosity decays with time since the last conversational stimulus.
+
+        The anchor is the latest timestamped recent message; without one the
+        raw drive is used unchanged (older contexts carry no timestamps).
+        A stale gap is not worth reopening just because the drive is high.
+        """
+        base = float(context.drives.get("curiosity", 0.0) or 0.0)
+        anchor: datetime | None = None
+        for item in context.recent_messages:
+            raw = item.get("observed_at") or item.get("created_at")
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if anchor is None or _as_comparable(parsed, context.created_at) > _as_comparable(
+                anchor, context.created_at
+            ):
+                anchor = parsed
+        if anchor is None:
+            return base
+        elapsed_hours = (
+            _as_comparable(context.created_at, anchor) - _as_comparable(anchor, context.created_at)
+        ).total_seconds() / 3600.0
+        if elapsed_hours <= 0:
+            return base
+        return base * (0.5 ** (elapsed_hours / cls._CURIOSITY_HALF_LIFE_HOURS))
+
+    @classmethod
+    def _curiosity_high(cls, context: CognitiveContext) -> bool:
+        return cls._effective_curiosity(context) >= cls._CURIOSITY_THRESHOLD
+
+    @classmethod
+    def _content_words(cls, text: str) -> set[str]:
+        return {
+            word
+            for word in _normalize(text).replace("?", " ").split()
+            if len(word) >= 4 and word not in cls._CURIOSITY_STOPWORDS
+        }
+
+    @classmethod
+    def _curiosity_satisfied(cls, context: CognitiveContext) -> bool:
+        """Only a pertinent answer satisfies curiosity about her last question.
+
+        The candidate answers are the interlocutor's replies after Amora's
+        most recent question, including the current turn. Pertinent means it
+        shares content with the question or substantively answers it; laughter,
+        evasion and topic changes do not satisfy it (the immediate re-ask is
+        still blocked by the last-question rule, and decay bounds the rest).
+        """
+        question_index: int | None = None
+        question_text = ""
+        for index, item in enumerate(context.recent_messages):
+            if item.get("speaker_id") != "ENTITY_AMORA":
+                continue
+            text = str(item.get("text") or "").strip()
+            if text.endswith("?"):
+                question_index, question_text = index, text
+        if question_index is None:
+            return False
+        replies = [
+            str(item.get("text") or "")
+            for item in context.recent_messages[question_index + 1:]
+            if item.get("speaker_id") not in {None, "ENTITY_AMORA"}
+        ]
+        replies.append(context.user_text)
+        question_words = cls._content_words(question_text)
+        for reply in replies:
+            normalized = _normalize(reply)
+            if not normalized or cls._EVASION_RE.search(normalized):
+                continue
+            reply_words = cls._content_words(reply)
+            if question_words & reply_words:
+                return True
+            if len(reply_words) >= 4:
+                return True
+        return False
 
     @staticmethod
     def _last_amora_turn_was_question(context: CognitiveContext) -> bool:
@@ -922,6 +1235,13 @@ class DialogueOrchestrator:
             if text:
                 return text.endswith("?")
         return False
+
+
+def _as_comparable(value: datetime, reference: datetime) -> datetime:
+    """Make two datetimes subtractable without inventing a timezone shift."""
+    if (value.tzinfo is None) == (reference.tzinfo is None):
+        return value
+    return value.replace(tzinfo=reference.tzinfo)
 
 
 def _normalize(value: str) -> str:

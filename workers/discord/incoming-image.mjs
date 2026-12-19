@@ -42,7 +42,7 @@ function snowflake(value) {
   return /^[0-9]{15,22}$/.test(String(value ?? ''));
 }
 
-function safeMediaUrl(attachment, message, field = 'url') {
+export function safeMediaUrl(attachment, message, field = 'url') {
   const raw = attachment?.[field];
   if (typeof raw !== 'string' || raw.length > 2048) throw new IncomingImageError('IMAGE_URL_INVALID');
   let url;
@@ -83,7 +83,7 @@ function canForwardOriginalUrl(url) {
   return true;
 }
 
-function mimeFromSignature(bytes) {
+export function mimeFromSignature(bytes) {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50
       && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 13
       && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10) return 'image/png';
@@ -109,7 +109,7 @@ function mimeFromSignature(bytes) {
   throw new IncomingImageError('IMAGE_SIGNATURE_INVALID');
 }
 
-async function boundedImageResponse(response, maxBytes = MAX_NATIVE_IMAGE_BYTES) {
+export async function boundedImageResponse(response, maxBytes = MAX_NATIVE_IMAGE_BYTES) {
   if (!response?.ok || !response.body) throw new IncomingImageError('IMAGE_CDN_UNAVAILABLE');
   const announced = Number(response.headers?.get?.('content-length'));
   if (Number.isFinite(announced) && announced > maxBytes) {

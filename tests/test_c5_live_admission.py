@@ -1,0 +1,231 @@
+"""C5 transport admission tests: every HTTP result here is fictional."""
+import asyncio
+from pathlib import Path
+import sys
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts/probes"))
+from c5_dm_live import ENDPOINT, EXPECTED_MODEL, InferwayOnly, TEST_BINDING, binding_present
+
+
+def invoke(broker, *, url=ENDPOINT, model=EXPECTED_MODEL):
+    return asyncio.run(broker.post(url, headers={}, payload={"model": model}))
+
+
+def test_never_substitutes_production_binding_or_another_route():
+    assert not binding_present({"INFERWAY_API_KEY": "fixture-production"})
+    assert binding_present({TEST_BINDING: "fixture-test"})
+    async def send(*args, **kwargs):
+        pytest.fail("wrong route sent a request")
+    with pytest.raises(RuntimeError, match="before dispatch"):
+        invoke(InferwayOnly(send, 1), model="different-model")
+
+
+@pytest.mark.parametrize(("answer", "message"), [
+    (httpx.Response(429, headers={"Retry-After": "23"}), r"429; Retry-After 23s"),
+    (httpx.Response(402), r"402"),
+    (httpx.Response(200, json={"model": "different"}), "model mismatch"),
+    (httpx.Response(200, json={"model": EXPECTED_MODEL, "usage": {"cost": "0.01"}}), "cost metadata"),
+])
+def test_stops_after_one_denial_without_trying_again(answer, message):
+    calls = []
+    async def send(*args, **kwargs):
+        calls.append(args)
+        return answer
+    transport = InferwayOnly(send, 4)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=message):
+            invoke(transport)
+    assert len(calls) == 1
+
+
+def test_collects_only_private_receipt_metadata_and_enforces_ceiling():
+    async def send(*args, **kwargs):
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": "fixture-receipt",
+                                        "usage": {"prompt_tokens": 11, "completion_tokens": 4, "cost": "0"}})
+    transport = InferwayOnly(send, 1)
+    assert invoke(transport).status_code == 200
+    assert transport.receipts == [{"model": EXPECTED_MODEL, "request_id": "fixture-receipt", "status": 200, "cost_signal": 0}]
+    with pytest.raises(RuntimeError, match="request ceiling"):
+        invoke(transport)
+
+
+def test_whole_batch_consumes_offline_verdict_without_node_in_runtime(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    from c5_dm_live import require_control_verdict
+
+    corpus = {"cases": [{"id": f"case-{i:02}"} for i in range(28)]}
+    rec = [{"case_id": "case-00", "revision": rev, "request_id": f"offline-sample-{rev}",
+            "model": EXPECTED_MODEL, "status": 200, "cost_signal": 0}
+           for rev in ("540c8b8", "b8ba517")]
+    path = tmp_path / "verdict.json"
+    root = Path(__file__).parents[1]
+    result = subprocess.run(["node", str(root / "scripts/probes/c5_control_receipts.mjs"), "-"],
+        input=json.dumps({"receipts": rec, "expected_case_ids": [c["id"] for c in corpus["cases"]]}),
+        text=True, capture_output=True, check=True)
+    verdict = json.loads(result.stdout)
+    path.write_text(json.dumps(verdict))
+    monkeypatch.setenv("PATH", str(tmp_path))  # App has no Node on PATH.
+    require_control_verdict(path, corpus, "b8ba517")
+    with pytest.raises(ValueError, match="not admitted"):
+        require_control_verdict(path, corpus, "fffffff")
+    path.write_text(json.dumps({"fictional": True, **verdict}))
+    with pytest.raises(ValueError, match="not admitted"):
+        require_control_verdict(path, corpus, "b8ba517")
+    verdict["summary"]["cost_zero_explicit"] = False
+    path.write_text(json.dumps(verdict))
+    with pytest.raises(ValueError, match="not admitted"):
+        require_control_verdict(path, corpus, "b8ba517")
+    del verdict["summary"]
+    path.write_text(json.dumps(verdict))
+    with pytest.raises(ValueError, match="not admitted"):
+        require_control_verdict(path, corpus, "b8ba517")
+
+
+def test_live_outbox_wait_accepts_response_after_offline_window(monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_offline as probe
+
+    elapsed = 0.0
+    row = SimpleNamespace(text="Resposta útil.")
+    async def tick(delay):
+        nonlocal elapsed
+        elapsed += delay
+    store = SimpleNamespace(get_outbound=lambda _oid: row if elapsed >= 5 else None)
+    monkeypatch.setattr(probe, "perf_counter", lambda: elapsed)
+    monkeypatch.setattr(probe.asyncio, "sleep", tick)
+    assert asyncio.run(probe.wait_for_outbox(store, "id", timeout=90)) is row
+    assert 5 <= elapsed < 5.1
+
+
+@pytest.mark.parametrize(("body", "calls", "reason"), [
+    (None, 0, "no_provider_dispatch"), (None, 1, "outbox_timeout"),
+    ("[AMORA:E_FAILURE]", 1, "unusable_outbox_reply"),
+])
+def test_live_failure_distinguishes_pipeline_stages(body, calls, reason):
+    from types import SimpleNamespace
+    from c5_dm_offline import LiveDeliveryError, require_live_delivery
+
+    row = None if body is None else SimpleNamespace(text=body)
+    with pytest.raises(LiveDeliveryError, match=reason):
+        require_live_delivery(row, calls)
+
+
+def test_live_failure_preserves_private_receipts_without_normal_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+    from c5_dm_offline import LiveDeliveryError
+
+    out = tmp_path / "normal.json"
+    async def reject(*_args, live_transport):
+        live_transport.attempts += 1
+        live_transport.receipts.append({"request_id": "fictional", "status": 200, "cost_signal": 0})
+        raise LiveDeliveryError("unusable_outbox_reply")
+    monkeypatch.setattr(probe, "run", reject)
+    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False)
+    with pytest.raises(LiveDeliveryError):
+        asyncio.run(probe.execute(args, [{}]))
+    assert not out.exists()
+    evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
+    assert evidence == {"released": False, "reason": "unusable_outbox_reply",
+                        "http_attempts": 1, "private_receipts": [
+                            {"request_id": "fictional", "status": 200, "cost_signal": 0,
+                             "revision": "313ea9d"}]}
+
+
+@pytest.mark.parametrize(("content", "diagnostic"), [
+    (b'\n\n{"error":{"code":"upstream_timeout"}}', "payload error"),
+    (b'\n\n{"choices":[', "not JSON"),
+])
+def test_late_commit_is_not_a_receipt_if_final_body_fails(content, diagnostic):
+    served = []
+    async def send(*args, **kwargs):
+        served.append(True)
+        return httpx.Response(200, content=content,
+                              headers={"X-Inferway-Late-Commit": "1", "X-Inferway-Cost": "0"})
+    transport = InferwayOnly(send, 2)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=diagnostic):
+            invoke(transport)
+    assert transport.attempts == len(served) == 1
+    assert transport.receipts == []
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_http_failure_keeps_earlier_receipt_and_preserves_original_error(tmp_path, monkeypatch, collision):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+
+    out = tmp_path / "normal.json"
+    original = tmp_path / "normal.json.failed.json"
+    if collision:
+        original.write_text("previous evidence")
+    async def fake_run(*_args, live_transport):
+        async def fake_send(*_args, **_kwargs):
+            if live_transport.attempts == 1:
+                return httpx.Response(200, json={"model": EXPECTED_MODEL,
+                    "id": "fictional-earlier-receipt", "usage": {"cost": 0}})
+            return httpx.Response(429, headers={"Retry-After": "11"})
+        live_transport.send = fake_send
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    with pytest.raises(probe.LiveTransportError, match="429; Retry-After 11s"):
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=True), [{}]))
+    assert not out.exists()
+    if collision:
+        assert original.read_text() == "previous evidence"
+        sidecar, = tmp_path.glob("normal.json.failed.*.json")
+    else:
+        sidecar = original
+    assert sidecar.stat().st_mode & 0o077 == 0
+    evidence = json.loads(sidecar.read_text())
+    assert evidence["released"] is False
+    assert evidence["http_attempts"] == 2
+    assert [r["request_id"] for r in evidence["private_receipts"]] == ["fictional-earlier-receipt"]
+
+
+def test_diagnostic_write_error_leaves_the_original_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+
+    async def reject(*_args, live_transport):
+        live_transport.stop("Inferway transport failed; no retry")
+
+    def unwritable(*_args):
+        raise PermissionError
+    monkeypatch.setattr(probe, "run", reject)
+    monkeypatch.setattr(probe, "write_failed_evidence", unwritable)
+    out = tmp_path / "normal.json"
+    with pytest.raises(probe.LiveTransportError, match="transport failed") as caught:
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=False), [{}]))
+    assert caught.value.__notes__ == ["C5 failed evidence could not be written"]
+    assert not out.exists()
+
+
+def test_network_error_writes_non_admitting_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+
+    async def fake_run(*_args, live_transport):
+        async def failed_send(*_args, **_kwargs):
+            raise httpx.ReadTimeout("fictional")
+        live_transport.send = failed_send
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "normal.json"
+    with pytest.raises(probe.LiveTransportError, match="transport failed"):
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", rewrite=False), [{}]))
+    evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
+    assert evidence["released"] is False
+    assert evidence["http_attempts"] == 1
+    assert evidence["private_receipts"] == []
+    assert not out.exists()

@@ -67,6 +67,10 @@ def identity_statements(*, schema: str = "amora_pg_v18_lab") -> dict[str, Review
         "DELETE FROM amora_pg_v18_lab.aliases WHERE entity_id=%s", 1)
     add("INSERT INTO aliases(normalized_alias, entity_id) VALUES (?, ?)",
         "INSERT INTO amora_pg_v18_lab.aliases(normalized_alias,entity_id) VALUES (%s,%s)", 2)
+    add("SELECT id FROM entities WHERE id = ? FOR UPDATE",
+        "SELECT id FROM amora_pg_v18_lab.entities WHERE id=%s FOR UPDATE", 1, 1)
+    add("DELETE FROM relationships WHERE source = ? AND relation_type = ? AND target = ?",
+        "DELETE FROM amora_pg_v18_lab.relationships WHERE source=%s AND relation_type=%s AND target=%s", 3)
     add("INSERT INTO relationships(source, relation_type, target, confidence) VALUES (?, ?, ?, ?) ON CONFLICT(source, relation_type, target) DO UPDATE SET confidence=excluded.confidence",
         """INSERT INTO amora_pg_v18_lab.relationships(
             source,relation_type,target,confidence) VALUES (%s,%s,%s,%s)

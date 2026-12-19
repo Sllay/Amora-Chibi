@@ -53,7 +53,7 @@ class ConversationEngine(BaseConversationEngine):
         session_id: str | None = None,
         stt_confidence: float | None = None,
         metadata: dict[str, object] | None = None,
-        web_text_authority: Literal["web", "local_operator"] | None = None,
+        web_text_authority: Literal["web", "paired_owner", "local_operator"] | None = None,
     ) -> tuple[TurnDecision, SpeechUtterance | None]:
         turn_metadata = dict(metadata or {})
         if (

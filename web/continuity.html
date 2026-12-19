@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Memória de campanha · Amora</title>
   <link rel="stylesheet" href="./continuity.css">
-  <script type="module" src="./continuity.js"></script>
+  <script type="module" src="./continuity.js?v=20261208-rpg1"></script>
 </head>
 <body>
   <main>
@@ -20,6 +20,11 @@
     <p id="status" role="status"></p>
     <section>
       <h2>Cena ou lembrança</h2>
+      <div id="pilot-campaigns" hidden>
+        <label>Campanha neste navegador <select id="pilot-campaign"></select></label>
+        <button type="button" id="pilot-new-campaign">Nova campanha</button>
+        <p>Para retomar, selecione a campanha e diga “Continua.” A autorização do provedor vale para o turno.</p>
+      </div>
       <form id="play">
         <label>Fala atual <textarea id="play-text" maxlength="1600" required></textarea></label>
         <label class="toggle"><input id="play-scope" type="checkbox"> Usar campanha e personagem selecionadas</label>

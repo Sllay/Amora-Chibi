@@ -1018,6 +1018,10 @@ class PlatformMessagingService:
                 "attention_score": decision.score,
                 "transport_revision": message.transport_revision,
                 "delivery_message_id": message.message_id,
+                **({"selected_memory_ids": list(plan._delivery_memory_ids)}
+                   if (plan is not None and plan._delivery_memory_ids
+                       and message.platform.value == "discord"
+                       and message.channel_type == ChannelType.DM) else {}),
                 **({discord_voice.VOICE_REQUEST: True}
                    if (voice_tag or voice_topic is not None or voice_ingest == discord_voice_ingress.NOTE_OK)
                    and not web_capture_requested and not fallback_used else {}),

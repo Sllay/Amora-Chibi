@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
+import secrets
 
 
 DEV_MASTER_KEY_ENV = "AMORA_DEV_MASTER_KEY"
@@ -58,6 +60,44 @@ def signing_secrets(primary_secret: str) -> tuple[str, ...]:
         primary_secret,
         cloud=os.getenv("AMORA_MODE", "local") == "cloud",
     )
-    if master is None:
-        return (primary_secret,)
-    return (primary_secret, master)
+    bk = bk_session_secret(primary_secret)
+    return tuple(value for value in (primary_secret, master, bk) if value is not None)
+
+
+def configured_bk_login(primary_secret: str) -> tuple[bytes, str] | None:
+    """Server-only session root. A leaked browser token cannot verify PIN guesses."""
+    pin = os.getenv("BK_PASSCODE", "")
+    if not (len(pin) >= 6 and pin.isascii() and pin.isdecimal()):
+        return None
+    master = validate_dev_master_key(primary_secret, cloud=os.getenv("AMORA_MODE") == "cloud")
+    if not master:
+        return None  # enroll with a master key first; never make a PIN a trust root
+    secret = hmac.digest(master.encode(), b"amora.bk-passcode.v1\0" + pin.encode(), "sha256")
+    return secret, pin
+
+
+def bk_session_secret(primary_secret: str) -> str | None:
+    configured = configured_bk_login(primary_secret)
+    if configured is None:
+        return None
+    return hmac.digest(configured[0], b"session", "sha256").hex()
+
+
+BK_PREVIEW_COOKIE = "__Secure-amora-bk-preview"
+
+
+def mint_bk_preview(root: bytes, now: int) -> str:
+    payload = f"{now + 900}.{secrets.token_hex(16)}"
+    mac = hmac.digest(root, b"preview\0" + payload.encode(), "sha256").hex()
+    return payload + "." + mac
+
+
+def bk_preview_ok(cookie: str, primary_secret: str, now: int) -> bool:
+    match = re.fullmatch(r"(\d{1,12}\.[a-f0-9]{32})\.([a-f0-9]{64})", cookie, flags=re.ASCII)
+    if not match or not (0 < int(match[1].split(".", 1)[0]) - now <= 900):
+        return False
+    configured = configured_bk_login(primary_secret)
+    if not configured:
+        return False
+    expected = hmac.digest(configured[0], b"preview\0" + match[1].encode(), "sha256").hex()
+    return hmac.compare_digest(expected, match[2])

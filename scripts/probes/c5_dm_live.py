@@ -1,0 +1,220 @@
+"""Opt-in C5 runner for the existing attested zero-spend test binding.
+
+Only Core and the isolated Inferway HTTP route are real. No Discord connection,
+no other providers, no redirects, no retry on transport errors. State is
+synthetic and disposable. Baseline and candidate run in separate processes.
+"""
+import argparse
+import asyncio
+from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
+import json
+import os
+import re
+from pathlib import Path
+import sys
+import tempfile
+
+import httpx
+
+from c5_dm_offline import LiveDeliveryError, run
+
+EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
+ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
+TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
+_ALLOWED_HTTP = ContextVar("allowed_inferway_egress", default=False)
+
+
+def network_guard(event, _args):
+    if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"} and not _ALLOWED_HTTP.get():
+        raise RuntimeError("non-Inferway network forbidden in C5")
+
+
+class LiveTransportError(RuntimeError):
+    """A controlled stop from the pinned transport, without response content."""
+
+
+class InferwayOnly:
+    def __init__(self, send, budget):
+        self.send = send
+        self.budget = budget
+        self.failure = None
+        self.attempts = 0
+        self.receipts = []
+
+    def stop(self, reason):
+        self.failure = reason
+        raise LiveTransportError(reason)
+
+    def require_healthy(self):
+        if self.failure:
+            raise LiveTransportError(self.failure)
+
+    async def post(self, url, *, headers, payload, case_id=None, attempt=None):
+        self.require_healthy()
+        if url != ENDPOINT or payload.get("model") != EXPECTED_MODEL:
+            self.stop("route or model changed before dispatch")
+        if self.budget <= 0:
+            self.stop("C5 request ceiling reached")
+        self.budget -= 1
+        self.attempts += 1
+        marker = _ALLOWED_HTTP.set(True)
+        try:
+            response = await self.send(url, headers=headers, json=payload)
+        except httpx.HTTPError:
+            self.stop("Inferway transport failed; no retry")
+        finally:
+            _ALLOWED_HTTP.reset(marker)
+        if response.status_code != 200:
+            delay = response.headers.get("Retry-After", "")
+            delay_note = f"; Retry-After {delay}s" if delay.isdecimal() else ""
+            self.stop(f"Inferway HTTP {response.status_code}{delay_note}; no retry")
+        try:
+            body = response.json()
+        except ValueError:
+            self.stop("Inferway response not JSON")
+        if not isinstance(body, dict) or body.get("error") or body.get("model") != EXPECTED_MODEL:
+            self.stop("Inferway payload error or model mismatch")
+        usage = body.get("usage")
+        if not isinstance(usage, dict):
+            self.stop("Inferway usage metadata missing")
+        cost_confirmed = False
+        for value in (response.headers.get("X-Inferway-Cost"), body.get("cost"), usage.get("cost")):
+            if value is not None:
+                try:
+                    valid = Decimal(str(value)) == 0
+                except InvalidOperation:
+                    valid = False
+                if not valid:
+                    self.stop("nonzero or unreadable Inferway cost metadata")
+                cost_confirmed = True
+        # Missing cost fields are not evidence of zero. The existing attestation
+        # is the admission rule; review the control receipt before full corpus.
+        request_id = response.headers.get("X-Request-ID") or body.get("id")
+        record = {"request_id": request_id, "model": EXPECTED_MODEL, "status": response.status_code}
+        if case_id is not None:
+            record["case_id"] = case_id
+        if attempt is not None:
+            record["attempt"] = attempt
+        if cost_confirmed:
+            record["cost_signal"] = 0
+        self.receipts.append(record)
+        return response
+
+
+def binding_present(env):
+    return TEST_BINDING in env and bool(env[TEST_BINDING])
+
+
+def write_failed_evidence(args, transport, error):
+    """Preserve successful earlier receipts, without admitting a failed run."""
+    base = args.out.name + ".failed"
+    path = args.out.with_name(base + ".json")
+    try:
+        stream = open(path, "x", encoding="utf-8",
+                      opener=lambda name, flags: os.open(name, flags, 0o600))
+    except FileExistsError:
+        stream = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=args.out.parent,
+            prefix=base + ".", suffix=".json", delete=False,
+        )
+    with stream:
+        json.dump({"released": False,
+                   "reason": error.reason if isinstance(error, LiveDeliveryError) else str(error),
+                   "http_attempts": transport.attempts,
+                   "private_receipts": [{**r, "revision": args.revision}
+                                        for r in transport.receipts]}, stream)
+
+
+async def execute(args, cases):
+    # The original method bypasses the probe's HTTP interception exactly once.
+    direct_post = httpx.AsyncClient.post
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40) as client:
+        async def send(*a, **kw):
+            return await direct_post(client, *a, **kw)
+
+        transport = InferwayOnly(send, len(cases) * (2 if args.rewrite else 1))
+        try:
+            with tempfile.TemporaryDirectory(prefix="c5-live-private-") as root:
+                data = await run(cases, Path(root), 1, live_transport=transport)
+            transport.require_healthy()
+        except (LiveDeliveryError, LiveTransportError) as exc:
+            try:
+                write_failed_evidence(args, transport, exc)
+            except OSError:
+                # A diagnostic write must never hide the real failure.
+                exc.add_note("C5 failed evidence could not be written")
+            raise
+        data["private_receipts"] = transport.receipts
+        return data
+
+
+def require_control_verdict(verdict_file, corpus, revision):
+    """Consume only the verdict produced by the offline receipt reconciler."""
+    try:
+        verdict = json.loads(verdict_file.read_text())
+        if not isinstance(verdict, dict) or verdict.get("fictional") or verdict.get("released") is not True:
+            raise ValueError
+        summary = verdict["summary"]
+        revisions = summary["revisions"]
+        if (not isinstance(revisions, list) or len(revisions) != 2
+                or not all(isinstance(r, str) and re.fullmatch(r"[a-f0-9]{7,40}", r) for r in revisions)
+                or len(set(revisions)) != 2 or revision not in revisions):
+            raise ValueError
+        if (summary["model"] != EXPECTED_MODEL or summary["control_receipts"] != 2
+                or summary["expected_pairs"] != 28 or summary["expected_initial_calls"] != 56
+                or summary["max_rewrites"] != 28 or summary["cost_zero_explicit"] is not True
+                or summary["control_case_id"] not in {case["id"] for case in corpus["cases"]}):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise ValueError("live batch not admitted: provide the offline verdict for two real zero-cost control receipts") from exc
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("corpus", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("--case", help="one corpus ID for control")
+    p.add_argument("--attested-test-binding", action="store_true")
+    p.add_argument("--control-verdict", type=Path, help="metadata-only verdict from the offline reconciler")
+    p.add_argument("--revision", required=True, help="Git revision of this isolated Core checkout")
+    p.add_argument("--rewrite", action="store_true")
+    a = p.parse_args()
+    if not a.attested_test_binding or not binding_present(os.environ):
+        p.error("restored, verified zero-spend test binding required before network")
+    if (a.case is None) == (a.control_verdict is None):
+        p.error("run either a single control case or the full corpus after confirming both receipts")
+    if not re.fullmatch(r"[a-f0-9]{7,40}", a.revision):
+        p.error("--revision must be a Git commit ID")
+    if a.out.exists():
+        p.error("refusing to overwrite a result")
+    corpus = json.loads(a.corpus.read_text())
+    cases = corpus["cases"]
+    if corpus.get("corpus") != "c5_blind" or len(cases) != 28:
+        p.error("C5 live accepts only the 28-case synthetic review corpus")
+    if a.case is not None:
+        cases = [c for c in cases if c["id"] == a.case]
+        if len(cases) != 1:
+            p.error("unknown or duplicate control case")
+    else:
+        try:
+            require_control_verdict(a.control_verdict, corpus, a.revision)
+        except ValueError as exc:
+            p.error(str(exc))
+    for name in tuple(os.environ):
+        if name not in {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "PYTHONPATH", TEST_BINDING}:
+            del os.environ[name]
+    os.environ.update(AMORA_MODE="local", AMORA_STORAGE_BACKEND="sqlite",
+                      AMORA_SECRET_INFERWAY_API_KEY=os.environ[TEST_BINDING],
+                      AMORA_C5_INFERWAY_RETRY="1" if a.rewrite else "0")
+    sys.addaudithook(network_guard)
+    result = asyncio.run(execute(a, cases))
+    result["run"]["revision"] = a.revision
+    for receipt in result["private_receipts"]:
+        receipt["revision"] = a.revision
+    with a.out.open("x", encoding="utf-8") as stream:
+        json.dump(result, stream, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    main()

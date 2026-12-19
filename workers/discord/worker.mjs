@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MessagingCoreClient, workerConfig } from '../common/core-client.mjs';
+import { coreJsonBytes, MessagingCoreClient, workerConfig } from '../common/core-client.mjs';
 import {
   discordAmoraCommandDefinition,
   discordDeferredInteractionResponse,
@@ -7,7 +7,11 @@ import {
   parseDiscordAmoraInteraction,
   parseOwnerCallText,
 } from './commands.mjs';
+import { cleanupCommands, DiscordCleanup } from './cleanup.mjs';
+import { CleanupReceipts } from './cleanup-receipts.mjs';
 import { DiscordRestClient } from './http.mjs';
+import { DiscordImageGeneration } from './image-generation.mjs';
+import { pollinationsConfig } from './pollinations.mjs';
 import {
   DISCORD_INTENTS,
   discordEditMessageId,
@@ -21,6 +25,9 @@ import { inspectNativeCurrentSticker, inspectNativeQuotedSticker, nativeQuotedSt
 import { collectDiscordIncomingImage, collectDiscordIncomingImages, discordImageCandidates, IncomingImageError } from './incoming-image.mjs';
 import { collectDiscordVoiceNote } from './incoming-voice.mjs';
 import { transcodeOversizedImage } from './incoming-image-transform.mjs';
+import {
+  fitVisualBody, hasVisualPixels, VISUAL_413_BODY_BYTES, visualBodyBudget, withoutVisualPixels,
+} from './inbound-visual-body.mjs';
 import { WebScreenshotService, screenshotMultipart } from './web-screenshot.mjs';
 import { messagingTurnId, startTypingProgress } from './typing-progress.mjs';
 import { DiscordVoicePilot, discordVoicePilotConfig } from './voice-call.mjs';
@@ -35,9 +42,6 @@ const READY_POLL_MS = 2_000;
 const IDLE_POLL_MS = 2_500;
 const LOOP_BACKOFF_MAX_MS = 15_000;
 const INBOUND_RETRY_WINDOW_MS = 30_000;
-// 640 KiB WebP yields < 0.9 MiB JSON including Base64 and metadata.
-// Only used after an observed HTTP 413; not a silent quality reduction.
-const IMAGE_RETRY_WIRE_BYTES = 640 * 1024;
 const IMAGE_PIPELINE_VERSION = 'ch2.5';
 const OUTBOUND_CLAIM_LEASE_SECONDS = 120;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,10 +115,18 @@ export class DiscordWorker {
     testGuildId = null,
     rest = null,
     runtime = null,
+    imageGenerationConfig = pollinationsConfig(),
+    imageOwnerId = process.env.AMORA_DISCORD_POLLINATIONS_OWNER_ID,
+    imageFetcher = fetch,
+    imageTimeoutMs,
+    cleanupOwnerId = process.env.AMORA_DISCORD_CLEANUP_OWNER_ID,
+    cleanupReceiptsPath = process.env.AMORA_DISCORD_CLEANUP_RECEIPTS_PATH,
+    coreVisualBodyBytes = visualBodyBudget(process.env.AMORA_DISCORD_CORE_VISUAL_BODY_BYTES),
   }) {
     if (!token) throw new Error('DISCORD_BOT_TOKEN is required');
     this.token = token;
     this.core = core;
+    this.coreVisualBodyBytes = coreVisualBodyBytes;
     this.accountScope = accountScope;
     this.remoteProcessingAllowed = remoteProcessingAllowed;
     this.applicationId = applicationId ? String(applicationId) : null;
@@ -151,6 +163,17 @@ export class DiscordWorker {
       report: safeLog,
     });
     this.rest = rest || new DiscordRestClient({ token });
+    this.imageGeneration = new DiscordImageGeneration({
+      rest: this.rest, config: imageGenerationConfig, ownerId: imageOwnerId, fetchImpl: imageFetcher,
+      timeoutMs: imageTimeoutMs, report: safeLog,
+    });
+    this.cleanup = new DiscordCleanup({
+      rest: this.rest, ownerId: cleanupOwnerId, report: safeLog,
+      journal: cleanupReceiptsPath ? new CleanupReceipts(cleanupReceiptsPath, this.accountScope) : null,
+      live: (applicationId, botId) => this.ready && !this.stopped
+        && this.applicationId === applicationId && this.botUserId === botId,
+    });
+    this.cleanupRegisteredApplication = null;
     this.runtime = runtime || new DiscordSocialRuntime();
     this.webScreenshots = new WebScreenshotService({
       enabled: enabled('AMORA_WEB_SCREENSHOTS_ENABLED', true),
@@ -231,12 +254,17 @@ export class DiscordWorker {
   }
 
   stop() {
+    this.imageGeneration.stop();
     this.voicePilot.resetGateway();
     this.stopped = true;
   }
 
   async connect(presence) {
     if (this.socket || this.terminalGatewayError) return;
+    if (this.cleanup.journal) {
+      try { this.cleanup.journal.open(); }
+      catch { this.cleanup.report('CLEANUP_RECEIPT_STARTUP_FAILED'); }
+    }
     await this.core.reportPresence('connecting', { generation: presence.generation }).catch(() => {});
     let gatewayUrl = this.resumeGatewayUrl;
     if (!gatewayUrl) {
@@ -348,6 +376,8 @@ export class DiscordWorker {
       this.ready = true;
       this.voicePilot.reconcileGateway((body) => this.sendVoiceGateway(body));
       this.terminalGatewayError = null;
+      await this.imageGeneration.register(this.applicationId).catch(() => safeLog('POLLINATIONS_REGISTER_FAILED'));
+      await this.ensureCleanupCommands().catch((error) => safeLog('CLEANUP_REGISTER_FAILED', errorLabel(error)));
       await this.ensureStagingCommand().catch((error) => safeLog('COMMAND_REGISTER_ERROR', errorLabel(error)));
       await this.reconcileReadyPresence()
         .then((presence) => presence?.check_requested ? this.completeRequestedCheck(presence) : null)
@@ -543,7 +573,19 @@ export class DiscordWorker {
     safeLog('STAGING_COMMAND_READY');
   }
 
+  async ensureCleanupCommands() {
+    if (!this.applicationId || this.cleanupRegisteredApplication === this.applicationId) return;
+    for (const definition of cleanupCommands()) {
+      await this.rest.request(`/applications/${encodeURIComponent(this.applicationId)}/commands`,
+        { method: 'POST', body: definition, maxAttempts: 1, timeoutMs: 2500 });
+    }
+    this.cleanupRegisteredApplication = this.applicationId;
+  }
+
   async handleInteraction(interaction) {
+    const live = () => this.ready && !this.stopped;
+    if (await this.imageGeneration.handle(interaction, this.applicationId, live)) return;
+    if (await this.cleanup.handle(interaction, this.applicationId, this.botUserId)) return;
     const command = parseDiscordAmoraInteraction(interaction, { voicePilot: Boolean(this.voicePilot.config), playback: this.voicePilot.playback, live: this.voicePilot.live });
     const socket = this.socket;
     const botId = this.botUserId;
@@ -814,69 +856,53 @@ export class DiscordWorker {
     try {
       const started = Date.now();
       let attempt = 0;
-      let image413Recovery = 0;
+      const visual = hasVisualPixels(normalized);
+      const transcode = (...args) => this.recompressIncomingImage(...args);
+      let inbound = normalized;
+      let bodyBytes = visual ? coreJsonBytes(inbound) : null;
+      if (visual && bodyBytes > this.coreVisualBodyBytes) {
+        inbound = await fitVisualBody(inbound, this.coreVisualBodyBytes, transcode);
+        if (!inbound) throw Object.assign(new Error('Visual metadata exceeds Core body budget'),
+          { code: 'CORE_VISUAL_BODY_LIMIT' });
+        const preparedBytes = coreJsonBytes(inbound);
+        safeLog('VISUAL_BODY_PREPARED', `before_bytes=${bodyBytes} body_bytes=${preparedBytes}`);
+        bodyBytes = preparedBytes;
+      }
+      let compacted = false;
+      let result;
       while (true) {
         attempt += 1;
         try {
-          const result = await this.core.inbound(normalized);
-          stopTyping('inbound_complete');
-          const action = result?.decision?.action || 'unknown';
-          const outboundCount = Array.isArray(result?.outbound) ? result.outbound.length : 0;
-          const reasons = Array.isArray(result?.decision?.reason_codes)
-            ? result.decision.reason_codes.slice(0, 6).join(',')
-            : 'none';
-          safeLog('CORE_INBOUND_OK', `action=${action} outbound=${outboundCount} duplicate=${Boolean(result?.duplicate)} reasons=${reasons}`);
-          traceDelivery('inbound', result?.outbound?.[0], { normalization_ms: normalizationMs, core_ms: performance.now() - inboundStarted, attempts: attempt });
-          if (outboundCount > 0 && this.ready) await this.flushOutbound();
-          return result;
-        } catch (error) {
-          // A gateway can reject a 4 MiB image after Base64 expands JSON
-          // beyond its request-body cap. Never silently lose the entire turn.
-          // Try one smaller visual derivative, then metadata-only delivery.
-          if (Number(error?.status) === 413 && normalized.incoming_images?.some(item => item.image)) {
-            // One metadata-only retry preserves ordering and caption without
-            // dropping the message or retrying an oversized aggregate body.
-            normalized.incoming_images = normalized.incoming_images.map(item => ({
-              attachment_id:item.attachment_id,
-              ingest_status:item.ingest_status || 'IMAGE_TRANSPORT_TOO_LARGE',
-            }));
-            safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=batch_metadata_only');
-            continue;
+          if (visual && inbound !== normalized) {
+            const state = this.runtime.state?.(normalized.conversation_id, normalized.native_message_id);
+            const cite = inbound.quoted_sticker;
+            const citedState = cite && this.runtime.state?.(normalized.conversation_id, cite.source_message_id);
+            if ((state && (state.deleted || state.revision !== revision))
+                || (citedState && (citedState.deleted || citedState.revision !== 1))) return null;
           }
-          if (Number(error?.status) === 413 && normalized.incoming_image) {
-            if (image413Recovery === 0) {
-              image413Recovery = 1;
-              safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=recompress');
-              try {
-                const source = Buffer.from(normalized.incoming_image.content_base64, 'base64');
-                const reduced = await this.recompressIncomingImage(
-                  source, normalized.incoming_image.content_mime,
-                  { maxBytes: IMAGE_RETRY_WIRE_BYTES },
-                );
-                if (!reduced || reduced.mime !== 'image/webp'
-                    || !Buffer.isBuffer(reduced.bytes)
-                    || reduced.bytes.length > IMAGE_RETRY_WIRE_BYTES
-                    || reduced.bytes.length < 12) {
-                  throw new IncomingImageError('IMAGE_TRANSPORT_RECOMPRESS_INVALID');
-                }
-                normalized.incoming_image = {
-                  ...normalized.incoming_image,
-                  content_mime: reduced.mime,
-                  content_base64: reduced.bytes.toString('base64'),
-                };
-                safeLog('IMAGE_TRANSPORT_RECOVERY', 'action=retry_small_visual');
-              } catch {
-                // Core still receives original native attachment metadata.
-                delete normalized.incoming_image;
-                normalized.incoming_image_status = 'IMAGE_TRANSPORT_TOO_LARGE';
-                safeLog('IMAGE_TRANSPORT_RECOVERY', 'action=metadata_only');
+          result = await this.core.inbound(inbound);
+          break;
+        } catch (error) {
+          if (Number(error?.status) === 413 && visual) {
+            const cap = Math.min(this.coreVisualBodyBytes, VISUAL_413_BODY_BYTES, bodyBytes - 1);
+            let next = null;
+            if (hasVisualPixels(inbound)) {
+              if (!compacted) {
+                next = await fitVisualBody(inbound, Math.min(cap, Math.floor(bodyBytes * 0.75)), transcode);
               }
+              next ??= withoutVisualPixels(inbound);
+            }
+            const nextBytes = next ? coreJsonBytes(next) : Infinity;
+            const retry = nextBytes <= cap;
+            safeLog('VISUAL_CORE_INBOUND_413',
+              `attempt=${attempt} body_bytes=${bodyBytes} action=${!retry ? 'stop' :
+                hasVisualPixels(next) ? 'smaller_visual' : 'metadata_only'}`);
+            if (retry) {
+              inbound = next;
+              bodyBytes = nextBytes;
+              compacted = true;
               continue;
             }
-            delete normalized.incoming_image;
-            normalized.incoming_image_status = 'IMAGE_TRANSPORT_TOO_LARGE';
-            safeLog('IMAGE_TRANSPORT_RECOVERY', 'reason=CORE_HTTP_413 action=metadata_only');
-            continue;
           }
           const label = errorLabel(error);
           if (!isRetryableCoreError(error)) {
@@ -892,6 +918,16 @@ export class DiscordWorker {
           await sleep(delay);
         }
       }
+      stopTyping('inbound_complete');
+      const action = result?.decision?.action || 'unknown';
+      const outboundCount = Array.isArray(result?.outbound) ? result.outbound.length : 0;
+      const reasons = Array.isArray(result?.decision?.reason_codes)
+        ? result.decision.reason_codes.slice(0, 6).join(',')
+        : 'none';
+      safeLog('CORE_INBOUND_OK', `action=${action} outbound=${outboundCount} duplicate=${Boolean(result?.duplicate)} reasons=${reasons}`);
+      traceDelivery('inbound', result?.outbound?.[0], { normalization_ms: normalizationMs, core_ms: performance.now() - inboundStarted, attempts: attempt });
+      if (outboundCount > 0 && this.ready) await this.flushOutbound();
+      return result;
     } finally {
       stopTyping();
     }
@@ -998,7 +1034,8 @@ export class DiscordWorker {
     const previous = this.runtime.state(event?.channel_id, event?.id);
     const botAuthored = this.isBotAuthored(null, previous);
     const entry = this.runtime.recordDelete(event);
-    if (!entry || entry.duplicate || botAuthored) return;
+    if (!entry || entry.duplicate || botAuthored
+        || await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, event.id)) return;
     await this.core.invalidateSource({
       conversationId: event.channel_id,
       nativeMessageId: event.id,
@@ -1013,12 +1050,15 @@ export class DiscordWorker {
     );
     const entries = this.runtime.recordBulkDelete(event);
     const relevant = entries.filter((entry) => !entry.duplicate && !botIds.has(String(entry.id)));
-    await Promise.all(relevant.map((entry) => this.core.invalidateSource({
-      conversationId: event.channel_id,
-      nativeMessageId: entry.id,
-      reason: 'DISCORD_MESSAGE_BULK_DELETED',
-      transportRevision: entry.revision,
-    }).catch(() => {})));
+    await Promise.all(relevant.map(async (entry) => {
+      if (await this.cleanup.isCleanupDelete(this.applicationId, event.channel_id, entry.id)) return;
+      return this.core.invalidateSource({
+        conversationId: event.channel_id,
+        nativeMessageId: entry.id,
+        reason: 'DISCORD_MESSAGE_BULK_DELETED',
+        transportRevision: entry.revision,
+      }).catch(() => {});
+    }));
   }
 
   handleReaction(event, added) {
@@ -1114,6 +1154,7 @@ export class DiscordWorker {
           }
           continue;
         }
+        if (!await this.selectedMemorySendAllowed(item)) continue;
         let externalMessageId = null;
         const sendStarted = performance.now();
         try {
@@ -1157,6 +1198,11 @@ export class DiscordWorker {
     }
   }
 
+  async selectedMemorySendAllowed(item) {
+    if (!item.metadata?.selected_memory_ids?.length) return true;
+    return (await this.core.authorizeOutboundSend(item.id))?.allowed === true;
+  }
+
   async sendCheckpointedOutbound(item) {
     const claim = item.metadata.discord_delivery_claim;
     const {lease, chunks, receipts} = claim;
@@ -1176,6 +1222,7 @@ export class DiscordWorker {
       }
       const segment = {lease, index, phase:'prepare'};
       await this.core.ackOutbound(item.id,{sent:false,segment});
+      if (!await this.selectedMemorySendAllowed(item)) return;
       let created;
       try {
         const previousExists = previousMessageId

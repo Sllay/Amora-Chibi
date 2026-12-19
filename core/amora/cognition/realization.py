@@ -59,6 +59,81 @@ def ordinary_web_literal_echo(context: CognitiveContext, reply: str) -> bool:
     ))
 
 
+_QUOTED_SPAN_RE = re.compile(r"“[^”]*”|\"[^\"]*\"|‘[^’]*’|'[^']*'|«[^»]*»", re.DOTALL)
+_SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?]+|$)")
+# A solicitation is a question even without "?": imperative tell-me forms and
+# interrogative clauses addressed to the interlocutor. Declarative embeds
+# ("não sei o que ele quis", "ele perguntou se eu vinha", "como eu disse")
+# and rhetorical asides ("quem diria") deliberately do not match.
+_SOLICITATION_RE = re.compile(
+    r"\b(me conta|me fala|me diz|me mostra|conta ai|fala ai|diz ai)\b"
+    r"|^(?:conta|fala|diz)\b[^.!?]{0,40}\b(como|o que|qual|quando|onde|quem|por ?que)\b"
+    r"|^cade\b"
+)
+_INTERROGATIVE_ADDRESSED_RE = re.compile(
+    r"^(?:e\s+)?(?:voce|tu|vc)\b[^.!?]{0,60}\b(o que|como|quando|onde|qual|"
+    r"quais|quem|por ?que|quanto\w*)\b"
+    r"|^(?:o que|qual|quais|quem|onde|quando|como|por ?que|quanto\w*)\b"
+    r"[^.!?]{0,60}\b(voce|tu|vc|seu|sua|teu|tua)\b"
+)
+
+
+def _normalize_for_question_scan(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", without_marks).strip()
+
+
+def genuine_questions(text: str) -> list[str]:
+    """Questions Amora herself asks anywhere in the delivered text.
+
+    The whole text is evaluated, not only its ending: an embedded or
+    separate-move question counts exactly like a closing one. A quoted
+    interrogative is citation, not her question, and never counts. This is
+    not a punctuation-only rule: solicitations and addressed interrogative
+    clauses count without "?", and declarative embeds do not count with one
+    inside quotes.
+    """
+    without_quotes = _QUOTED_SPAN_RE.sub(" ", text or "")
+    questions: list[str] = []
+    for match in _SENTENCE_RE.finditer(without_quotes):
+        sentence = match.group(0).strip()
+        if not sentence:
+            continue
+        if "?" in sentence:
+            questions.append(sentence)
+            continue
+        normalized = _normalize_for_question_scan(sentence)
+        if _SOLICITATION_RE.search(normalized):
+            questions.append(sentence)
+            continue
+        if _INTERROGATIVE_ADDRESSED_RE.search(normalized):
+            # Subordinate opener with a declarative main clause after the
+            # comma ("quando você chegou, eu ri") is narration, not a question.
+            head, _, tail = normalized.partition(",")
+            if tail and re.search(r"\b(eu|a gente)\b", tail) and not re.search(
+                r"\b(o que|como|qual|quem)\b", tail
+            ):
+                continue
+            questions.append(sentence)
+    return questions
+
+
+def dialogue_plan_enforcement_required(context: CognitiveContext) -> bool:
+    """Narrow C2 enforcement, not the global semantic filter turned on.
+
+    The delivered text is checked against the plan when the operator switch
+    enables the filter, or when this turn's local decision is specifically
+    "ask before acting" (missing information, concrete risk, King's
+    decision) — the one case where delivering a statement instead of the
+    question defeats the decision itself.
+    """
+    if response_semantic_filter_enabled():
+        return True
+    reason_codes = context.dialogue_plan.get("reason_codes") or []
+    return "CLARIFICATION_REQUIRED" in reason_codes
+
+
 class RealizationClosing(StrEnum):
     NONE = "none"
     STATEMENT = "statement"
@@ -109,7 +184,8 @@ class RealizationValidator:
 
     @classmethod
     def parse_and_validate(
-        cls, context: CognitiveContext, raw: object, *, enforce_dialogue_plan: bool = True
+        cls, context: CognitiveContext, raw: object, *, enforce_dialogue_plan: bool = True,
+        enforce_questions: bool = False
     ) -> ValidatedRealization:
         if not isinstance(raw, dict):
             raise RealizationError("REALIZATION_ROOT_NOT_OBJECT", "realization root must be an object")
@@ -149,12 +225,15 @@ class RealizationValidator:
                 raise RealizationError("FICTION_SCENE_EXTERNAL_AMORA", "Amora must narrate her actions in first person")
             return ValidatedRealization(frame, "\n\n".join(paragraphs), (RENDERED_REASON,))
         if not enforce_dialogue_plan:
+            if enforce_questions:
+                cls.validate_question_plan(context, frame)
             return cls.accept_without_semantic_filter(context, frame)
         return cls.validate(context, frame)
 
     @classmethod
     def validate_with_local_recovery(
-        cls, context: CognitiveContext, raw: object, *, enforce_dialogue_plan: bool = True
+        cls, context: CognitiveContext, raw: object, *, enforce_dialogue_plan: bool = True,
+        enforce_questions: bool = False
     ) -> ValidatedRealization:
         """Recover only explicit nulls in fields with existing schema defaults.
 
@@ -162,7 +241,8 @@ class RealizationValidator:
         scheduled/temporal decisions. The full validator remains authoritative.
         """
         try:
-            return cls.parse_and_validate(context, raw, enforce_dialogue_plan=enforce_dialogue_plan)
+            return cls.parse_and_validate(context, raw, enforce_dialogue_plan=enforce_dialogue_plan,
+                                          enforce_questions=enforce_questions)
         except RealizationError as exc:
             if (exc.code != "REALIZATION_SCHEMA_INVALID" or not isinstance(raw, dict)
                     or context.temporal_opportunity or "SCHEDULED_REMINDER" in context.reason_codes):
@@ -174,11 +254,46 @@ class RealizationValidator:
             if candidate == raw:
                 raise
             validated = cls.parse_and_validate(
-                context, candidate, enforce_dialogue_plan=enforce_dialogue_plan)
+                context, candidate, enforce_dialogue_plan=enforce_dialogue_plan,
+                                          enforce_questions=enforce_questions)
             return ValidatedRealization(
                 validated.frame, validated.text,
                 (*validated.reason_codes, "REALIZATION_OPTIONAL_NULL_RECOVERED"),
             )
+
+    @classmethod
+    def recover_trailing_followup(cls, context: CognitiveContext, raw: dict) -> ValidatedRealization | None:
+        """Keep a completed answer and drop only an independent trailing question."""
+        if (context.dialogue_plan.get("ask_followup") or context.temporal_opportunity
+                or "SCHEDULED_REMINDER" in context.reason_codes or context._fiction_scene
+                or context._detail_section or context._continuity_evidence):
+            return None
+        frame = RealizationFrame.model_validate(raw)  # prior validation already checked schema
+        if frame.self_choices:
+            return None
+        last = frame.moves[-1]
+        # Spaces preserve offsets and protect punctuation inside quotations.
+        masked = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), last.text)
+        match = re.search(r"(?:^|(?<=[.!])\s+)([^.!?\n]+\?)\s*$", masked)
+        if match is None:
+            return None
+        prefix = last.text[:match.start(1)].rstrip()
+        moves = list(frame.moves[:-1])
+        if prefix:
+            if not prefix.endswith((".", "!")) or last.kind in {"ask_followup", "ask_question", "request_more"}:
+                return None
+            moves.append(last.model_copy(update={"text": prefix}))
+        # Never turn a question-only frame, or an unfinished fragment, into a reply.
+        if not moves or not moves[-1].text.rstrip().endswith((".", "!")):
+            return None
+        repaired = frame.model_copy(update={"moves": moves, "closing": RealizationClosing.STATEMENT})
+        try:
+            result = cls.parse_and_validate(context, repaired.model_dump(mode="json"),
+                                            enforce_dialogue_plan=False, enforce_questions=True)
+        except RealizationError:
+            return None
+        return ValidatedRealization(result.frame, result.text,
+                                    (*result.reason_codes, "UNAUTHORIZED_TRAILING_FOLLOWUP_REMOVED"))
 
     @classmethod
     def accept_without_semantic_filter(
@@ -212,6 +327,58 @@ class RealizationValidator:
             ),
         )
 
+    @staticmethod
+    def validate_question_plan(context: CognitiveContext, frame: RealizationFrame) -> bool:
+        plan = context.dialogue_plan
+        ask_followup = bool(plan.get("ask_followup", False))
+        closing_mode = str(plan.get("closing_mode") or "natural")
+        emitted_kinds = [move.kind for move in frame.moves]
+        combined = " ".join(move.text.strip() for move in frame.moves if move.text.strip())
+        # C2: evaluate the whole delivered text. An unauthorized question
+        # counts embedded mid-text or in a separate move exactly like a
+        # closing one; a quoted interrogative is citation and never counts.
+        # Per-move scans catch a question move joined without punctuation.
+        delivered_questions = genuine_questions(combined)
+        per_move_questions = sum(len(genuine_questions(move.text)) for move in frame.moves)
+        question_count = max(len(delivered_questions), per_move_questions)
+
+        # A one-off reflective confirmation is not a new follow-up agenda.
+        # The Core grants it only in a narrow, context-aware social plan. The
+        # validator remains strict for other acts, generic follow-ups and
+        # prompts with multiple questions.
+        reflective_confirmation = (
+            bool(plan.get("allow_reflective_question", False))
+            and str(plan.get("act") or "") in {"respond_to_disclosure", "answer_question"}
+            and closing_mode == "natural"
+            and combined.rstrip().endswith("?")
+            and question_count == 1
+        )
+        if not ask_followup:
+            if frame.closing == RealizationClosing.QUESTION and not reflective_confirmation:
+                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "question closing is not authorized")
+            if question_count and not reflective_confirmation:
+                raise RealizationError(
+                    "FOLLOWUP_NOT_AUTHORIZED",
+                    "delivered text contains an unauthorized question",
+                )
+            if any(kind in {"ask_followup", "ask_question", "request_more"} for kind in emitted_kinds):
+                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "follow-up move is not authorized")
+        elif closing_mode == "question":
+            # The plan authorized exactly one question (clarification or
+            # curiosity): the delivered text must actually ask it, once.
+            if question_count == 0:
+                raise RealizationError(
+                    "CLOSING_MODE_VIOLATION",
+                    "dialogue plan requires a question in the delivered text",
+                )
+            if question_count > 1:
+                raise RealizationError(
+                    "FOLLOWUP_NOT_AUTHORIZED",
+                    "only one question is authorized in this turn",
+                )
+
+        return reflective_confirmation
+
     @classmethod
     def validate(cls, context: CognitiveContext, frame: RealizationFrame) -> ValidatedRealization:
         plan = context.dialogue_plan
@@ -244,24 +411,7 @@ class RealizationValidator:
         if not combined:
             raise RealizationError("EMPTY_REALIZATION", "realization has no speakable text")
 
-        # A one-off reflective confirmation is not a new follow-up agenda.
-        # The Core grants it only in a narrow, context-aware social plan. The
-        # validator remains strict for other acts, generic follow-ups and
-        # prompts with multiple questions.
-        reflective_confirmation = (
-            bool(plan.get("allow_reflective_question", False))
-            and str(plan.get("act") or "") in {"respond_to_disclosure", "answer_question"}
-            and closing_mode == "natural"
-            and combined.endswith("?")
-            and combined.count("?") == 1
-        )
-        if not ask_followup:
-            if frame.closing == RealizationClosing.QUESTION and not reflective_confirmation:
-                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "question closing is not authorized")
-            if combined.rstrip().endswith("?") and not reflective_confirmation:
-                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "realization ends in an unauthorized question")
-            if any(kind in {"ask_followup", "ask_question", "request_more"} for kind in emitted_kinds):
-                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "follow-up move is not authorized")
+        reflective_confirmation = cls.validate_question_plan(context, frame)
 
         if not offer_help and any(kind in {"offer_help", "offer_support", "invite_request"} for kind in emitted_kinds):
             raise RealizationError("HELP_OFFER_NOT_AUTHORIZED", "help-offer move is not authorized")
@@ -621,7 +771,21 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
             "a interpretação que você acabou de expressar; não use pergunta genérica, "
             "não mude de assunto e não crie move ask_followup. Também pode terminar afirmando. "
             if plan.get("allow_reflective_question", False)
-            else "Se ask_followup for falso, evite terminar em pergunta. "
+            else (
+                "ask_followup é verdadeiro: faça exatamente UMA pergunta pertinente, "
+                "a que o objetivo do plano pede, sem transformar a fala em interrogatório. "
+                if plan.get("ask_followup", False)
+                else "ask_followup é falso: não inclua pergunta em nenhuma parte da fala, "
+                "nem embutida no meio nem em move separado; uma citação literal de outra "
+                "pessoa pode conter interrogação, porque citar não é perguntar. "
+            )
+        )
+        + (
+            "Este turno é de esclarecimento antes de agir: nomeie a informação que falta, "
+            "o risco concreto ou a decisão que é do King, e pergunte só isso. Não execute, "
+            "não prometa executar, não decida pelo King e não invente o dado que falta. "
+            if "CLARIFICATION_REQUIRED" in (plan.get("reason_codes") or [])
+            else ""
         )
         + f"ask_followup={bool(plan.get('ask_followup', False))}; "
         f"offer_help={bool(plan.get('offer_help', False))}; "

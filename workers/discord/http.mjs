@@ -14,12 +14,13 @@ function parseRetryMs(response, payload) {
 }
 
 export class DiscordHttpError extends Error {
-  constructor(message, { status = null, code = null, retryable = false } = {}) {
+  constructor(message, { status = null, code = null, retryable = false, discordCode = null } = {}) {
     super(message);
     this.name = 'DiscordHttpError';
     this.status = status;
     this.code = code;
     this.retryable = retryable;
+    this.discordCode = discordCode;
   }
 }
 
@@ -109,6 +110,7 @@ export class DiscordRestClient {
           status: response.status,
           code: response.status === 403 ? 'MISSING_PERMISSION' : response.status === 404 ? 'NOT_FOUND' : 'HTTP_ERROR',
           retryable: false,
+          discordCode: Number.isInteger(payload?.code) ? payload.code : null,
         });
       } catch (error) {
         if (error instanceof DiscordHttpError) throw error;

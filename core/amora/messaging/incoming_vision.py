@@ -21,6 +21,7 @@ from amora.cognition.provider_quota import ProviderQuotaDeferred
 
 from .groq_vision import GroqVisionError
 from .models import InboundImageContent
+from .visual_http_body import post_inline_visual
 from .visual_focus import VisualFocus, visual_focus, focus_instruction
 from .visual_authorization import require_visual_authorization
 from .visual_enrichment import VisualEnrichmentError, VisualExpressionEnrichmentService
@@ -328,19 +329,19 @@ class GroqIncomingImageVision:
                         logging.getLogger("amora.incoming_vision").info(
                             "incoming_visual_url_fallback code=%s", reason
                         )
-                        # One sanitized, strict Base64 preview attempt.
-                        # The worker prepared <=2.8 MB binary specifically
-                        # to remain below historical ~4 MB inline budgets.
+                        # One bounded inline attempt using the validated preview.
                         payload["messages"][0]["content"][1]["image_url"]["url"] = data_url
                         remaining = max(1.0, self.timeout_seconds - first_timeout)
-                        await require_visual_authorization()
-                        response = await client.post(
-                            self.endpoint, json=payload, headers=headers,
+                        response = await post_inline_visual(
+                            client, self.endpoint, payload=payload, headers=headers,
+                            mime=image.content_mime.lower(), content=content,
                             timeout=httpx.Timeout(remaining),
                         )
                 else:
-                    await require_visual_authorization()
-                    response = await client.post(self.endpoint, json=payload, headers=headers)
+                    response = await post_inline_visual(
+                        client, self.endpoint, payload=payload, headers=headers,
+                        mime=image.content_mime.lower(), content=content,
+                    )
         except httpx.TimeoutException as exc:
             raise GroqVisionError("INCOMING_VISION_TIMEOUT", "image analysis timed out") from exc
         except httpx.TransportError as exc:
@@ -407,7 +408,7 @@ def visual_failure_reason(exc: Exception) -> str:
         return "refused"
     if status == 429 or code.endswith("_HTTP_429"):
         return "quota"
-    if status == 413 or code.endswith("_HTTP_413"):
+    if status == 413 or code.endswith("_HTTP_413") or code == "INCOMING_VISION_INLINE_BODY_LIMIT":
         return "too_large"
     if status == 415 or code.endswith("_HTTP_415"):
         return "unsupported_format"

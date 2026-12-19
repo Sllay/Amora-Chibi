@@ -212,3 +212,33 @@ test('RUN04 edit or deletion while waiting fences the obsolete revision', async 
   assert.deepEqual(seen,['1:first','2:corrected']);
   assert.equal(worker.dmInboundTails.size,0);
 });
+
+for (const allowed of [true, false]) {
+  test(`Discord checks selected memory before sending a claimed item (allowed=${allowed})`, async () => {
+    const worker = makeWorker();
+    worker.getRealtimeTransport = () => null;
+    worker.runtime.validateOutbound = () => ({ok: true});
+    const item = {id: 'queued-test', metadata: {selected_memory_ids: ['synthetic-memory']},
+      text: 'Texto derivado e referência synthetic-memory.'};
+    const calls = [];
+    let claimed = false;
+    worker.core.claimOutbound = async () => {
+      if (claimed) return {messages: []};
+      claimed = true;
+      return {messages: [item]};
+    };
+    worker.core.authorizeOutboundSend = async id => {
+      assert.equal(id, item.id);
+      calls.push('authorize');
+      return {allowed};
+    };
+    worker.sendOutbound = async sent => {
+      assert.equal(sent.text, item.text);
+      calls.push('send');
+      return '123456789000000101';
+    };
+    worker.core.ackOutbound = async () => {};
+    await worker.flushOutbound();
+    assert.deepEqual(calls, allowed ? ['authorize', 'send'] : ['authorize']);
+  });
+}

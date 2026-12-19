@@ -358,7 +358,14 @@ class DurableReplyRuntime:
                               else "partitioned")
             if state == "detail_superseded":
                 raise DeferredRealization(["DETAIL_CONTINUATION_SUPERSEDED"])
-            return state == original_state and followups == context.causal_followups
+            if state != original_state or followups != context.causal_followups:
+                return False
+            ids = context.selected_memory_ids()
+            if not ids:
+                return True
+            if lane is not None:
+                return await lane.selected_memories_allowed(engine.compiler, ids, request.speaker_id)
+            return engine.compiler.selected_memories_allowed(ids, request.speaker_id)
 
         token = DURABLE_REALIZATION.set(claim.turn_id)
         guard_token = DURABLE_AUTHORIZATION.set(live_guard)
@@ -430,6 +437,8 @@ class DurableReplyRuntime:
                     continue
                 if index:
                     plan.reason_codes.append("DURABLE_CAUSAL_REPLANNED")
+                if checked_context is not None:
+                    plan.metadata["selected_memory_ids"] = checked_context.selected_memory_ids()
                 plan.metadata["causal_snapshot"] = snapshot
                 if GROUP_RELATED_TURN.get() == claim.turn_id and checked_context is not None:
                     members = [item["turn_id"] for item in checked_context.causal_followups
@@ -508,6 +517,7 @@ class DurableReplyRuntime:
         outbound = self.service._build_outbound(message, decision, draft["text"], metadata={
             "remote_processing_allowed": True,
             "transport_revision": message.transport_revision,
+            "selected_memory_ids": draft["selected_memory_ids"],
             SECTION: {
                 "turn_id": claim.turn_id, "session_id": claim.session_id,
                 "causal_snapshot": snapshot, "transport_revision": message.transport_revision,
@@ -601,6 +611,7 @@ class DurableReplyRuntime:
                               **({discord_voice.VOICE_REQUEST: True, discord_voice.VOICE_TAG: True}
                                  if message._discord_voice_tag else {}),
                               "durable_native_hash": self.service._hash(message.native_source_message_id),
+                              "selected_memory_ids": plan.metadata.get("selected_memory_ids", []),
                               "causal_snapshot": plan.metadata.get("causal_snapshot",initial_snapshot),
                               **({"causal_group_members": plan.metadata["causal_group_members"]}
                                  if plan.metadata.get("causal_group_members") else {}),

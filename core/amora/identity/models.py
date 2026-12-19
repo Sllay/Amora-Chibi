@@ -90,6 +90,15 @@ class EntityRegistry:
                 return
         self._relationships.append(relationship)
 
+    def project_singular_parent(self, relationship: Relationship) -> None:
+        """Publish one committed parent slot as a single registry snapshot."""
+        if relationship.relation_type not in {"mother_of", "father_of"}:
+            raise ValueError("not a singular parent slot")
+        self._relationships = [
+            item for item in self._relationships
+            if (item.relation_type, item.target) != (relationship.relation_type, relationship.target)
+        ] + [relationship]
+
     def remove_relationship(self, source: str, relation_type: str, target: str) -> bool:
         key = (source, relation_type, target)
         for index, item in enumerate(self._relationships):

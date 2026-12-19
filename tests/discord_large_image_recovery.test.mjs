@@ -143,8 +143,9 @@ test('unrecognized native image type propagates unavailable status instead of fa
 });
 
 test('observed HTTP 413 triggers exactly one smaller visual retry', async () => {
+  const larger = Buffer.concat([PNG, Buffer.alloc(512)]);
   const oldFetch = globalThis.fetch;
-  globalThis.fetch = async () => fakeResponse(PNG);
+  globalThis.fetch = async () => fakeResponse(larger);
   const received = [];
   try {
     const worker = fakeWorker({ inbound: async (p) => {
@@ -160,12 +161,12 @@ test('observed HTTP 413 triggers exactly one smaller visual retry', async () => 
     let reductions = 0;
     worker.recompressIncomingImage = async (bytes, mime, options) => {
       reductions++;
-      assert.deepEqual(bytes, PNG);
+      assert.deepEqual(bytes, larger);
       assert.equal(mime, 'image/png');
-      assert.equal(options.maxBytes, 640 * 1024);
+      assert.ok(options.maxBytes >= WEBP.length && options.maxBytes < larger.length);
       return { bytes: WEBP, mime: 'image/webp' };
     };
-    await worker.deliverNormalized(photo());
+    await worker.deliverNormalized(photo({ bytes: larger }));
     assert.equal(reductions, 1);
     assert.equal(received.length, 2);
     assert.equal(received[0].incoming_image.content_mime, 'image/png');
@@ -177,8 +178,9 @@ test('observed HTTP 413 triggers exactly one smaller visual retry', async () => 
 });
 
 test('repeated HTTP 413 falls back to metadata-only without losing the user turn', async () => {
+  const larger = Buffer.concat([PNG, Buffer.alloc(512)]);
   const oldFetch = globalThis.fetch;
-  globalThis.fetch = async () => fakeResponse(PNG);
+  globalThis.fetch = async () => fakeResponse(larger);
   const received = [];
   try {
     const worker = fakeWorker({ inbound: async (p) => {
@@ -192,7 +194,7 @@ test('repeated HTTP 413 falls back to metadata-only without losing the user turn
       return { decision: { action: 'respond' }, outbound: [] };
     } });
     worker.recompressIncomingImage = async () => ({ bytes: WEBP, mime: 'image/webp' });
-    await worker.deliverNormalized(photo());
+    await worker.deliverNormalized(photo({ bytes: larger }));
     assert.equal(received.length, 3);
     assert.equal(received[2].incoming_image, undefined);
     assert.equal(received[2].incoming_image_status, 'IMAGE_TRANSPORT_TOO_LARGE');

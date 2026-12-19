@@ -45,7 +45,7 @@ WORKDIR /opt/amora
 # Apply Alpine security updates after the pinned base image is unpacked.
 # Keep the base digest pinned and update only the affected installed packages.
 RUN if [ -f /etc/alpine-release ]; then \
-      apk upgrade --no-cache krb5-libs busybox busybox-binsh ssl_client libcrypto3 libssl3; \
+      apk upgrade --no-cache krb5-libs busybox busybox-binsh ssl_client libcrypto3 libssl3 sqlite-libs; \
     fi
 RUN python -m pip uninstall -y pip && \
     if [ -f /etc/alpine-release ]; then \
