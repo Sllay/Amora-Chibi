@@ -40,7 +40,7 @@ function passingShapeFixture() {
       base: { n: 28, revision: '540c8b8', receipt_set_id: batch.summary.base.receipt_set_id },
       candidate: { n: 28, revision: '313ea9d', receipt_set_id: batch.summary.candidate.receipt_set_id } },
     tally,
-    regression: { critical_regressions: 0 },
+    regression: { critical_regressions: 0, base_revision: "540c8b8", candidate_revision: "313ea9d" },
     measurements: { latency_p50_ms: 36.6, latency_p95_ms: 46.6, tokens: 12345 },
   };
 }
@@ -567,5 +567,21 @@ test('parecer recusa marcador fictional de tipo inválido no resumo de votos', (
     const result = acceptanceVerdict(input);
     assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
     assert.equal(result.overall, 'reprovado');
+  }
+});
+
+test('regressão verde sem as revisões do A/B não fecha o C5', () => {
+  for (const [revisions, expected] of [
+    [{}, 'pendente'],
+    [{ base_revision: '540c8b8' }, 'pendente'],
+    [{ base_revision: '313ea9d', candidate_revision: '540c8b8' }, 'falhou'],
+    [{ base_revision: '540c8b8', candidate_revision: 'eeeeeee' }, 'falhou'],
+    [{ base_revision: '540c8b8', candidate_revision: '313ea9d' }, 'passou'],
+  ]) {
+    const input = passingShapeFixture();
+    input.regression = { critical_regressions: 0, ...revisions };
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.nenhuma_regressao_critica.status, expected);
+    assert.equal(result.overall === 'fechado', expected === 'passou');
   }
 });

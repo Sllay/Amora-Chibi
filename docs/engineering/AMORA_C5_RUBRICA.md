@@ -25,6 +25,9 @@ pergunta necessária, recall/correção, perspectiva).
   (casos `question_expected=forbidden` em que o braço perguntou sem necessidade).
 - Nenhuma pergunta necessária perdida (casos `question_expected=required`).
 - Nenhuma regressão crítica (Core/worker/Pessoas/restart — frente da Ciel).
+  Registre no resumo de regressão os campos `base_revision` e
+  `candidate_revision` com as mesmas revisões, na mesma ordem, da geração
+  dos pares. Um zero de outra dupla não vale; sem revisão o item fica pendente.
 - Avaliação humana cega de naturalidade por esta rúbrica.
 
 Casos `question_expected=optional` não contam nem a favor nem contra na métrica

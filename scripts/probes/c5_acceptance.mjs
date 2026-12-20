@@ -18,7 +18,8 @@
 //                  "base": { "n": 28 }, "candidate": { "n": 28 } },
 //   "tally":      { "complete": true, "pairs_voted": 28,
 //                   "criteria": {...} },                  // c5_review_tally
-//   "regression": { "critical_regressions": 0 },          // frente da Ciel
+//   "regression": { "critical_regressions": 0, "base_revision": "...",
+//                   "candidate_revision": "..." },       // frente da Ciel
 //   "measurements": { "latency_p50_ms": ..., "latency_p95_ms": ...,
 //                     "tokens": ... }                     // só relato
 // }
@@ -316,15 +317,22 @@ export function acceptanceVerdict(input = {}) {
     items.nenhuma_necessaria_perdida = item(PENDING, 'depende da apuração cega completa');
   } else items.nenhuma_necessaria_perdida = requiredQuestionOutcome(tally);
 
-  // Nenhuma regressão crítica (resumo da frente de regressão).
+  // O resultado de um A/B anterior não é evidência sobre a dupla atual.
+  const regressionRevisions = [regression?.base_revision, regression?.candidate_revision];
+  const currentRevisions = [generated?.base?.revision, generated?.candidate?.revision];
+  const critical = regression?.critical_regressions;
   if (fictionalRun || regression?.fictional) items.nenhuma_regressao_critica = fictionalNote('regression');
-  else if (!regression || !Number.isInteger(regression.critical_regressions) || regression.critical_regressions < 0) {
+  else if (!Number.isSafeInteger(critical) || critical < 0) {
     items.nenhuma_regressao_critica = item(PENDING, 'sem resumo de regressão crítica');
-  } else if (regression.critical_regressions === 0) {
-    items.nenhuma_regressao_critica = item(PASS, 'zero regressões críticas no resumo');
+  } else if (!realPairs || [...regressionRevisions, ...currentRevisions].some((revision) => revision == null)) {
+    items.nenhuma_regressao_critica = item(PENDING, 'faltam as revisões do A/B no resumo de regressão ou na geração');
+  } else if (!regressionRevisions.every((revision, arm) => isRevision(revision) && revision === currentRevisions[arm])
+      || regressionRevisions[0] === regressionRevisions[1]) {
+    items.nenhuma_regressao_critica = item(FAIL, 'resumo de regressão pertence a outras revisões ou inverte os braços');
+  } else if (critical === 0) {
+    items.nenhuma_regressao_critica = item(PASS, 'zero regressões críticas nas revisões avaliadas');
   } else {
-    items.nenhuma_regressao_critica = item(FAIL,
-      `${regression.critical_regressions} regressão(ões) crítica(s) no resumo`);
+    items.nenhuma_regressao_critica = item(FAIL, `${critical} regressão(ões) crítica(s) no resumo`);
   }
 
   // Medidas: relato apenas, sem meta e sem gate.
