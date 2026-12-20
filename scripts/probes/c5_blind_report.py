@@ -230,7 +230,8 @@ def main():
     # If publishing pairs fails, retain the complete private report and retry
     # with fresh destinations; never overwrite or delete another run's files.
     write_new_json(args.private_report, metrics)
-    write_new_json(args.pairs, pairs)
+    public = {"fictional": True, "pairs": pairs} if metrics.get("fictional") is True else pairs
+    write_new_json(args.pairs, public)
 
 
 if __name__ == "__main__":

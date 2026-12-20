@@ -203,3 +203,19 @@ test('CLI não gera caderno real para corpus trocado ou reduzido, mesmo com pare
     assert.match(result.stderr, /corpus não corresponde ao corpus oficial do C5/);
   }
 });
+
+test('caderno e formulário preservam a marca fictícia dos pares sem revelar metadados privados', () => {
+  const { pairs } = fictionalPairs(corpus);
+  const packet = buildBlindReviewPacket({ corpus, pairs: { pairs, fictional: true } });
+  assert.equal(packet.vote_form.fictional, true);
+  assert.ok(packet.vote_form.votes.every((vote) => vote.fictional === true));
+  assert.match(packet.markdown, /Simulação: não usar para o aceite humano/);
+  assert.match(packet.markdown, /"fictional": true/);
+  const real = buildBlindReviewPacket({ corpus, pairs });
+  assert.equal(Object.hasOwn(real.vote_form, 'fictional'), false);
+  assert.equal(real.pair_set_id, packet.pair_set_id);
+  for (const fictional of [null, 0, 'false']) {
+    assert.throws(() => buildBlindReviewPacket({ corpus, pairs: { pairs, fictional } }),
+      /fictional precisa ser booleana/);
+  }
+});

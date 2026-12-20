@@ -27,6 +27,7 @@
 //
 // pares.json: { "pairs": [ { "id": "casual-01", "input": "<mensagem do
 //   corpus>", "A": "<resposta>", "B": "<resposta>" }, ... 28 pares ] }
+// O envelope pode trazer fictional: true para pares simulados.
 // Para pares reais, o corpus informado deve ser uma cópia exata do oficial.
 // A saída é o caderno em Markdown; o formulário de voto em JSON (mesmo
 // formato que a apuração consome) vai embutido no fim do caderno e também
@@ -73,10 +74,14 @@ export function buildBlindReviewPacket({ corpus, pairs: pairsInput }) {
   if (!cases) errors.push('corpus sem lista de casos (cases)');
   if (!pairs) errors.push('pares sem lista (pairs)');
   if (pairsInput && !Array.isArray(pairsInput) &&
-      Object.keys(pairsInput).some((field) => field !== 'pairs')) {
-    errors.push('envelope com campo proibido: o caderno recebe só pairs, nunca a chave ou métricas');
+      Object.keys(pairsInput).some((field) => field !== 'pairs' && field !== 'fictional')) {
+    errors.push('envelope com campo proibido: o caderno recebe pairs e marca de simulação, nunca a chave ou métricas');
+  }
+  if (pairsInput && Object.hasOwn(pairsInput, 'fictional') && typeof pairsInput.fictional !== 'boolean') {
+    errors.push('marca fictional precisa ser booleana');
   }
   if (errors.length) fail(errors);
+  const fictional = pairsInput?.fictional === true;
 
   const caseById = new Map();
   for (const c of cases) {
@@ -154,9 +159,11 @@ export function buildBlindReviewPacket({ corpus, pairs: pairsInput }) {
   const pair_set_id = reviewPairSetId(pairs, cases);
   const vote_form = {
     pair_set_id,
+    ...(fictional ? { fictional: true } : {}),
     votes: packetCases.map((c) => ({
       case_id: c.case_id,
       pair_set_id,
+      ...(fictional ? { fictional: true } : {}),
       reviewer: '',
       preference: null, // "A" | "B" | "tie" — empate não é vitória
       scores: {
@@ -186,6 +193,7 @@ function renderMarkdown(packetCases, voteForm) {
   const lines = [
     '# Amora C5 — Caderno do revisor (avaliação humana cega)',
     '',
+    ...(voteForm.fictional ? ['**Simulação: não usar para o aceite humano.**', ''] : []),
     `Identificador do caderno: \`${voteForm.pair_set_id}\``,
     '',
     'Você vê pares de respostas A/B sem saber qual braço é qual. Julgue a',
@@ -252,6 +260,7 @@ function renderMarkdown(packetCases, voteForm) {
 export function fictionalPairs(corpus) {
   const cases = asArray(corpus, 'cases') ?? [];
   return {
+    fictional: true,
     pairs: cases.map((c) => ({
       id: c.id,
       input: c.user_message,

@@ -203,7 +203,10 @@ def test_incomplete_key_write_never_exposes_new_pairs(comparison_cli, monkeypatc
 def test_emits_blinded_pairs_and_owner_only_private_key(comparison_cli):
     pairs, key = comparison_cli
     report.main()
-    assert all(set(pair) == {"id", "input", "A", "B"} for pair in json.loads(pairs.read_bytes()))
+    public = json.loads(pairs.read_bytes())
+    assert set(public) == {"fictional", "pairs"}
+    assert public["fictional"] is True
+    assert all(set(pair) == {"id", "input", "A", "B"} for pair in public["pairs"])
     assert len(json.loads(key.read_bytes())["labels"]) == 20
     assert key.stat().st_mode & 0o777 == 0o600
     assert not list(pairs.parent.glob("*.tmp"))

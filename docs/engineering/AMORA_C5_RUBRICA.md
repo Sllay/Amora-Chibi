@@ -36,6 +36,9 @@ pergunta necessária, recall/correção, perspectiva).
 - Quando presente, `fictional` deve ser booleano nos artefatos. Uma geração
   marcada como fictícia no relatório ou nos metadados da execução (`run`)
   não comprova pares reais, mesmo que o transporte declarado seja `inferway_live`.
+  O arquivo de pares simulados conserva essa marca no envelope, sem expor a
+  chave A/B. O caderno sinaliza a simulação e preserva a marca no formulário
+  e em cada voto, inclusive ao juntar formulários.
 
 Casos `question_expected=optional` não contam nem a favor nem contra na métrica
 de perguntas; entram só na naturalidade.
