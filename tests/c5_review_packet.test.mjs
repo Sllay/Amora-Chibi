@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildBlindReviewPacket, fictionalPairs, DIMENSIONS } from '../scripts/probes/c5_review_packet.mjs';
 
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
@@ -150,4 +154,35 @@ test('contexto permitido e restrições mudam a identidade mesmo com respostas A
     assert.notEqual(packet.pair_set_id, original);
     assert.equal(packet.vote_form.pair_set_id, packet.pair_set_id);
   }
+});
+
+test('CLI recusa entrada ambígua ou UTF-8 inválido antes de produzir Markdown', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'c5-review-fixture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pairsFile = join(dir, 'pairs.json');
+  const corpusFile = join(dir, 'fixture-cases.json');
+  const cli = fileURLToPath(new URL('../scripts/probes/c5_review_packet.mjs', import.meta.url));
+  const validPairs = JSON.stringify(fictionalPairs(corpus).pairs);
+  const validCorpus = JSON.stringify(corpus);
+  const badUtf8 = Buffer.concat([Buffer.from(validPairs.replace('Resposta', '\x00'))])
+    .map((byte) => byte === 0 ? 0xff : byte);
+  for (const [pairs, rawCorpus] of [
+    [validPairs.replace('"A":', '"\\u0041":"texto fictício anterior","A":'), validCorpus],
+    [validPairs, validCorpus.replace('"category":', '"category":"fixture","category":')],
+    [badUtf8, validCorpus],
+  ]) {
+    writeFileSync(pairsFile, pairs);
+    writeFileSync(corpusFile, rawCorpus);
+    const result = spawnSync(process.execPath, [cli, pairsFile, corpusFile], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /campos duplicados|inválido/);
+    assert.doesNotMatch(result.stderr, /texto fictício anterior/);
+  }
+  writeFileSync(pairsFile, validPairs);
+  writeFileSync(corpusFile, validCorpus.replace(corpus.cases[0].category, 'categoria-ficticia'));
+  const good = spawnSync(process.execPath, [cli, pairsFile, corpusFile], { encoding: 'utf8' });
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /categoria-ficticia/);
+  assert.match(good.stdout, /Caderno do revisor/);
 });

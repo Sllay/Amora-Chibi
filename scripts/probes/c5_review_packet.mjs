@@ -33,6 +33,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 import { reviewPairSetId } from './c5_review_identity.mjs';
 
 export const DIMENSIONS = ['naturalidade', 'fechamento', 'memoria', 'emocao', 'pergunta'];
@@ -257,20 +258,36 @@ export function fictionalPairs(corpus) {
   };
 }
 
+function loadPacketInput(path, subject) {
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
+    return parseReceiptInput(raw, []);
+  } catch (error) {
+    throw new Error(receiptInputFailure(error, subject));
+  }
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
-  const args = process.argv.slice(2);
-  const corpusPath = args.find((a) => a.endsWith('corpus.json'))
-    ?? new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url);
-  const corpus = JSON.parse(readFileSync(corpusPath, 'utf8'));
-  if (args.includes('--fictional')) {
-    const packet = buildBlindReviewPacket({ corpus, pairs: fictionalPairs(corpus) });
-    console.log(`caderno fictício ok: ${packet.packet_cases} casos, formulário com ${packet.vote_form.votes.length} votos`);
-  } else if (args[0]) {
-    const pairs = JSON.parse(readFileSync(args[0], 'utf8'));
-    process.stdout.write(buildBlindReviewPacket({ corpus, pairs }).markdown);
-  } else {
+  const [inputPath, corpusPath, extra] = process.argv.slice(2);
+  if (!inputPath || extra) {
     console.error('uso: node scripts/probes/c5_review_packet.mjs pares.json [corpus.json] | --fictional');
     process.exitCode = 2;
+  } else {
+    try {
+      const corpus = loadPacketInput(
+        corpusPath ?? new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url), 'corpus',
+      );
+      if (inputPath === '--fictional') {
+        const packet = buildBlindReviewPacket({ corpus, pairs: fictionalPairs(corpus) });
+        console.log(`caderno fictício ok: ${packet.packet_cases} casos, formulário com ${packet.vote_form.votes.length} votos`);
+      } else {
+        const pairs = loadPacketInput(inputPath, 'pares cegos');
+        process.stdout.write(buildBlindReviewPacket({ corpus, pairs }).markdown);
+      }
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
   }
 }
