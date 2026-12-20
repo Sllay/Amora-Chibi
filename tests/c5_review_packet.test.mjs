@@ -118,3 +118,36 @@ test('chave ou métricas no envelope reprovam sem gerar caderno', () => {
   assert.throws(() => buildBlindReviewPacket({ corpus, pairs: { pairs, labels: {} } }), /envelope com campo proibido/);
   assert.throws(() => buildBlindReviewPacket({ corpus, pairs: { pairs, metrics: {} } }), /envelope com campo proibido/);
 });
+
+test('caderno e formulário compartilham a identidade do conteúdo, não a ordem dos casos', () => {
+  const { pairs } = fictionalPairs(corpus);
+  const a = buildBlindReviewPacket({ corpus, pairs });
+  const reordered = buildBlindReviewPacket({ corpus, pairs: [...pairs].reverse() });
+  assert.equal(a.pair_set_id, reordered.pair_set_id);
+  assert.equal(a.vote_form.pair_set_id, a.pair_set_id);
+  assert.ok(a.vote_form.votes.every((vote) => vote.pair_set_id === a.pair_set_id));
+  assert.ok(a.markdown.includes(a.pair_set_id));
+
+  const changed = structuredClone(pairs);
+  changed[0].A += ' Resposta alterada para o ensaio.';
+  const changedId = buildBlindReviewPacket({ corpus, pairs: changed }).pair_set_id;
+  assert.notEqual(changedId, a.pair_set_id);
+  [changed[0].A, changed[0].B] = [changed[0].B, changed[0].A];
+  assert.notEqual(buildBlindReviewPacket({ corpus, pairs: changed }).pair_set_id, changedId);
+});
+
+test('contexto permitido e restrições mudam a identidade mesmo com respostas A/B idênticas', () => {
+  const pairs = fictionalPairs(corpus);
+  const original = buildBlindReviewPacket({ corpus, pairs }).pair_set_id;
+  for (const mutate of [
+    (c) => { c.setup.history = [{ role: 'user', text: 'Histórico fictício alterado.' }]; },
+    (c) => { c.setup.memories = ['Memória permitida fictícia alterada.']; },
+    (c) => { c.must_not = ['Restrição fictícia alterada.']; },
+  ]) {
+    const changed = structuredClone(corpus);
+    mutate(changed.cases[0]);
+    const packet = buildBlindReviewPacket({ corpus: changed, pairs });
+    assert.notEqual(packet.pair_set_id, original);
+    assert.equal(packet.vote_form.pair_set_id, packet.pair_set_id);
+  }
+});

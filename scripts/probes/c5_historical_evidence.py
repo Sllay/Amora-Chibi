@@ -12,18 +12,22 @@ UTC = timezone.utc
 START = datetime.fromisoformat("2026-12-19T20:01:00.159+00:00")
 STOP = datetime.fromisoformat("2026-12-19T20:01:23.106+00:00")
 MODEL = "inferway/qwen3.8-27b-uncensored"
+MAX_CAPTURE_BYTES = 64 * 1024
 ALIAS = re.compile(r"(?:REQ|KEY)-[0-9]{1,4}")
 CAPTURE_FIELDS = {
     "source", "captured_at", "window_start", "window_stop", "cost_unit",
-    "complete", "expected_rows", "reported_total",
+    "complete", "expected_rows", "reported_total", "decimal_separator",
 }
-ROW_FIELDS = {"request_ref", "binding_ref", "model", "started_at", "final", "cost", "unit"}
+ROW_FIELDS = {"request_ref", "binding_ref", "model", "started_at", "final", "cost", "unit", "cost_exact"}
 
 
 def parse_time(value):
     if not isinstance(value, str):
         raise ValueError
     if re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", value):
+        offset = value[-6:] if not value.endswith("Z") else None
+        if offset and (offset == "-00:00" or int(offset[1:3]) >= 24 or int(offset[4:]) >= 60):
+            raise ValueError
         return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
     m = re.fullmatch(r"(\d\d)/(\d\d)/(\d{4}) (\d\d:\d\d:\d\d)(?:[.,](\d{1,6}))? (BRT|UTC)", value)
     if m:
@@ -40,16 +44,23 @@ def alias(value, prefix):
     return value
 
 
-def amount(value):
+def amount(value, separator):
     if value is None:
         return None
-    if not isinstance(value, str) or not re.fullmatch(r"\d{1,12}(?:[.,]\d{1,12})?", value):
+    if not isinstance(value, str) or not re.fullmatch(rf"[0-9]{{1,12}}(?:{re.escape(separator)}[0-9]{{1,12}})?", value):
         raise ValueError
-    return Decimal(value.replace(",", ".")).normalize()
+    # Strip insignificant fractional zeros as text: Decimal.normalize()
+    # rounds to the caller's context before removing zeros.
+    whole, _, fraction = value.partition(separator)
+    fraction = fraction.rstrip("0")
+    return Decimal(f"{whole}.{fraction}" if fraction else whole)
 
 
-def normalize(row):
+def normalize(row, separator):
     if not isinstance(row, dict) or set(row) != ROW_FIELDS or type(row["final"]) is not bool:
+        raise ValueError
+    cost_exact = row["cost_exact"]
+    if cost_exact is not None and type(cost_exact) is not bool:
         raise ValueError
     req = alias(row["request_ref"], "REQ")
     binding = alias(row["binding_ref"], "KEY")
@@ -58,7 +69,13 @@ def normalize(row):
         raise ValueError
     if unit is not None and (not isinstance(unit, str) or not re.fullmatch(r"[A-Z]{3}", unit)):
         raise ValueError
-    return req, binding, model, parse_time(row["started_at"]), row["final"], amount(cost), unit
+    started_at = row["started_at"]
+    stamp = parse_time(started_at)
+    fraction = re.search(r"[.,]([0-9]{1,6})", started_at)
+    digits = len(fraction[1]) if fraction else 0
+    # Do not assume the missing fractional digits were zero within the window.
+    latest = stamp + timedelta(microseconds=10 ** (6 - digits) - 1)
+    return req, binding, model, stamp, row["final"], amount(cost, separator), unit, latest, cost_exact
 
 
 def reconcile(data):
@@ -70,11 +87,13 @@ def reconcile(data):
     capture = data["capture"]
     if not isinstance(capture, dict) or set(capture) != CAPTURE_FIELDS:
         return {**result, "reason": "metadados_invalidos"}
-    if capture["source"] is None or capture["captured_at"] is None or capture["cost_unit"] is None:
+    if any(capture[field] is None for field in ("source", "captured_at", "cost_unit", "decimal_separator")):
         return {**result, "reason": "metadados_nao_confirmados"}
     unit_declared = capture["cost_unit"]
+    separator = capture["decimal_separator"]
     try:
         if (capture["source"] != "requests_manual"
+                or separator not in (".", ",")
                 or not isinstance(unit_declared, str)
                 or not re.fullmatch(r"[A-Z]{3}", unit_declared)
                 or parse_time(capture["captured_at"]) < STOP
@@ -90,13 +109,13 @@ def reconcile(data):
             alias(attested, "REQ")
         if not isinstance(data["rows"], list):
             raise ValueError
-        reported_total = amount(capture["reported_total"])
+        reported_total = amount(capture["reported_total"], separator)
         expected = capture["expected_rows"]
         if type(capture["complete"]) is not bool or (
             expected is not None and (type(expected) is not int or expected < 0)
         ):
             raise ValueError
-        rows = [normalize(row) for row in data["rows"]]
+        rows = [normalize(row, separator) for row in data["rows"]]
     except (ValueError, TypeError, OverflowError):
         return {**result, "reason": "entrada_invalida"}
 
@@ -112,15 +131,19 @@ def reconcile(data):
         return {**result, **counts, "reason": "captura_duplicada"}
     if any(not START <= row[3] <= STOP for row in unique):
         return {**result, **counts, "reason": "fora_da_janela"}
+    if any(row[7] > STOP for row in unique):
+        return {**result, **counts, "reason": "precisao_insuficiente_na_borda"}
     if any(row[1:3] != (key, MODEL) for row in unique):
         return {**result, **counts, "reason": "escopo_divergente"}
     if len(eligible) != 1:
         return {**result, **counts, "reason": "sem_linha" if not eligible else "linhas_ambiguas"}
-    req, _, _, _, final, cost, unit = eligible[0]
+    req, _, _, _, final, cost, unit, _, cost_exact = eligible[0]
     if req != attested:
         return {**result, **counts, "reason": "atribuicao_nao_confirmada"}
     if not final or cost is None or unit is None:
         return {**result, **counts, "reason": "custo_final_nao_confirmado"}
+    if cost_exact is not True:
+        return {**result, **counts, "reason": "precisao_do_custo_nao_confirmada"}
     if unit != unit_declared:
         return {**result, **counts, "reason": "unidade_divergente"}
     # A confirmed historical attempt has at most one eligible request, so
@@ -140,14 +163,23 @@ def reject_duplicate_fields(pairs):
     return fields
 
 
+def reject_non_json_constant(_value):
+    raise ValueError
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("file", help="arquivo JSON local sanitizado, não um export do provedor")
     args = p.parse_args()
     try:
-        with open(args.file, encoding="utf-8") as stream:
-            result = reconcile(json.load(stream, object_pairs_hook=reject_duplicate_fields))
-    except (OSError, ValueError):
+        with open(args.file, "rb") as stream:
+            capture = stream.read(MAX_CAPTURE_BYTES + 1)
+        if len(capture) > MAX_CAPTURE_BYTES:
+            raise ValueError
+        result = reconcile(json.loads(capture.decode("utf-8"),
+                                      object_pairs_hook=reject_duplicate_fields,
+                                      parse_constant=reject_non_json_constant))
+    except (OSError, ValueError, RecursionError):
         result = {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
     json.dump(result, sys.stdout, ensure_ascii=False)
     print()

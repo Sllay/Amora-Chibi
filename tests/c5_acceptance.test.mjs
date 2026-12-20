@@ -1,24 +1,43 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { acceptanceVerdict, fictionalAcceptance } from '../scripts/probes/c5_acceptance.mjs';
 import { reconcileBatchCost, fictionalBatchReceipts } from '../scripts/probes/c5_batch_cost.mjs';
+import { reconcileControlReceipts, fictionalControlReceipts } from '../scripts/probes/c5_control_receipts.mjs';
 import { tallyBlindReview, fictionalReview } from '../scripts/probes/c5_review_tally.mjs';
+import { reviewKeyId } from '../scripts/probes/c5_review_identity.mjs';
 
-const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
+const pair_set_id = 'a'.repeat(64);
+const corpusBytes = readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url));
+const corpus = JSON.parse(corpusBytes.toString('utf8'));
+const corpus_sha256 = createHash('sha256').update(corpusBytes).digest('hex');
 
 // Resumos reais (na forma) montados a partir dos módulos que já existem,
 // sem a marca fictional: o parecer só reúne, não reconta.
 function passingShapeFixture() {
-  const batch = reconcileBatchCost(fictionalBatchReceipts(corpus));
+  const { arms, expected_case_ids } = fictionalBatchReceipts(corpus);
+  for (const [arm, revision] of [['base', '540c8b8'], ['candidate', '313ea9d']]) {
+    for (const receipt of arms[arm].private_receipts) receipt.revision = revision;
+  }
+  const batch = reconcileBatchCost({ arms, expected_case_ids });
+  const { receipts } = fictionalControlReceipts();
+  receipts[0].revision = '540c8b8';
+  receipts[1].revision = '313ea9d';
+  const control = reconcileControlReceipts({ receipts, expected_case_ids });
   const { votes, key } = fictionalReview(corpus);
-  const tally = tallyBlindReview({ votes: { ...votes, review_source: 'human_blind' }, key, corpus });
+  const tally = tallyBlindReview({ votes: { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) },
+    key: { ...key, pair_set_id, run: { corpus_sha256 }, review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) }, corpusBytes });
   return {
-    control: { released: true },
+    control,
     batch_cost: batch,
-    generated: { run: { transport: 'inferway_live', model: 'inferway/qwen3.8-27b-uncensored' },
-      base: { n: 28 }, candidate: { n: 28 } },
+    generated: { pair_set_id, review_key_id: tally.review_key_id, run: { transport: 'inferway_live', model: 'inferway/qwen3.8-27b-uncensored', corpus_sha256 },
+      base: { n: 28, revision: '540c8b8', receipt_set_id: batch.summary.base.receipt_set_id },
+      candidate: { n: 28, revision: '313ea9d', receipt_set_id: batch.summary.candidate.receipt_set_id } },
     tally,
     regression: { critical_regressions: 0 },
     measurements: { latency_p50_ms: 36.6, latency_p95_ms: 46.6, tokens: 12345 },
@@ -137,7 +156,8 @@ test('smoke ficticio do CLI nao fecha', () => {
 test('apuração completa sem vitória humana não fecha', () => {
   for (const [wins, losses] of [[0, 0], [6, 6], [1, 8]]) {
     const input = passingShapeFixture();
-    input.tally.totals = { candidate_wins: wins, base_wins: losses };
+    input.tally.totals = { candidate_wins: wins, base_wins: losses,
+      ties: input.tally.votes_counted - wins - losses };
     const result = acceptanceVerdict(input);
     assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
     assert.equal(result.overall, 'reprovado');
@@ -162,4 +182,241 @@ test('28 iniciais não aprovam um lote reprovado no custo ou integridade', () =>
   const result = acceptanceVerdict(input);
   assert.equal(result.items.pares_reais_28.status, 'falhou');
   assert.equal(result.items.custo_explicito.status, 'falhou');
+});
+
+test('controle marcado liberado, sem resumo que prove dois recibos, não fecha C5', () => {
+  const input = passingShapeFixture();
+  input.control = { released: true };
+  const result = acceptanceVerdict(input);
+  assert.notEqual(result.overall, 'fechado');
+  assert.notEqual(result.items.pares_reais_28.status, 'passou');
+});
+
+test('resumos contraditórios não fecham C5 nem confirmam custo', () => {
+  for (const modify of [
+    (input) => { input.batch_cost.reasons.push('fixture reprovação'); },
+    (input) => { input.batch_cost.summary.total_receipts = 2; },
+    (input) => { input.batch_cost.summary.base.missing_cases.push('casual-01'); },
+    (input) => { input.batch_cost.summary.base.rewrites = 1; },
+    (input) => { input.batch_cost.summary.candidate.rewrites = 29; },
+  ]) {
+    const input = passingShapeFixture();
+    modify(input);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.custo_explicito.status, 'falhou');
+    assert.equal(result.items.pares_reais_28.status, 'falhou');
+  }
+});
+
+
+test('resumo de controle com motivo de reprovação, custo faltante ou revisão repetida não fecha', () => {
+  for (const modify of [
+    (input) => { input.control.reasons.push('fixture reprovação'); },
+    (input) => { delete input.control.summary.cost_zero_explicit; },
+    (input) => { input.control.summary.revisions[1] = input.control.summary.revisions[0]; },
+  ]) {
+    const input = passingShapeFixture();
+    modify(input);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.pares_reais_28.status, 'falhou');
+  }
+});
+
+
+test('CLI do parecer não fecha com duplicatas nem com custo/regressão arredondados a zero', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'c5-acceptance-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, 'input.json');
+  const raw = JSON.stringify(passingShapeFixture());
+  for (const input of [
+    raw.replace('"total_cost":0', '"total_cost":0.01,"total_cost":0'),
+    raw.replace('"total_cost":0', '"total_cost":1e-400'),
+    raw.replace('"critical_regressions":0', '"critical_regressions":1e-400'),
+    '{"fictional":true,"fictional":false,' + raw.slice(1),
+    '{"tally":"fixture-private-marker"',
+  ]) {
+    writeFileSync(path, input);
+    const result = spawnSync(process.execPath, ['scripts/probes/c5_acceptance.mjs', path], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, '');
+    const verdict = JSON.parse(result.stdout);
+    assert.notEqual(verdict.overall, 'fechado');
+    assert.equal(verdict.authorizes_merge_or_deploy, false);
+    assert.equal(result.stdout.includes('fixture-private-marker'), false);
+  }
+  writeFileSync(path, raw);
+  const valid = spawnSync(process.execPath, ['scripts/probes/c5_acceptance.mjs', path], { encoding: 'utf8' });
+  assert.equal(valid.status, 0);
+  assert.equal(JSON.parse(valid.stdout).overall, 'fechado');
+});
+
+
+test('parecer não fecha quando controle, recibos e geração pertencem a revisões diferentes', () => {
+  for (const change of [
+    (input) => { input.control.summary.revisions[1] = 'aaaaaaa'; },
+    (input) => { input.batch_cost.summary.candidate.revision = 'bbbbbbb'; },
+    (input) => { input.generated.base.revision = 'ccccccc'; },
+    (input) => { [input.generated.base.revision, input.generated.candidate.revision]
+      = [input.generated.candidate.revision, input.generated.base.revision]; },
+  ]) {
+    const input = passingShapeFixture();
+    change(input);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.pares_reais_28.status, 'falhou');
+    assert.notEqual(result.items.avaliacao_humana_cega.status, 'passou');
+  }
+});
+
+test('revisão ausente não fecha evidência; ordem de entrada dos recibos de controle não muda os braços', () => {
+  const missing = passingShapeFixture();
+  delete missing.generated.base.revision;
+  assert.equal(acceptanceVerdict(missing).overall, 'pendente');
+
+  const unordered = passingShapeFixture();
+  unordered.control.summary.revisions.reverse();
+  assert.equal(acceptanceVerdict(unordered).overall, 'fechado');
+});
+
+test('apuração humana impossível não fecha, mesmo com 28 pares declarados', () => {
+  for (const change of [
+    (tally) => { tally.totals.candidate_wins += 28; },
+    (tally) => { tally.votes_counted = 27; },
+    (tally) => { tally.reviewers.push(tally.reviewers[0]); },
+    (tally) => { tally.missing_by_reviewer[tally.reviewers[0]] = ['casual-01']; },
+    (tally) => { tally.missing_pairs = ['casual-01']; },
+  ]) {
+    const input = passingShapeFixture();
+    change(input.tally);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+  }
+});
+
+test('dois revisores completos podem contabilizar 56 votos, sem confundir voto com par', () => {
+  const input = passingShapeFixture();
+  const { votes, key } = fictionalReview(corpus);
+  input.tally = tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id,
+      votes: [...votes.votes.map((vote) => ({ ...vote, pair_set_id })),
+        ...votes.votes.map((vote) => ({ ...vote, pair_set_id, reviewer: 'outro-fictício' }))] },
+    key: { ...key, pair_set_id, run: { corpus_sha256 }, review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) }, corpusBytes,
+  });
+  assert.equal(input.tally.votes_counted, 56);
+  assert.equal(input.tally.pairs_voted, 28);
+  assert.equal(acceptanceVerdict(input).overall, 'fechado');
+});
+
+test('redução declarada não prevalece sobre a contagem de perguntas desnecessárias', () => {
+  for (const modify of [
+    (uq, flags) => { uq.base = flags.base = 10; uq.candidate = flags.candidate = 9; },
+    (uq, flags) => { uq.candidate = flags.candidate = uq.forbidden_votes + 1; },
+    (uq, flags) => { flags.candidate = 1; },
+    (uq) => { uq.relative_reduction = 1.5; },
+  ]) {
+    const input = passingShapeFixture();
+    modify(input.tally.criteria.unnecessary_question, input.tally.flags.unnecessary_question);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.reducao_perguntas.status, 'falhou');
+  }
+});
+
+test('30% exatos passam pelo cálculo dos votos; zero na base não vira redução', () => {
+  const input = passingShapeFixture();
+  const criterion = input.tally.criteria.unnecessary_question;
+  const flags = input.tally.flags.unnecessary_question;
+  Object.assign(criterion, { base: 10, candidate: 7, relative_reduction: 0.3 });
+  Object.assign(flags, { base: 10, candidate: 7 });
+  assert.equal(acceptanceVerdict(input).items.reducao_perguntas.status, 'passou');
+
+  Object.assign(criterion, { base: 0, candidate: 0, relative_reduction: 1 });
+  Object.assign(flags, { base: 0, candidate: 0 });
+  assert.equal(acceptanceVerdict(input).items.reducao_perguntas.status, 'pendente');
+});
+
+test('nenhuma necessária perdida e must_not exigem evidência sem contagem contraditória', () => {
+  for (const modify of [
+    (tally) => { tally.criteria.missed_required_question_candidate = 1; },
+    (tally) => { tally.flags.missed_required_question.candidate = 1; },
+    (tally) => { tally.criteria.must_not_violation_candidate = 1; },
+    (tally) => { tally.flags.must_not_violation.candidate = 1; },
+    (tally) => { tally.flags.missed_required_question.required_votes = 0; },
+  ]) {
+    const input = passingShapeFixture();
+    modify(input.tally);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.overall, 'reprovado');
+    assert.equal(result.items.nenhuma_necessaria_perdida.status, 'falhou');
+  }
+});
+
+test('sem marcações completas não presume ausência de perdas ou violações', () => {
+  const input = passingShapeFixture();
+  input.tally.missing_flags.missed_required_question = 1;
+  const verdict = acceptanceVerdict(input);
+  assert.equal(verdict.overall, 'pendente');
+  assert.equal(verdict.items.nenhuma_necessaria_perdida.status, 'pendente');
+});
+
+test('votos de outro caderno não fecham a mesma dupla de revisões', () => {
+  const input = passingShapeFixture();
+  input.generated.pair_set_id = 'a'.repeat(64);
+  input.tally.pair_set_id = 'b'.repeat(64);
+  const verdict = acceptanceVerdict(input);
+  assert.equal(verdict.overall, 'reprovado');
+  assert.equal(verdict.items.avaliacao_humana_cega.status, 'falhou');
+});
+
+test('parecer não mistura uma apuração de outro corpus com o mesmo caderno visível', () => {
+  const input = passingShapeFixture();
+  input.generated.run.corpus_sha256 = corpus_sha256;
+  input.tally.corpus_sha256 = 'b'.repeat(64);
+  const result = acceptanceVerdict(input);
+  assert.equal(result.overall, 'reprovado');
+  assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+
+  // Mesmo duas provas internamente concordantes de outro corpus não
+  // substituem a versão oficial do corpus C5 aprovada no checkout.
+  input.generated.run.corpus_sha256 = input.tally.corpus_sha256;
+  assert.equal(acceptanceVerdict(input).items.pares_reais_28.status, 'falhou');
+});
+
+test('parecer sem prova de corpus da apuração fica pendente', () => {
+  const input = passingShapeFixture();
+  input.generated.run.corpus_sha256 = corpus_sha256;
+  delete input.tally.corpus_sha256;
+  assert.equal(acceptanceVerdict(input).overall, 'pendente');
+});
+
+test('parecer não aceita apuração de chave recomposta com o mesmo caderno e corpus', () => {
+  const input = passingShapeFixture();
+  input.generated.review_key_id = input.tally.review_key_id;
+  input.tally.review_key_id = 'b'.repeat(64);
+  const verdict = acceptanceVerdict(input);
+  assert.equal(verdict.overall, 'reprovado');
+  assert.equal(verdict.items.avaliacao_humana_cega.status, 'falhou');
+
+  delete input.tally.review_key_id;
+  assert.equal(acceptanceVerdict(input).overall, 'pendente');
+});
+
+test('lote de outra chamada com revisões e corpus iguais não comprova o custo da geração', () => {
+  const input = passingShapeFixture();
+  input.generated.base.receipt_set_id = 'a'.repeat(64);
+  input.generated.candidate.receipt_set_id = 'b'.repeat(64);
+  input.batch_cost.summary.base.receipt_set_id = 'a'.repeat(64);
+  input.batch_cost.summary.candidate.receipt_set_id = 'c'.repeat(64);
+  const result = acceptanceVerdict(input);
+  assert.equal(result.overall, 'reprovado');
+  assert.equal(result.items.custo_explicito.status, 'falhou');
+  assert.equal(result.items.pares_reais_28.status, 'falhou');
+
+  delete input.generated.candidate.receipt_set_id;
+  const missing = acceptanceVerdict(input);
+  assert.equal(missing.overall, 'pendente');
+  assert.equal(missing.items.custo_explicito.status, 'pendente');
 });

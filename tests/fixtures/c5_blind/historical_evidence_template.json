@@ -5,6 +5,7 @@
     "window_start": "2026-12-19T20:01:00.159Z",
     "window_stop": "2026-12-19T20:01:23.106Z",
     "cost_unit": null,
+    "decimal_separator": null,
     "complete": false,
     "expected_rows": null,
     "reported_total": null

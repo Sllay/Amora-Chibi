@@ -31,6 +31,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isExplicitZero, parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 
 const ALLOWED_FIELDS = new Set([
   'case_id', 'id', 'revision', 'model', 'request_id', 'cost_signal', 'status', 'attempt',
@@ -40,11 +41,10 @@ const EXPECTED_PAIRS = 28;
 const EXPECTED_INITIAL_CALLS = 56; // 28 pares x 2 revisões
 const MAX_REWRITES = 28;
 
-function isExplicitZero(value) {
-  return value === 0 || value === 'zero' || (typeof value === 'string' && /^0(?:\.0+)?$/.test(value));
-}
-
 export function reconcileControlReceipts(input = {}) {
+  if (input?.fictional === true) {
+    return { ...verdict(false, ['evidência fictícia não libera o controle'], null), fictional: true };
+  }
   const reasons = [];
   const receipts = Array.isArray(input)
     ? input
@@ -142,6 +142,7 @@ function verdict(released, reasons, summary) {
 
 export function fictionalControlReceipts() {
   return {
+    fictional: true,
     receipts: [
       {
         case_id: 'casual-01', revision: 'ficticia-base',
@@ -163,12 +164,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error('uso: node scripts/probes/c5_control_receipts.mjs recibos.json | --fictional');
     process.exit(2);
   }
-  const input = arg === '--fictional'
-    ? fictionalControlReceipts()
-    : JSON.parse(readFileSync(arg === '-' ? 0 : arg, 'utf8'));
+  let input;
+  try {
+    input = arg === '--fictional'
+      ? fictionalControlReceipts()
+      : parseReceiptInput(readFileSync(arg === '-' ? 0 : arg, 'utf8'));
+  } catch (error) {
+    console.log(JSON.stringify(verdict(false, [receiptInputFailure(error)], null), null, 2));
+    process.exit(1);
+  }
   const result = reconcileControlReceipts(input);
   console.log(JSON.stringify(arg === '--fictional'
-    ? { fictional: true, ...result, released: false, verdict: 'smoke fictício: não libera chamadas' }
+    ? { ...result, verdict: 'smoke fictício: não libera chamadas' }
     : result, null, 2));
   process.exit(result.released ? 0 : 1);
 }

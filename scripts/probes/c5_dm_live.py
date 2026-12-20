@@ -8,6 +8,7 @@ import argparse
 import asyncio
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 import json
 import os
 import re
@@ -23,6 +24,16 @@ EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
 ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
 TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
 _ALLOWED_HTTP = ContextVar("allowed_inferway_egress", default=False)
+
+
+def provider_integer(token):
+    # Keep signed zero distinguishable so a negative cost signal cannot
+    # silently become native integer 0 during JSON decoding.
+    return Decimal(token) if token == "-0" else int(token)
+
+
+def reject_json_constant(_token):
+    raise ValueError("invalid JSON number")
 
 
 def network_guard(event, _args):
@@ -71,8 +82,9 @@ class InferwayOnly:
             delay_note = f"; Retry-After {delay}s" if delay.isdecimal() else ""
             self.stop(f"Inferway HTTP {response.status_code}{delay_note}; no retry")
         try:
-            body = response.json()
-        except ValueError:
+            body = response.json(parse_float=Decimal, parse_int=provider_integer,
+                                 parse_constant=reject_json_constant, object_pairs_hook=unique_json_fields)
+        except (ValueError, InvalidOperation, RecursionError):
             self.stop("Inferway response not JSON")
         if not isinstance(body, dict) or body.get("error") or body.get("model") != EXPECTED_MODEL:
             self.stop("Inferway payload error or model mismatch")
@@ -83,7 +95,8 @@ class InferwayOnly:
         for value in (response.headers.get("X-Inferway-Cost"), body.get("cost"), usage.get("cost")):
             if value is not None:
                 try:
-                    valid = Decimal(str(value)) == 0
+                    amount = Decimal(str(value))
+                    valid = amount.is_zero() and not amount.is_signed()
                 except InvalidOperation:
                     valid = False
                 if not valid:
@@ -156,11 +169,21 @@ async def execute(args, cases):
         return data
 
 
+def unique_json_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate JSON field")
+        fields[key] = value
+    return fields
+
+
 def require_control_verdict(verdict_file, corpus, revision):
     """Consume only the verdict produced by the offline receipt reconciler."""
     try:
-        verdict = json.loads(verdict_file.read_text())
-        if not isinstance(verdict, dict) or verdict.get("fictional") or verdict.get("released") is not True:
+        verdict = json.loads(verdict_file.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
+        if (not isinstance(verdict, dict) or verdict.get("fictional", False) is not False
+                or verdict.get("released") is not True or verdict.get("reasons") != []):
             raise ValueError
         summary = verdict["summary"]
         revisions = summary["revisions"]
@@ -195,7 +218,8 @@ def main():
         p.error("--revision must be a Git commit ID")
     if a.out.exists():
         p.error("refusing to overwrite a result")
-    corpus = json.loads(a.corpus.read_text())
+    corpus_bytes = a.corpus.read_bytes()
+    corpus = json.loads(corpus_bytes.decode("utf-8"))
     cases = corpus["cases"]
     if corpus.get("corpus") != "c5_blind" or len(cases) != 28:
         p.error("C5 live accepts only the 28-case synthetic review corpus")
@@ -217,6 +241,7 @@ def main():
     sys.addaudithook(network_guard)
     result = asyncio.run(execute(a, cases))
     result["run"]["revision"] = a.revision
+    result["run"]["corpus_sha256"] = sha256(corpus_bytes).hexdigest()
     for receipt in result["private_receipts"]:
         receipt["revision"] = a.revision
     with a.out.open("x", encoding="utf-8") as stream:

@@ -273,3 +273,111 @@ def test_admitted_batch_aborts_on_first_missing_cost_and_preserves_partial_recei
     before, stopped = evidence["private_receipts"]
     assert before["cost_signal"] == 0 and "cost_signal" not in stopped
     assert stopped["request_id"] == "fixture-2"
+
+
+@pytest.mark.parametrize("mutation", ["none", "released_twice", "cost_twice", "fictional_twice",
+                                     "rejected_reason", "missing_reasons", "malformed_fictional"])
+def test_batch_rejects_ambiguous_or_contradictory_control_verdict_file(tmp_path, mutation):
+    import json
+    from c5_dm_live import require_control_verdict
+
+    corpus = {"cases": [{"id": f"case-{i:02}"} for i in range(28)]}
+    verdict = {
+        "released": True,
+        "reasons": [],
+        "summary": {
+            "control_case_id": "case-00",
+            "revisions": ["540c8b8", "313ea9d"],
+            "model": EXPECTED_MODEL,
+            "control_receipts": 2,
+            "expected_pairs": 28,
+            "expected_initial_calls": 56,
+            "max_rewrites": 28,
+            "cost_zero_explicit": True,
+        },
+    }
+    if mutation == "rejected_reason":
+        verdict["reasons"] = ["fixture rejection"]
+    elif mutation == "missing_reasons":
+        del verdict["reasons"]
+    elif mutation == "malformed_fictional":
+        verdict["fictional"] = 0
+    raw = json.dumps(verdict)
+    if mutation == "released_twice":
+        raw = raw.replace('"released": true', '"released": false, "released": true')
+    elif mutation == "cost_twice":
+        raw = raw.replace('"cost_zero_explicit": true',
+                          '"cost_zero_explicit": false, "cost_zero_explicit": true')
+    elif mutation == "fictional_twice":
+        raw = '{"fictional": true, "fictional": false, ' + raw[1:]
+    path = tmp_path / "verdict.json"
+    path.write_text(raw, encoding="utf-8")
+    if mutation == "none":
+        require_control_verdict(path, corpus, "313ea9d")
+    else:
+        with pytest.raises(ValueError, match="not admitted"):
+            require_control_verdict(path, corpus, "313ea9d")
+
+
+def test_executor_marks_the_exact_corpus_bytes_it_read_without_network(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import json
+    import c5_dm_live as probe
+
+    corpus = tmp_path / "corpus.json"
+    raw = b'\n  {"corpus":"c5_blind","cases":' + json.dumps(
+        [{"id": f"fixture-{i:02}"} for i in range(28)]
+    ).encode() + b'}\n'
+    corpus.write_bytes(raw)
+    out = tmp_path / "result.json"
+    captured = []
+
+    async def fixture_execute(_args, cases):
+        captured.extend(cases)
+        return {"run": {"transport": "fake"}, "private_receipts": []}
+
+    monkeypatch.setattr(probe, "execute", fixture_execute)
+    monkeypatch.setattr(probe.sys, "addaudithook", lambda hook: None)
+    monkeypatch.setattr(probe.os, "environ", {probe.TEST_BINDING: "fictional"})
+    monkeypatch.setattr(probe.sys, "argv", ["c5_dm_live.py", str(corpus), str(out),
+                       "--case", "fixture-00", "--attested-test-binding", "--revision", "540c8b8"])
+    probe.main()
+    assert captured == [{"id": "fixture-00"}]
+    assert json.loads(out.read_text())["run"]["corpus_sha256"] == sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize(("cost_members", "usage", "header", "expected"), [
+    ('"cost": 1e-400,', '{}', None, "cost metadata"),
+    ('', '{"cost": 1e-400}', '0', "cost metadata"),
+    ('"cost": 0.01, "cost": 0,', '{}', None, "response not JSON"),
+    ('', '{"cost": 0.01, "cost": 0}', '0', "response not JSON"),
+    ('"cost": -0,', '{}', None, "cost metadata"),
+    ('"cost": NaN,', '{}', None, "response not JSON"),
+])
+def test_wire_provider_cost_cannot_round_or_overwrite_a_charge(cost_members, usage, header, expected):
+    calls = []
+    body = ('{' + cost_members + f'"model":"{EXPECTED_MODEL}", '
+            f'"id":"fixture-provider", "usage":{usage}' + '}')
+    headers = {"X-Inferway-Cost": header} if header is not None else {}
+
+    async def send(*args, **kwargs):
+        calls.append(args)
+        return httpx.Response(200, headers=headers, content=body.encode())
+
+    broker = InferwayOnly(send, 4, require_explicit_zero=True)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=expected):
+            invoke(broker)
+    assert len(calls) == 1
+    assert broker.receipts == []
+
+
+def test_wire_provider_accepts_exact_decimal_zero_without_another_signal():
+    body = f'{{"model":"{EXPECTED_MODEL}", "id":"fixture-zero", "usage":{{"cost":0.000}}}}'
+
+    async def send(*args, **kwargs):
+        return httpx.Response(200, content=body.encode())
+
+    broker = InferwayOnly(send, 1, require_explicit_zero=True)
+    assert invoke(broker).status_code == 200
+    assert broker.receipts[0]["cost_signal"] == 0

@@ -94,6 +94,163 @@ enviado ao Altare. Isso não verifica runtime remoto, rede, custo ou aceite.
 
 Rechecagem offline posterior: 24 testes Python e 41 Node passaram.
 
+### Pacote de retomada conferido offline
+
+O arquivo local anterior trazia `probe=b5940d6` e não incluía a parada
+do lote na primeira resposta sem custo explícito. O pacote atualizado
+foi gerado a partir de `814e3289f6ef1568f92a4ad4801417db15a0ccad`, com os
+mesmos Core `540c8b8` e `313ea9d`, em uma pasta nova, sem trocar o
+pacote anterior. SHA-256:
+`ccfcbe38972eda2c37b624958e061620cf09331a1f41cea0c4c0d2639839bb78`.
+Os dois probes e o corpus no arquivo são idênticos aos objetos Git
+da revisão indicada no manifesto.
+
+Com o pacote extraído, dois testes de transporte falso passaram por
+revisão: controle sem custo conserva o recibo sem afirmar zero; lote
+interrompe na primeira falta de custo, não faz uma terceira chamada e
+guarda apenas a evidência parcial com `released: false`. O manifesto e
+esses testes não substituem a conciliação de Requests.
+
+No lançador v2, o teste de pasta preexistente rodou duas vezes com a
+raiz redirecionada a uma pasta temporária e a espera substituída por
+um comando inerte. As duas execuções retornaram
+`C5_CONTROL_ALREADY_STARTED`, sem alcançar a checagem de usuário,
+extrair o pacote ou mudar o recibo fictício anterior. O teste não
+validou partida nova, o runtime remoto nem egress. Nada enviado ao Altare.
+
+O lançador local versionado `scripts/probes/c5_control_bootstrap.sh`
+mantém a barreira da pasta já utilizada. Antes de executar Python ou
+extrair o pacote, confere as três revisões em `revisions.txt` e o
+SHA-256 do arquivo completo. Revisão diferente → `PACKAGE_REVISION_MISMATCH`;
+manifesto legível e correto, mas arquivo incompleto ou alterado →
+`PACKAGE_DIGEST_MISMATCH`; arquivo ou manifesto ilegível → `PACKAGE_UNREADABLE`.
+O pacote local fixado passou a verificação com interpretador inerte, que
+encerrou o ensaio na checagem de dependências, antes de rodar o executor.
+
+O lançador só imprime `C5_CONTROL_DONE` depois de reunir e gravar os
+recibos dos dois braços. Saída ausente, inválida ou inútil, recibos em
+quantidade errada ou destino ocupado causam `C5_CONTROL_RECEIPTS_FAILED`.
+O erro detalhado fica em arquivo privado e os resultados por braço são
+preservados. Cada braço deve trazer exatamente uma resposta e um
+recibo, ambos em objetos JSON dentro das respectivas listas. A checagem
+é obrigatória mesmo com `PYTHONOPTIMIZE=1` ou `2`. A escrita é feita
+em arquivo temporário privado na mesma pasta, sincronizado antes de
+criar o nome final sem sobrescrita. Falhas de escrita ou sincronização
+não deixam um recibo parcial no nome final; se o sistema de arquivos
+não aceitar a criação por vínculo físico, a coleta falha sem tentar um
+método que possa sobrescrever. O suporte do volume remoto não foi testado.
+`DONE` é conclusão técnica do lançador, não aceite de custo
+nem liberação dos 28 pares; custo ausente segue sem virar zero.
+No resumo do lançador, `explicit_zero` só conta o inteiro JSON `0`,
+formato emitido pelo executor. Se `cost_signal` vier preenchido em
+qualquer outro formato, o lançador falha sem gravar o arquivo combinado;
+por exemplo, um número minúsculo em notação científica não pode virar
+zero por arredondamento. Campo ausente não é erro de formato: o recibo
+segue sem o campo e seu custo fica pendente. Chaves JSON duplicadas no
+resultado de um braço também bloqueiam a coleta: o último campo não
+pode esconder um custo ou um identificador conflitante.
+
+Os CLIs Node que conciliam custo verificam o token numérico original do
+JSON antes de aceitar zero. Assim `1e-400` não vira zero por arredondamento
+do JavaScript. Use um Node que exponha `context.source` no reviver
+(`Node 24` verificado offline); sem essa informação, zero numérico lido
+de arquivo não é aceito como prova. Campos repetidos no arquivo bruto também
+invalidam a conciliação, mesmo que a chave venha com escape JSON
+equivalente. Um segundo custo zero ou `fictional: false` não pode
+sobrescrever o primeiro campo.
+
+Fixtures exportadas de controle e lote preservam `fictional: true`. A
+conciliação mantém a marca, não declara custo zero e devolve
+`released: false` ou `reconciled: false`, conforme o caso. Os dois CLIs
+de recibos retornam código 1 quando a entrada é fictícia, inclusive com
+`--fictional`: código 0 continua significando passar pela conciliação;
+não é autorização operacional isolada.
+
+O parecer final exige os resumos completos, não apenas
+`released: true` ou `reconciled: true`. Confere a prova explícita dos
+dois recibos de controle, a ausência de razões de reprovação e, no lote,
+a consistência dos totais e das 28 iniciais por braço, sem casos
+faltantes nem reescritas indevidas. A apuração humana também precisa ser coerente:
+28 votos por revisor completo, nenhum caso faltante e vitórias, derrotas
+e empates somando os votos efetivamente contados. A meta de 30% para perguntas
+desnecessárias é conferida nas contagens de base e candidata, sem
+arredondar na fronteira. Se não houve pergunta desnecessária na base,
+a redução relativa não é mensurável e o critério fica pendente. Para
+afirmar que nenhuma pergunta necessária foi perdida nem houve violação
+`must_not`, os indicadores precisam concordar com as contagens e com
+a cobertura dos casos necessários no corpus. Marcações em falta ficam
+pendentes; não contam como zero. O CLI do parecer também rejeita chaves
+duplicadas no arquivo bruto e não aceita que um número seja arredondado
+para zero em custo total ou contagem de regressões críticas.
+
+Os 28 pares só fecham se controle, recibos do lote e comparação da
+geração apontarem para a mesma dupla de revisões. A comparação privada
+guarda a revisão por braço; o caderno cego continua sem esses rótulos.
+Revisão ausente deixa a evidência pendente. Revisão divergente ou braços
+trocados reprovam mesmo com 28 amostras e contagens de custo coerentes.
+O custo também tem de ser da mesma execução, não só das mesmas
+revisões: geração e conciliação comparam `receipt_set_id` de cada braço,
+calculado sobre os identificadores de requisição, caso, tentativa,
+revisão, modelo e status. O valor fica nos resumos privados, sem
+expor os IDs brutos. O vínculo não substitui a prova de zero explícito.
+
+Além das revisões, a apuração humana tem de pertencer ao mesmo caderno.
+O comparador calcula `pair_set_id` em UTF-8, em ordem de ID: além de
+`id`, `input`, `A` e `B`, vincula categoria, histórico permitido,
+memórias permitidas e restrições `must_not` mostradas ao revisor.
+A chave privada, memória retida e gabarito não entram no identificador.
+O resumo privado conserva o valor; o caderno recalcula e carrega no
+formulário. O comparador usa o corpus C5 padrão ou `--corpus` explícito.
+O executor registra `corpus_sha256` dos bytes efetivamente lidos em
+cada braço. Em relatórios reais, ambos os registros têm de corresponder
+ao arquivo exato usado na comparação. Falta ou divergência na impressão
+do corpus impede gerar o caderno, mesmo com mensagens e revisões iguais.
+Na apuração humana, o mesmo SHA-256 do corpus completo precisa constar
+na chave privada e bater com os bytes do arquivo efetivamente lido
+pelo apurador. Isso inclui critérios que não aparecem no caderno,
+como a classificação de perguntas necessárias/proibidas. Um objeto
+avulso, sem os bytes que lhe deram origem, não comprova a classificação.
+O parecer final, por sua vez, confere que a geração e o resumo de
+apuração apontam para o SHA-256 do corpus C5 deste checkout. Resumo
+sem essa prova não fecha; prova de outro corpus reprova, mesmo com
+o mesmo identificador visível do caderno.
+
+Para essa alteração de runtime, o pacote local anterior foi preservado.
+O lançador atualizado fixa os probes de `aaec148b10fbb82cecb365090704ac6bff0d2f5e`
+e o SHA-256 `b54b6986d3dc33f931b36084acc7e5dd96b2d2a464d2d7d9eb10b12554cb422a`.
+A conferência passou até a checagem de dependências com interpretador
+inerte; não houve chamada ou upload.
+
+O executor confere o custo no JSON original da resposta HTTP, sem
+converter ponto flutuante para zero e sem aceitar chaves duplicadas.
+O substituto local do pacote preservou os arquivos anteriores e fixa
+`335bc58ce1ce59dc78b20ab2617f35c740d04ef9`, SHA-256 `261fa374e8dc406ac6e6d8c4920f2bd04bb38eacda74e57562d178637590be53`;
+o lançador passou até a checagem inerte de dependências, sem chamar o
+serviço e sem publicar o pacote. Preserve
+o campo ao devolver os votos. A apuração e o parecer não aceitam
+identificadores divergentes. O identificador não revela a chave A/B
+e não é, por si só, prova de avaliação humana.
+Ao juntar formulários de revisores, conserve `pair_set_id` no envelope
+e em cada voto; não copie o identificador de cima para votos avulsos.
+A apuração rejeita a mistura de cadernos, votos sem identificação e
+campos duplicados nos JSONs de votos ou da chave.
+O resumo privado também vincula a chave A/B a esse caderno e ao corpus,
+por meio de `review_key_id`. Antes de interpretar votos, a apuração
+recalcula o identificador sobre os rótulos, caso por caso. Trocar lados,
+mesmo com caderno e corpus intactos, invalida a chave. Esse identificador
+da chave não vai para o caderno nem para o formulário.
+O parecer também exige que o identificador recalculado pela apuração
+seja o mesmo da geração. Isso impede aceitar uma apuração com chave
+recomposta e outro identificador privado para o mesmo caderno.
+Falta de identificador deixa a avaliação pendente.
+
+O executor rejeita um parecer que tenha chaves duplicadas, razões de
+reprovação ou marca fictícia inválida, mesmo se houver `released: true`
+e zero explícito no resumo. O pacote local anterior foi preservado; o
+pacote fixado no lançador passa a usar os probes de `be3875cbaf15cfd6dc4e1bbd0e3c7a33f205f530`,
+SHA-256 `30b5bf800714ad68e02d97986c02809d04e7abe1c4500ef8b54e730ca56d24d7`. A conferência local parou
+no interpretador inerte, sem iniciar o executor nem enviar nada ao app.
+
 ### Entrada local sanitizada (não é um formato oficial da Inferway)
 
 Copie `tests/fixtures/c5_blind/historical_evidence_template.json` para
@@ -103,7 +260,7 @@ use `KEY-1`, etc. para o rótulo/ID da chave. Guarde o cruzamento com os
 IDs de origem separado e privado. Exemplo de uma linha fictícia:
 
 ```json
-{"request_ref":"REQ-1","binding_ref":"KEY-1","model":"inferway/qwen3.8-27b-uncensored","started_at":"19/12/2026 17:01:13,012 BRT","final":true,"cost":"0,00","unit":"USD"}
+{"request_ref":"REQ-1","binding_ref":"KEY-1","model":"inferway/qwen3.8-27b-uncensored","started_at":"19/12/2026 17:01:13,012 BRT","final":true,"cost_exact":true,"cost":"0.00","unit":"USD"}
 ```
 
 No bloco `capture`, só declare `source: "requests_manual"` depois de ler
@@ -111,6 +268,11 @@ Requests; anote `captured_at` com fuso, os limites fixos `window_start` e
 `window_stop` e a `cost_unit` exibida na fonte. O template deixa origem,
 hora e unidade nulas. Unidade ausente ou divergente da linha impede
 conciliação. O bloco é uma transcrição, não autenticação do provedor.
+O campo `cost_exact` é obrigatório em cada linha: `true` só se a fonte
+confirmar o valor individual exato, `false` para exibição arredondada e
+`null` quando desconhecido. Total agregado, mesmo idêntico, não comprova
+a precisão do custo individual.
+
 O campo `attributed_request_ref` fica nulo até atribuição humana independente;
 uma única linha na janela não basta. `cost` e `unit` ausentes na origem ficam
 nulos. Honre a precisão e o fuso da fonte. O leitor aceita ISO com offset ou Z
@@ -162,6 +324,11 @@ em arquivo privado com `released: false`; não produz relatório normal.
 O bloqueio não presume cobrança nem permite tentar outra rota.
 
 ### Completude e total da captura
+
+Declare `capture.decimal_separator` (`"."` ou `","`) só após confirmar
+a convenção dos valores na fonte. Aplique a mesma convenção a todos os
+custos e ao total, sem separador de milhar, símbolo ou expoente. Se a
+notação original for ambígua, deixe o campo nulo: o leitor não adivinha.
 
 `complete` só é verdadeiro após cobrir todas as páginas do recorte, e
 `expected_rows` é a contagem observada na origem, antes da transcrição.

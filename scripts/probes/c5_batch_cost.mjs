@@ -27,17 +27,13 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { batchReceiptSetId, isExplicitZero, parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 
 const ALLOWED_FIELDS = new Set([
   'case_id', 'id', 'revision', 'model', 'request_id', 'cost_signal', 'status', 'attempt',
 ]);
 const EXPECTED_MODEL = 'inferway/qwen3.8-27b-uncensored';
 const EXPECTED_PAIRS = 28;
-
-function isExplicitZero(value) {
-  return value === 0 || value === 'zero'
-    || (typeof value === 'string' && /^0(?:\.0+)?$/.test(value));
-}
 
 function armReceipts(arm) {
   if (Array.isArray(arm)) return arm;
@@ -48,7 +44,8 @@ function armReceipts(arm) {
 
 export function reconcileBatchCost(input = {}) {
   const reasons = [];
-  if (input?.fictional === true) reasons.push('evidência fictícia não concilia o custo real');
+  const fictional = input?.fictional === true;
+  if (fictional) reasons.push('evidência fictícia não concilia o custo real');
   const expected = input?.expectedCaseIds ?? input?.expected_case_ids
     ?? (Array.isArray(input?.corpus?.cases) ? input.corpus.cases.map((c) => c?.id) : null);
   const armsInput = input?.arms ?? {
@@ -108,7 +105,7 @@ export function reconcileBatchCost(input = {}) {
       if (r.attempt === 'rewrite' && armName === 'base') {
         reasons.push(`${label}: reescrita só existe na candidata`);
       }
-      if (!r.request_id || typeof r.request_id !== 'string') {
+      if (typeof r.request_id !== 'string' || !r.request_id.trim() || !r.request_id.isWellFormed()) {
         reasons.push(`${label}: sem request_id`);
       } else if (seenRequestIds.has(r.request_id)) {
         reasons.push(`${label}: request_id repetido no lote (não prova chamadas distintas)`);
@@ -126,7 +123,7 @@ export function reconcileBatchCost(input = {}) {
       } else if (!isExplicitZero(r.cost_signal)) {
         reasons.push(`${label}: cost_signal diferente de zero`);
       }
-      if (typeof r.revision !== 'string' || !r.revision) {
+      if (typeof r.revision !== 'string' || !r.revision.trim() || !r.revision.isWellFormed()) {
         reasons.push(`${label}: revision ausente ou inválida`);
       } else if (revisions[armName] && revisions[armName] !== r.revision) {
         reasons.push(`${label}: revisão misturada dentro do braço ${armName}`);
@@ -152,6 +149,7 @@ export function reconcileBatchCost(input = {}) {
       reasons.push(`${armName}: faltam chamadas iniciais de ${missing.length} caso(s): ${missing.join(', ')}`);
     }
     summary[armName] = {
+      revision: revisions[armName] ?? null,
       receipts: receipts.length,
       initial: initialCount,
       rewrites,
@@ -164,7 +162,13 @@ export function reconcileBatchCost(input = {}) {
   }
 
   const complete = reasons.length === 0;
+  if (complete) {
+    for (const arm of ['base', 'candidate']) {
+      summary[arm].receipt_set_id = batchReceiptSetId(arm, armReceipts(armsInput[arm]));
+    }
+  }
   return {
+    ...(fictional ? { fictional: true } : {}),
     reconciled: complete,
     verdict: complete
       ? 'lote conciliado: 56 iniciais completas, reescritas dentro do teto, custo total zero explícito'
@@ -193,6 +197,7 @@ export function fictionalBatchReceipts(corpus) {
     attempt: 'initial',
   });
   return {
+    fictional: true,
     arms: {
       base: { private_receipts: cases.map((c, i) => receipt('base', c, i + 1)) },
       candidate: {
@@ -219,12 +224,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     corpusArg ?? new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url),
     'utf8',
   ));
-  const input = arg === '--fictional'
-    ? fictionalBatchReceipts(corpus)
-    : { ...JSON.parse(readFileSync(arg, 'utf8')), expected_case_ids: corpus.cases.map((c) => c.id) };
+  let input;
+  try {
+    input = arg === '--fictional'
+      ? fictionalBatchReceipts(corpus)
+      : { ...parseReceiptInput(readFileSync(arg, 'utf8')), expected_case_ids: corpus.cases.map((c) => c.id) };
+  } catch (error) {
+    console.log(JSON.stringify({
+      reconciled: false,
+      verdict: 'lote não conciliado',
+      reasons: [receiptInputFailure(error)],
+      summary: null,
+    }, null, 2));
+    process.exit(1);
+  }
   const result = reconcileBatchCost(input);
   console.log(JSON.stringify(arg === '--fictional'
-    ? { fictional: true, ...result, reconciled: false, verdict: 'smoke fictício: não fecha custo real' }
+    ? { ...result, verdict: 'smoke fictício: não fecha custo real' }
     : result, null, 2));
   process.exit(result.reconciled ? 0 : 1);
 }

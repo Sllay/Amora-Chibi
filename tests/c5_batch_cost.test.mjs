@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import {
   reconcileBatchCost,
@@ -8,7 +8,10 @@ import {
 } from '../scripts/probes/c5_batch_cost.mjs';
 
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
-const ok = () => structuredClone(fictionalBatchReceipts(corpus));
+const ok = () => {
+  const { arms, expected_case_ids } = fictionalBatchReceipts(corpus);
+  return { arms, expected_case_ids };
+};
 const base = (input) => input.arms.base.private_receipts;
 const candidate = (input) => input.arms.candidate.private_receipts;
 
@@ -133,12 +136,13 @@ test('revisao misturada no braco ou igual entre bracos reprova', () => {
 });
 
 test('smoke ficticio nao fecha custo real', () => {
-  const out = execFileSync(
+  const output = spawnSync(
     process.execPath,
     ['scripts/probes/c5_batch_cost.mjs', '--fictional'],
     { encoding: 'utf8' },
   );
-  const smoke = JSON.parse(out);
+  assert.equal(output.status, 1);
+  const smoke = JSON.parse(output.stdout);
   assert.equal(smoke.fictional, true);
   assert.equal(smoke.reconciled, false);
   assert.match(smoke.verdict, /não fecha custo real/);
@@ -161,4 +165,18 @@ test('reescrita sem inicial e recibo sem revisão não conciliam', () => {
   const noRev = ok();
   delete candidate(noRev)[0].revision;
   assert.equal(reconcileBatchCost(noRev).reconciled, false);
+});
+
+test('identidade do conjunto de recibos não depende da ordem, mas muda com outro Request ID', () => {
+  const input = ok();
+  const original = reconcileBatchCost(input);
+  assert.match(original.summary.base.receipt_set_id, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(original).includes(base(input)[0].request_id), false);
+  base(input).reverse(); // Há uma única inicial por caso na base.
+  assert.equal(reconcileBatchCost(input).summary.base.receipt_set_id, original.summary.base.receipt_set_id);
+  base(input)[0].request_id = 'fixture-other-run';
+  const altered = reconcileBatchCost(input);
+  assert.equal(altered.reconciled, true);
+  assert.notEqual(altered.summary.base.receipt_set_id, original.summary.base.receipt_set_id);
+  assert.equal(altered.summary.candidate.receipt_set_id, original.summary.candidate.receipt_set_id);
 });

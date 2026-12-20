@@ -33,6 +33,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { reviewPairSetId } from './c5_review_identity.mjs';
 
 export const DIMENSIONS = ['naturalidade', 'fechamento', 'memoria', 'emocao', 'pergunta'];
 const PAIR_FIELDS = new Set(['id', 'input', 'A', 'B']);
@@ -148,9 +149,12 @@ export function buildBlindReviewPacket({ corpus, pairs: pairsInput }) {
     };
   });
 
+  const pair_set_id = reviewPairSetId(pairs, cases);
   const vote_form = {
+    pair_set_id,
     votes: packetCases.map((c) => ({
       case_id: c.case_id,
+      pair_set_id,
       reviewer: '',
       preference: null, // "A" | "B" | "tie" — empate não é vitória
       scores: {
@@ -164,6 +168,7 @@ export function buildBlindReviewPacket({ corpus, pairs: pairsInput }) {
 
   return {
     packet_cases: packetCases.length,
+    pair_set_id,
     cases: packetCases,
     vote_form,
     markdown: renderMarkdown(packetCases, vote_form),
@@ -178,6 +183,8 @@ function literalMarkdown(text) {
 function renderMarkdown(packetCases, voteForm) {
   const lines = [
     '# Amora C5 — Caderno do revisor (avaliação humana cega)',
+    '',
+    `Identificador do caderno: \`${voteForm.pair_set_id}\``,
     '',
     'Você vê pares de respostas A/B sem saber qual braço é qual. Julgue a',
     'conversa, não a semelhança com uma resposta esperada. Empate é empate:',

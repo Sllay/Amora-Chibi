@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { reconcileControlReceipts } from '../scripts/probes/c5_control_receipts.mjs';
 import { buildBlindReviewPacket, fictionalPairs } from '../scripts/probes/c5_review_packet.mjs';
@@ -85,12 +85,13 @@ test('dois modelos iguais mas fora do modelo fixado nao liberam', () => {
 });
 
 test('smoke ficticio nao libera o lote real', () => {
-  const out = execFileSync(
+  const output = spawnSync(
     process.execPath,
     ['scripts/probes/c5_control_receipts.mjs', '--fictional'],
     { encoding: 'utf8' },
   );
-  const smoke = JSON.parse(out);
+  assert.equal(output.status, 1);
+  const smoke = JSON.parse(output.stdout);
   assert.equal(smoke.fictional, true);
   assert.equal(smoke.released, false);
   assert.match(smoke.verdict, /não libera/);

@@ -6,10 +6,12 @@ Each measurement stops at the same delivery boundary. Null token counts mean
 unavailable, not zero. The key/metrics file is not shared with reviewers.
 """
 import argparse
+from hashlib import sha256
 import json
 import math
 from pathlib import Path
 from random import SystemRandom
+import re
 from statistics import median
 
 
@@ -45,11 +47,86 @@ def _metrics(index):
     return result
 
 
-def comparison(base, candidate, *, random=None):
+def framed_hash(domain):
+    digest = sha256(domain)
+
+    def add(text):
+        if not isinstance(text, str):
+            raise ValueError("invalid C5 review text")
+        value = text.encode("utf-8")
+        digest.update(f"{len(value)}:".encode("ascii"))
+        digest.update(value)
+
+    return add, digest.hexdigest
+
+
+def review_pair_set_id(pairs, corpus):
+    add, finish = framed_hash(b"amora-c5-review-workbook-v2\0")
+    cases = {case["id"]: case for case in corpus["cases"]}
+    if len(cases) != len(corpus["cases"]) or cases.keys() != {pair["id"] for pair in pairs}:
+        raise ValueError("corpus must match the exact IDs of the review pairs")
+
+    for pair in sorted(pairs, key=lambda row: row["id"]):
+        case = cases[pair["id"]]
+        if pair["input"] != case["user_message"]:
+            raise ValueError("corpus context does not match the review input")
+        for field in ("id", "input", "A", "B"):
+            add(pair[field])
+        add(case["category"])
+        setup = case.get("setup") or {}
+        history = setup.get("history") or []
+        add(str(len(history)))
+        for entry in history:
+            add(entry["role"])
+            add(entry["text"])
+        for texts in (setup.get("memories") or [], case.get("must_not") or []):
+            add(str(len(texts)))
+            for text in texts:
+                add(text)
+    return finish()
+
+
+def review_key_id(pair_set_id, corpus_sha256, labels):
+    add, finish = framed_hash(b"amora-c5-review-key-v1\0")
+    add(pair_set_id)
+    add(corpus_sha256)
+    for case_id in sorted(labels):
+        add(case_id)
+        add(labels[case_id]["A"])
+        add(labels[case_id]["B"])
+    return finish()
+
+
+def batch_receipt_set_id(arm, rows):
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("live run has no private receipts")
+    if any(not isinstance(row, dict) or not isinstance(row.get("request_id"), str)
+           or not row["request_id"].strip() for row in rows):
+        raise ValueError("live run has receipt without a request ID")
+    if len({row["request_id"] for row in rows}) != len(rows):
+        raise ValueError("live run has duplicate receipt IDs")
+    add, finish = framed_hash(b"amora-c5-batch-receipts-v1\0")
+    add(arm)
+    for row in sorted(rows, key=lambda receipt: receipt["request_id"]):
+        if type(row.get("status")) is not int:
+            raise ValueError("live run has receipt without an HTTP status")
+        for value in (row["request_id"], row.get("case_id") or row.get("id"), row.get("attempt"),
+                      row.get("revision"), row.get("model"), str(row["status"])):
+            add(value)
+    return finish()
+
+
+def comparison(base, candidate, *, random=None, corpus_bytes=None):
     fields = ("model", "transport", "concurrency", "delivery_boundary")
     a, b = ({k: report["run"].get(k) for k in fields} for report in (base, candidate))
     if a != b or not all(a.values()):
         raise ValueError("runs must use the same model, transport, load and measurement boundary")
+    revisions = None
+    if a["transport"] == "inferway_live":
+        revisions = tuple(report["run"].get("revision") for report in (base, candidate))
+        if (not all(isinstance(rev, str) and re.fullmatch(r"[a-f0-9]{7,40}", rev) for rev in revisions)
+                or revisions[0] == revisions[1]):
+            raise ValueError("live runs require two distinct Git revisions")
     left, right = _index(base), _index(candidate)
     if left.keys() != right.keys() or any(left[k]["input"] != right[k]["input"] for k in left):
         raise ValueError("case IDs or inputs differ between runs")
@@ -62,17 +139,37 @@ def comparison(base, candidate, *, random=None):
         rng.shuffle(texts)
         pairs.append({"id": key, "input": left[key]["input"], "A": texts[0][1], "B": texts[1][1]})
         reveal[key] = {"A": texts[0][0], "B": texts[1][0]}
-    return pairs, {"run": a, "base": _metrics(left), "candidate": _metrics(right), "labels": reveal}
+    private = {"run": a, "base": _metrics(left), "candidate": _metrics(right), "labels": reveal}
+    if revisions is not None:
+        if corpus_bytes is None:
+            raise ValueError("live comparison requires the review corpus")
+        fingerprint = sha256(corpus_bytes).hexdigest()
+        if any(run["run"].get("corpus_sha256") != fingerprint for run in (base, candidate)):
+            raise ValueError("both live runs must use the same verified corpus")
+        private["base"]["revision"], private["candidate"]["revision"] = revisions
+        private["run"]["corpus_sha256"] = fingerprint
+        for arm, report in (("base", base), ("candidate", candidate)):
+            private[arm]["receipt_set_id"] = batch_receipt_set_id(arm, report.get("private_receipts"))
+    if corpus_bytes is not None:
+        private["pair_set_id"] = review_pair_set_id(pairs, json.loads(corpus_bytes.decode("utf-8")))
+        private["review_key_id"] = review_key_id(
+            private["pair_set_id"], sha256(corpus_bytes).hexdigest(), reveal
+        )
+    return pairs, private
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("base", "candidate", "pairs", "private_report"):
         parser.add_argument(argument, type=Path)
+    parser.add_argument("--corpus", type=Path, default=Path(__file__).parents[2]
+                        / "tests/fixtures/c5_blind/corpus.json")
     args = parser.parse_args()
-    if len({path.resolve() for path in vars(args).values()}) != 4:
-        parser.error("use four distinct input/output paths")
-    pairs, metrics = comparison(json.loads(args.base.read_text()), json.loads(args.candidate.read_text()))
+    if len({path.resolve() for path in vars(args).values()}) != 5:
+        parser.error("use distinct corpus, input and output paths")
+    pairs, metrics = comparison(json.loads(args.base.read_text(encoding="utf-8")),
+                                json.loads(args.candidate.read_text(encoding="utf-8")),
+                                corpus_bytes=args.corpus.read_bytes())
     for path, data in ((args.pairs, pairs), (args.private_report, metrics)):
         with path.open("x", encoding="utf-8") as output:
             json.dump(data, output, ensure_ascii=False, indent=2)

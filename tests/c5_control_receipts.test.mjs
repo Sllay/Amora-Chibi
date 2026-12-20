@@ -5,7 +5,7 @@ import {
   fictionalControlReceipts,
 } from '../scripts/probes/c5_control_receipts.mjs';
 
-const ok = () => structuredClone(fictionalControlReceipts());
+const ok = () => ({ receipts: fictionalControlReceipts().receipts });
 
 test('dois recibos distintos, mesmo caso/modelo, zero explicito: libera', () => {
   const r = reconcileControlReceipts(ok());

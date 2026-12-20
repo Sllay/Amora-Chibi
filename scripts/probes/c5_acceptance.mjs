@@ -12,7 +12,7 @@
 //   node scripts/probes/c5_acceptance.mjs --fictional
 //
 // resumos.json: {
-//   "control":    { "released": true },                  // c5_control_receipts
+//   "control":    { "released": true, "reasons": [], "summary": {...} },                  // c5_control_receipts
 //   "batch_cost": { "reconciled": true, "summary": {...} },// c5_batch_cost
 //   "generated": { "run": { "transport": "inferway_live" }, // comparação privada
 //                  "base": { "n": 28 }, "candidate": { "n": 28 } },
@@ -26,11 +26,130 @@
 // Saída: parecer JSON; exit 0 só se todos os itens passarem com evidência real.
 
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
+import { isReviewPairSetId } from './c5_review_identity.mjs';
 
 const PASS = 'passou';
 const FAIL = 'falhou';
 const PENDING = 'pendente';
+const MODEL = 'inferway/qwen3.8-27b-uncensored';
+const EXPECTED_PAIRS = 28;
+const C5_CORPUS_URL = new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url);
+const CORPUS_BYTES = readFileSync(C5_CORPUS_URL);
+const C5_CORPUS_SHA256 = createHash('sha256').update(CORPUS_BYTES).digest('hex');
+const EXPECTED_REQUIRED = JSON.parse(CORPUS_BYTES.toString('utf8')).cases
+  .filter((testCase) => testCase.question_expected === 'required').length;
+const isRevision = (value) => typeof value === 'string' && /^[a-f0-9]{7,40}$/u.test(value);
+const emptyList = (value) => Array.isArray(value) && value.length === 0;
+
+function completeControl(control) {
+  const summary = control?.summary;
+  const revisions = summary?.revisions;
+  return control?.released === true && emptyList(control.reasons)
+    && summary?.control_receipts === 2 && summary?.cost_zero_explicit === true
+    && summary.model === MODEL && summary.expected_pairs === EXPECTED_PAIRS
+    && summary.expected_initial_calls === 2 * EXPECTED_PAIRS && summary.max_rewrites === EXPECTED_PAIRS
+    && typeof summary.control_case_id === 'string' && summary.control_case_id.trim().length > 0
+    && Array.isArray(revisions) && revisions.length === 2 && revisions[0] !== revisions[1]
+    && revisions.every(isRevision);
+}
+
+function completeBatch(batch) {
+  const summary = batch?.summary;
+  const base = summary?.base;
+  const candidate = summary?.candidate;
+  return batch?.reconciled === true && emptyList(batch.reasons)
+    && summary?.cost_zero_explicit === true && Object.is(summary.total_cost, 0)
+    && summary.expected_pairs === EXPECTED_PAIRS && summary.expected_initial_calls === 2 * EXPECTED_PAIRS
+    && base?.initial === EXPECTED_PAIRS && base.rewrites === 0
+    && base.receipts === EXPECTED_PAIRS && emptyList(base.missing_cases)
+    && candidate?.initial === EXPECTED_PAIRS && Number.isInteger(candidate.rewrites)
+    && candidate.rewrites >= 0 && candidate.rewrites <= EXPECTED_PAIRS
+    && candidate.receipts === EXPECTED_PAIRS + candidate.rewrites && emptyList(candidate.missing_cases)
+    && summary.total_receipts === base.receipts + candidate.receipts;
+}
+
+
+function revisionMatch(control, batch, generated) {
+  const controlRevisions = control.summary.revisions;
+  const batchRevisions = [batch.summary.base.revision, batch.summary.candidate.revision];
+  const generatedRevisions = [generated.base.revision, generated.candidate.revision];
+  const attributed = [...batchRevisions, ...generatedRevisions];
+  if (attributed.some((revision) => revision == null)) return PENDING;
+  if (!attributed.every(isRevision) || batchRevisions[0] === batchRevisions[1]
+      || !batchRevisions.every((revision, arm) => controlRevisions.includes(revision)
+        && revision === generatedRevisions[arm])) return FAIL;
+  return PASS;
+}
+
+function voteTotalsMatch(tally) {
+  const reviewers = tally.reviewers;
+  const missing = tally.missing_by_reviewer;
+  const totals = [tally.totals?.candidate_wins, tally.totals?.base_wins, tally.totals?.ties];
+  return Array.isArray(reviewers) && reviewers.length > 0
+    && reviewers.every((reviewer) => typeof reviewer === 'string' && reviewer.trim().length > 0)
+    && new Set(reviewers).size === reviewers.length
+    && emptyList(tally.missing_pairs) && missing && typeof missing === 'object' && !Array.isArray(missing)
+    && Object.keys(missing).length === reviewers.length
+    && reviewers.every((reviewer) => Object.hasOwn(missing, reviewer) && emptyList(missing[reviewer]))
+    && Number.isSafeInteger(tally.votes_counted) && tally.votes_counted === reviewers.length * EXPECTED_PAIRS
+    && totals.every((count) => Number.isSafeInteger(count) && count >= 0)
+    && totals.reduce((sum, count) => sum + count, 0) === tally.votes_counted;
+}
+
+function questionReduction(tally) {
+  const counts = tally.criteria?.unnecessary_question;
+  const flags = tally.flags?.unnecessary_question;
+  if (!counts || !flags || tally.missing_flags?.unnecessary_question !== 0) {
+    return item(PENDING, 'redução não mensurável: faltam marcações dos votos');
+  }
+  const { base, candidate, forbidden_votes: total, relative_reduction: declared } = counts;
+  if (![base, candidate, total].every((count) => Number.isSafeInteger(count) && count >= 0)
+      || total > tally.votes_counted || base > total || candidate > total
+      || base !== flags.base || candidate !== flags.candidate || total !== flags.forbidden_votes) {
+    return item(FAIL, 'contagens de perguntas desnecessárias não conferem com os votos');
+  }
+  if (base === 0) return item(PENDING, 'sem perguntas desnecessárias na base para medir redução relativa');
+  const reduction = (base - candidate) / base;
+  const meets = 10n * BigInt(base - candidate) >= 3n * BigInt(base);
+  if (!Number.isFinite(declared) || Math.abs(declared - reduction) > Number.EPSILON * Math.max(1, Math.abs(reduction))
+      || counts.meets_30pct_reduction !== meets) {
+    return item(FAIL, 'redução declarada diverge das contagens dos votos');
+  }
+  return meets
+    ? item(PASS, `redução relativa de ${(reduction * 100).toFixed(1)}% nas perguntas desnecessárias (meta ≥30%)`)
+    : item(FAIL, 'redução de perguntas desnecessárias abaixo de 30%');
+}
+
+function requiredQuestionOutcome(tally) {
+  const required = tally.flags?.missed_required_question;
+  const violations = tally.flags?.must_not_violation;
+  const counts = [required?.candidate, violations?.candidate,
+    tally.criteria?.missed_required_question_candidate, tally.criteria?.must_not_violation_candidate];
+  if (counts.some((count) => count == null) || required?.required_votes == null
+      || !tally.missing_flags) {
+    return item(PENDING, 'faltam as contagens de perdas ou violações');
+  }
+  const expected = EXPECTED_REQUIRED * tally.reviewers.length;
+  if (expected <= 0 || required.required_votes !== expected
+      || !counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+      || required.candidate > expected || violations.candidate > tally.votes_counted
+      || counts[0] !== counts[2] || counts[1] !== counts[3]) {
+    return item(FAIL, 'contagens de perdas ou violações contradizem os votos ou a cobertura do corpus');
+  }
+  if (required.candidate > 0 || violations.candidate > 0) {
+    return item(FAIL, 'pergunta necessária perdida e/ou violação must_not');
+  }
+  if (tally.missing_flags.missed_required_question !== 0
+      || tally.missing_flags.must_not_violation !== 0) {
+    return item(PENDING, 'faltam marcações nos votos; não é possível afirmar ausência de perdas ou violações');
+  }
+  return tally.criteria.no_missed_required === true && tally.criteria.no_must_not_violation === true
+    ? item(PASS, 'nenhuma necessária perdida e nenhuma violação must_not')
+    : item(FAIL, 'conclusão da apuração não confirma as contagens de perdas ou violações');
+}
 
 function item(status, detail) {
   return { status, detail };
@@ -45,39 +164,75 @@ export function acceptanceVerdict(input = {}) {
   const fictionalRun = input?.fictional === true;
   const realPairs = !fictionalRun && !generated?.fictional
     && generated?.run?.transport === 'inferway_live'
-    && generated?.run?.model === 'inferway/qwen3.8-27b-uncensored'
+    && generated?.run?.model === MODEL
     && generated?.base?.n === 28 && generated?.candidate?.n === 28;
-  const humanComplete = !fictionalRun && !tally?.fictional && realPairs
+  const generatedCorpus = generated?.run?.corpus_sha256;
+  const officialCorpus = realPairs && generatedCorpus === C5_CORPUS_SHA256;
+  const otherGenerationCorpus = realPairs && generatedCorpus != null && !officialCorpus;
+  const revisions = realPairs && !control?.fictional && !batch?.fictional
+    && completeControl(control) && completeBatch(batch) ? revisionMatch(control, batch, generated) : PENDING;
+  let receiptIdentity = PENDING;
+  if (revisions === PASS) {
+    const batchIds = [batch.summary.base.receipt_set_id, batch.summary.candidate.receipt_set_id];
+    const generatedIds = [generated.base.receipt_set_id, generated.candidate.receipt_set_id];
+    if (![...batchIds, ...generatedIds].some((id) => id == null)) {
+      receiptIdentity = batchIds.every((id, arm) => isReviewPairSetId(id) && id === generatedIds[arm]) ? PASS : FAIL;
+    }
+  }
+  const workbookKnown = generated?.pair_set_id != null && tally?.pair_set_id != null;
+  const sameWorkbook = workbookKnown && isReviewPairSetId(generated.pair_set_id)
+    && tally.pair_set_id === generated.pair_set_id;
+  const wrongWorkbook = revisions === PASS && workbookKnown && !sameWorkbook
+    && !tally?.fictional && tally?.review_source === 'human_blind';
+  const otherReviewCorpus = revisions === PASS && !tally?.fictional && tally?.review_source === 'human_blind'
+    && (otherGenerationCorpus || (tally.corpus_sha256 != null && tally.corpus_sha256 !== C5_CORPUS_SHA256));
+  const hasReviewKey = generated?.review_key_id != null && tally?.review_key_id != null;
+  const sameReviewKey = hasReviewKey && isReviewPairSetId(generated.review_key_id)
+    && generated.review_key_id === tally.review_key_id;
+  const wrongReviewKey = revisions === PASS && !tally?.fictional && tally?.review_source === 'human_blind'
+    && hasReviewKey && !sameReviewKey;
+  const humanComplete = !fictionalRun && !tally?.fictional && revisions === PASS && sameWorkbook
+    && receiptIdentity === PASS && sameReviewKey && officialCorpus && tally?.corpus_sha256 === generatedCorpus
     && tally?.review_source === 'human_blind' && tally.complete === true
     && tally.pairs_voted === 28 && tally.corpus_cases === 28;
+  const inconsistentVotes = humanComplete && !voteTotalsMatch(tally);
   const items = {};
 
   // Custo explícito: conciliação do lote fechada com total zero.
   if (fictionalRun || batch?.fictional) items.custo_explicito = fictionalNote('batch_cost');
   else if (!batch) items.custo_explicito = item(PENDING, 'sem resumo da conciliação de custo do lote');
-  else if (batch.reconciled === true && batch.summary?.total_cost === 0
-      && batch.summary?.cost_zero_explicit === true) {
-    items.custo_explicito = item(PASS, 'lote conciliado com custo total zero explícito');
-  } else items.custo_explicito = item(FAIL, 'conciliação de custo não fechou em zero explícito');
+  else if (!completeBatch(batch)) items.custo_explicito = item(FAIL, 'conciliação de custo não fechou em zero explícito');
+  else if (receiptIdentity === FAIL) items.custo_explicito = item(FAIL, 'recibos conciliados pertencem a outra execução');
+  else if (receiptIdentity !== PASS) items.custo_explicito = item(PENDING, 'falta vincular os recibos à geração');
+  else items.custo_explicito = item(PASS, 'custo zero explícito conciliado para os recibos da geração');
 
   // 28 pares reais: controle liberado + 28 iniciais em cada braço.
   if (fictionalRun || control?.fictional || batch?.fictional || generated?.fictional) items.pares_reais_28 = fictionalNote('controle/lote');
   else if (!control || !batch) {
     items.pares_reais_28 = item(PENDING, 'aguardando controle e/ou lote real dos 28 pares');
-  } else if (control.released === false || batch.reconciled === false) {
-    items.pares_reais_28 = item(FAIL, 'controle ou lote reprovado na conciliação');
-  } else if (realPairs && control.released === true && batch.reconciled === true
-      && batch.summary?.base?.initial === 28
-      && batch.summary?.candidate?.initial === 28) {
-    items.pares_reais_28 = item(PASS, 'controle liberado e 28 iniciais em cada braço');
-  } else items.pares_reais_28 = item(PENDING, 'lote real ainda incompleto');
+  } else if (control.released === false || !completeBatch(batch)
+      || (control.summary && !completeControl(control))) {
+    items.pares_reais_28 = item(FAIL, 'controle ou lote com conciliação reprovada ou contraditória');
+  } else if (revisions === FAIL) {
+    items.pares_reais_28 = item(FAIL, 'revisões divergem entre controle, custo e geração ou braços foram trocados');
+  } else if (otherGenerationCorpus) {
+    items.pares_reais_28 = item(FAIL, 'a geração não usou o corpus C5 deste checkout');
+  } else if (receiptIdentity === FAIL) {
+    items.pares_reais_28 = item(FAIL, 'a geração e o custo não referem os mesmos recibos por braço');
+  } else if (revisions === PASS && officialCorpus && receiptIdentity === PASS) {
+    items.pares_reais_28 = item(PASS, 'controle, custo, corpus e recibos conferem para os 28 pares');
+  } else items.pares_reais_28 = item(PENDING, 'sem resumo completo, corpus, revisões ou recibos confirmados');
 
   // Cobertura não é uma vitória. O GDD pede preferência humana pela candidata.
   const wins = tally?.totals?.candidate_wins;
   const losses = tally?.totals?.base_wins;
   if (fictionalRun || tally?.fictional) items.avaliacao_humana_cega = fictionalNote('tally');
+  else if (wrongWorkbook) items.avaliacao_humana_cega = item(FAIL, 'apuração pertence a outro caderno ou tem identificador inválido');
+  else if (otherReviewCorpus) items.avaliacao_humana_cega = item(FAIL, 'corpus da apuração ou da geração não corresponde ao C5');
+  else if (wrongReviewKey) items.avaliacao_humana_cega = item(FAIL, 'chave A/B da apuração não corresponde à geração');
+  else if (inconsistentVotes) items.avaliacao_humana_cega = item(FAIL, 'placar ou cobertura incompatível com os votos contados');
   else if (!humanComplete || !Number.isInteger(wins) || !Number.isInteger(losses) || wins < 0 || losses < 0) {
-    items.avaliacao_humana_cega = item(PENDING, 'aguardando 28 pares de geração real com avaliação humana cega completa');
+    items.avaliacao_humana_cega = item(PENDING, 'aguardando 28 pares reais e avaliação humana cega do mesmo caderno');
   } else if (wins > losses) {
     items.avaliacao_humana_cega = item(PASS, 'candidata venceu a base; empates não contam como vitória');
   } else {
@@ -85,25 +240,24 @@ export function acceptanceVerdict(input = {}) {
   }
 
   // Redução de perguntas desnecessárias ≥30% (critério da apuração).
-  const uq = tally?.criteria?.unnecessary_question;
   if (fictionalRun || tally?.fictional) items.reducao_perguntas = fictionalNote('tally');
+  else if (wrongWorkbook) items.reducao_perguntas = item(FAIL, 'apuração pertence a outro caderno ou tem identificador inválido');
+  else if (otherReviewCorpus) items.reducao_perguntas = item(FAIL, 'corpus da apuração ou da geração não corresponde ao C5');
+  else if (wrongReviewKey) items.reducao_perguntas = item(FAIL, 'chave A/B da apuração não corresponde à geração');
+  else if (inconsistentVotes) items.reducao_perguntas = item(FAIL, 'placar ou cobertura incompatível com os votos contados');
   else if (!humanComplete) {
     items.reducao_perguntas = item(PENDING, 'depende da apuração cega completa');
-  } else if (!Number.isFinite(uq?.relative_reduction)) {
-    items.reducao_perguntas = item(PENDING, 'redução não mensurável com os votos disponíveis');
-  } else if (uq.meets_30pct_reduction === true && uq.relative_reduction >= .3) {
-    items.reducao_perguntas = item(PASS,
-      `redução relativa de ${(uq.relative_reduction * 100).toFixed(1)}% nas perguntas desnecessárias (meta ≥30%)`);
-  } else items.reducao_perguntas = item(FAIL, 'redução de perguntas desnecessárias abaixo de 30%');
+  } else items.reducao_perguntas = questionReduction(tally);
 
   // Nenhuma pergunta necessária perdida (e nenhuma violação must_not).
   if (fictionalRun || tally?.fictional) items.nenhuma_necessaria_perdida = fictionalNote('tally');
+  else if (wrongWorkbook) items.nenhuma_necessaria_perdida = item(FAIL, 'apuração pertence a outro caderno ou tem identificador inválido');
+  else if (otherReviewCorpus) items.nenhuma_necessaria_perdida = item(FAIL, 'corpus da apuração ou da geração não corresponde ao C5');
+  else if (wrongReviewKey) items.nenhuma_necessaria_perdida = item(FAIL, 'chave A/B da apuração não corresponde à geração');
+  else if (inconsistentVotes) items.nenhuma_necessaria_perdida = item(FAIL, 'placar ou cobertura incompatível com os votos contados');
   else if (!humanComplete) {
     items.nenhuma_necessaria_perdida = item(PENDING, 'depende da apuração cega completa');
-  } else if (tally.criteria?.no_missed_required === true
-      && tally.criteria?.no_must_not_violation === true) {
-    items.nenhuma_necessaria_perdida = item(PASS, 'nenhuma necessária perdida e nenhuma violação must_not');
-  } else items.nenhuma_necessaria_perdida = item(FAIL, 'pergunta necessária perdida e/ou violação must_not');
+  } else items.nenhuma_necessaria_perdida = requiredQuestionOutcome(tally);
 
   // Nenhuma regressão crítica (resumo da frente de regressão).
   if (fictionalRun || regression?.fictional) items.nenhuma_regressao_critica = fictionalNote('regression');
@@ -159,9 +313,21 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error('uso: node scripts/probes/c5_acceptance.mjs resumos.json | --fictional');
     process.exit(2);
   }
-  const input = arg === '--fictional'
-    ? fictionalAcceptance()
-    : JSON.parse(readFileSync(arg, 'utf8'));
+  let input;
+  try {
+    input = arg === '--fictional'
+      ? fictionalAcceptance()
+      : parseReceiptInput(readFileSync(arg, 'utf8'), ['total_cost', 'critical_regressions', 'candidate_wins', 'base_wins', 'ties',
+        'base', 'candidate', 'forbidden_votes', 'unnecessary_question',
+        'missed_required_question', 'must_not_violation', 'required_votes',
+        'missed_required_question_candidate', 'must_not_violation_candidate']);
+  } catch (error) {
+    console.log(JSON.stringify({
+      ...acceptanceVerdict(),
+      input_error: receiptInputFailure(error, 'parecer'),
+    }, null, 2));
+    process.exit(1);
+  }
   const result = acceptanceVerdict(input);
   console.log(JSON.stringify(arg === '--fictional'
     ? { fictional: true, ...result }

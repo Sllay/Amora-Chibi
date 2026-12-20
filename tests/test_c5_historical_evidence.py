@@ -10,14 +10,14 @@ from c5_historical_evidence import MODEL, parse_time, reconcile
 @pytest.fixture
 def row():
     return dict(request_ref="REQ-1", binding_ref="KEY-1", model=MODEL,
-                started_at="2026-12-19T20:01:13.012Z", final=True, cost="0.000", unit="USD")
+                started_at="2026-12-19T20:01:13.012Z", final=True, cost="0.000", unit="USD", cost_exact=True)
 
 
 def capture_metadata(expected_rows=1):
     return dict(source="requests_manual", captured_at="19/12/2026 20:02:00 UTC",
                 window_start="19/12/2026 17:01:00,159 BRT",
                 window_stop="2026-12-19T20:01:23.106Z", cost_unit="USD",
-                complete=True, expected_rows=expected_rows, reported_total=None)
+                complete=True, expected_rows=expected_rows, reported_total=None, decimal_separator=".")
 
 
 def run(rows, attributed="REQ-1", capture=None):
@@ -26,7 +26,7 @@ def run(rows, attributed="REQ-1", capture=None):
 
 
 def test_equivalent_zones_and_decimal_do_not_hide_duplicate_capture(row):
-    dup = dict(row, started_at="19/12/2026 17:01:13,012 BRT", cost="0,00")
+    dup = dict(row, started_at="19/12/2026 17:01:13,012 BRT", cost="0.00")
     first = run([dup, row])
     assert first == run([row, dup])
     assert first["reason"] == "captura_duplicada" and first["exact_duplicates"] == 1
@@ -75,7 +75,7 @@ def test_private_or_ambiguous_input_is_rejected_without_echo(row, extra):
 
 
 def test_positive_finer_than_display_precision_stops(row):
-    result = run([dict(row, cost="0,00000001")])
+    result = run([dict(row, cost="0,00000001")], capture=capture_metadata() | {"decimal_separator": ","})
     assert result["decision"] == "cobranca" and result["total"] == "0.00000001"
     assert result["released"] is False
 
@@ -241,7 +241,7 @@ def test_divergent_reported_total_never_assigns_cost(row, individual, total):
 
 
 def test_matching_total_does_not_replace_the_individual_receipt(row):
-    capture = capture_metadata() | {"reported_total": "0,0000"}
+    capture = capture_metadata() | {"reported_total": "0.0000"}
     missing = run([dict(row, cost=None)], capture=capture)
     complete = run([row], capture=capture)
     assert missing["reason"] == "custo_final_nao_confirmado"
@@ -274,3 +274,157 @@ def test_attribution_cannot_override_mismatched_test_binding(row):
     assert result["reason"] == "escopo_divergente" and result["candidates"] == 0
     assert result["decision"] == "inconclusivo" and result["released"] is False
     assert "total" not in result
+
+
+@pytest.mark.parametrize("kind", ["oversized", "deeply_nested", "invalid_utf8", "non_json_constant", "limit"])
+def test_cli_bounds_capture_and_returns_structured_inconclusive(tmp_path, row, kind):
+    import json
+    import subprocess
+
+    from c5_historical_evidence import MAX_CAPTURE_BYTES
+
+    correct = json.dumps(dict(capture=capture_metadata(), test_binding_ref="KEY-1",
+                              attributed_request_ref="REQ-1", rows=[row])).encode("utf-8")
+    if kind == "oversized":
+        raw = correct.ljust(MAX_CAPTURE_BYTES + 1)
+    elif kind == "deeply_nested":
+        raw = b"[" * 2000 + b'"fixture-hidden-marker"' + b"]" * 2000
+    elif kind == "invalid_utf8":
+        raw = correct + b"\xff"
+    elif kind == "non_json_constant":
+        raw = correct.replace(b'"0.000"', b'NaN')
+    else:
+        raw = correct.ljust(MAX_CAPTURE_BYTES)
+    source = tmp_path / "capture.json"
+    source.write_bytes(raw)
+    path = Path(__file__).parents[1] / "scripts/probes/c5_historical_evidence.py"
+    result = subprocess.run([sys.executable, str(path), str(source)], check=True,
+                            text=True, capture_output=True)
+    assert not result.stderr
+    verdict = json.loads(result.stdout)
+    if kind == "limit":
+        assert verdict["decision"] == "zero" and verdict["released"] is False
+    else:
+        assert verdict == {"released": False, "decision": "inconclusivo",
+                           "reason": "entrada_invalida"}
+
+
+@pytest.mark.parametrize("started_at", [
+    "2026-12-19T17:01:13-02:60",
+    "2026-12-19T20:01:13-00:00",
+    "2026-12-19T20:01:13+24:00",
+])
+def test_invalid_or_unknown_iso_offset_cannot_assign_cost(row, started_at):
+    result = run([dict(row, started_at=started_at)])
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
+
+
+@pytest.mark.parametrize("started_at", [
+    "2026-12-19T20:01:23Z",
+    "19/12/2026 17:01:23,10 BRT",
+    "2026-12-19T20:01:23.106+00:00",
+])
+def test_coarse_timestamp_at_stop_cannot_prove_it_is_inside_window(row, started_at):
+    result = run([dict(row, started_at=started_at)])
+    assert result["reason"] == "precisao_insuficiente_na_borda"
+    assert result["released"] is False and result["decision"] == "inconclusivo"
+    assert "total" not in result
+
+
+@pytest.mark.parametrize("started_at", [
+    "2026-12-19T17:01:22-03:00",
+    "19/12/2026 17:01:23,105 BRT",
+    "2026-12-19T20:01:23.106000Z",
+])
+def test_timestamp_fully_inside_window_preserves_explicit_cost(row, started_at):
+    result = run([dict(row, started_at=started_at, cost="0.01")])
+    assert result["decision"] == "cobranca" and result["total"] == "0.01"
+    assert result["released"] is False
+
+
+
+@pytest.mark.parametrize(("cost", "cost_exact"), [
+    ("0.00", False),
+    ("0.00", None),
+    ("0.01", False),
+])
+def test_displayed_cost_is_not_exact_without_individual_precision(row, cost, cost_exact):
+    capture = capture_metadata() | {"reported_total": cost}
+    result = run([dict(row, cost=cost, cost_exact=cost_exact)], capture=capture)
+    assert result["reason"] == "precisao_do_custo_nao_confirmada"
+    assert result["released"] is False and result["decision"] == "inconclusivo"
+    assert "total" not in result and "unit" not in result
+
+
+@pytest.mark.parametrize("invalid", ["true", 1])
+def test_cost_exact_requires_boolean_not_truthy_value(row, invalid):
+    result = run([dict(row, cost_exact=invalid)])
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
+
+
+def test_old_row_without_cost_precision_cannot_prove_zero(row):
+    del row["cost_exact"]
+    assert run([row]) == {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
+
+
+
+@pytest.mark.parametrize(("individual", "reported", "decision", "total"), [
+    ("0.000000000001", None, "cobranca", "0.000000000001"),
+    ("0.000000000001", "0", "inconclusivo", None),
+    ("123456789012.123456789012", "123456789012.123456789013", "inconclusivo", None),
+    ("123456789012.123456789012", "123456789012.123456789012", "cobranca", "123456789012.123456789012"),
+    ("0.000000000000", "0.000", "zero", "0"),
+])
+def test_cost_comparison_does_not_use_callers_decimal_precision(row, individual, reported, decision, total):
+    from decimal import Inexact, Rounded, Underflow, localcontext
+
+    with localcontext() as context:
+        context.prec = 1
+        context.Emin = -2
+        context.traps[Inexact] = True
+        context.traps[Rounded] = True
+        context.traps[Underflow] = True
+        result = run([dict(row, cost=individual)], capture=capture_metadata() | {"reported_total": reported})
+
+    assert result["decision"] == decision and result["released"] is False
+    if total is None:
+        assert result["reason"] == "total_divergente"
+        assert "total" not in result
+    else:
+        assert result["total"] == total
+
+
+
+@pytest.mark.parametrize(("separator", "individual", "total"), [
+    (".", "1,234", None),
+    (",", "1.234", None),
+    (".", "1,234.00", None),
+    (",", "1.234,00", None),
+    (".", "1 234.00", None),
+    (".", "1\u202f234.00", None),
+    (".", "0e-9", None),
+    (".", "０.００", None),
+    (".", "0.00", "0,000"),
+    (",", "0,00", "0.000"),
+])
+def test_ambiguous_or_grouped_cost_does_not_conciliate(row, separator, individual, total):
+    capture = capture_metadata() | {"decimal_separator": separator, "reported_total": total}
+    result = run([dict(row, cost=individual)], capture=capture)
+    assert result == {"released": False, "decision": "inconclusivo", "reason": "entrada_invalida"}
+
+
+@pytest.mark.parametrize("separator", [None, "?", ["."], 1])
+def test_missing_or_invalid_decimal_convention_never_guesses(row, separator):
+    result = run([row], capture=capture_metadata() | {"decimal_separator": separator})
+    assert result["decision"] == "inconclusivo" and result["released"] is False
+    assert "total" not in result
+
+
+@pytest.mark.parametrize("separator", [".", ","])
+def test_confirmed_ungrouped_decimal_is_exact_in_both_supported_conventions(row, separator):
+    amount = f"1234{separator}000001"
+    result = run([dict(row, cost=amount)], capture=capture_metadata() | {
+        "decimal_separator": separator, "reported_total": amount,
+    })
+    assert result["decision"] == "cobranca" and result["total"] == "1234.000001"
+    assert result["released"] is False

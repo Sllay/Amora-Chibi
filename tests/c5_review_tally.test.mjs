@@ -1,9 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { tallyBlindReview, fictionalReview } from '../scripts/probes/c5_review_tally.mjs';
+import { reviewKeyId } from '../scripts/probes/c5_review_identity.mjs';
 
-const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
+const corpusBytes = readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url));
+const corpus = JSON.parse(corpusBytes.toString('utf8'));
+const corpus_sha256 = createHash('sha256').update(corpusBytes).digest('hex');
 const edge = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/edge_cases.json', import.meta.url), 'utf8'));
 
 test('apuracao ficticia: 28 pares completos, empate fora da taxa, cobertura por categoria', () => {
@@ -124,4 +131,111 @@ test('aceita a chave privada no formato labels do comparador; flags omitidas nã
   assert.equal(result.criteria.no_missed_required, false);
   assert.equal(result.criteria.no_must_not_violation, false);
   assert.equal(result.criteria.unnecessary_question.meets_30pct_reduction, false);
+});
+
+test('30 para 21 perguntas em 44 marcações passa exatamente no limiar de 30%', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const caseById = new Map(corpus.cases.map((row) => [row.id, row]));
+  const labels = new Map(key.pairs.map((row) => [row.case_id, row]));
+  let forbidden = 0;
+  const ballots = ['rev1', 'rev2'].flatMap((reviewer) => votes.votes.map((vote) => {
+    const keys = labels.get(vote.case_id);
+    const inScope = caseById.get(vote.case_id).question_expected === 'forbidden';
+    const i = inScope ? forbidden++ : Infinity;
+    return { ...vote, reviewer, unnecessary_question: {
+      A: i < (keys.A === 'base' ? 30 : 21),
+      B: i < (keys.B === 'base' ? 30 : 21),
+    } };
+  }));
+  const tally = tallyBlindReview({ votes: { votes: ballots }, key, corpus });
+  assert.equal(tally.criteria.unnecessary_question.forbidden_votes, 44);
+  assert.equal(tally.criteria.unnecessary_question.relative_reduction, 0.3);
+  assert.equal(tally.criteria.unnecessary_question.meets_30pct_reduction, true);
+});
+
+test('apuração humana exige o mesmo caderno que a chave privada', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const human = { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+  assert.throws(() => tallyBlindReview({ votes: human, key, corpus }), /identificador do caderno/);
+  assert.throws(() => tallyBlindReview({ votes: human, key: { ...key, pair_set_id: 'b'.repeat(64) }, corpus }),
+    /identificador do caderno/);
+  assert.equal(tallyBlindReview({ votes: human, key: { ...key, pair_set_id, run: { corpus_sha256 }, review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) }, corpusBytes }).pair_set_id, pair_set_id);
+});
+
+test('unir formulários não permite substituir a origem individual dos votos', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const taggedKey = { ...key, pair_set_id, run: { corpus_sha256 },
+    review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
+  const first = votes.votes.map((vote) => ({ ...vote, reviewer: 'primeiro', pair_set_id }));
+  const second = votes.votes.map((vote) => ({ ...vote, reviewer: 'segundo', pair_set_id }));
+  const tally = (rows) => tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id, votes: rows }, key: taggedKey, corpusBytes,
+  });
+  assert.equal(tally([...first, ...second]).votes_counted, 56);
+
+  const mixed = [{ ...second[0], pair_set_id: 'b'.repeat(64) }, ...second.slice(1)];
+  assert.throws(() => tally([...first, ...mixed]), /caderno do voto/);
+  const { pair_set_id: omitted, ...untagged } = second[0];
+  assert.equal(omitted, pair_set_id);
+  assert.throws(() => tally([...first, untagged, ...second.slice(1)]), /caderno do voto/);
+});
+
+
+test('CLI de apuração não deixa um identificador duplicado esconder o original', (t) => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const rows = votes.votes.map((vote) => ({ ...vote, pair_set_id }));
+  const raw = JSON.stringify({ review_source: 'human_blind', pair_set_id, votes: rows });
+  const mixed = raw.replace(`"pair_set_id":"${pair_set_id}"`,
+    `"pair_set_id":"fixture-private-marker","pair_set_id":"${pair_set_id}"`);
+  const dir = mkdtempSync(join(tmpdir(), 'c5-review-vote-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const votesPath = join(dir, 'votes.json');
+  const keyPath = join(dir, 'key.json');
+  writeFileSync(votesPath, mixed);
+  writeFileSync(keyPath, JSON.stringify({ ...key, pair_set_id }));
+  const result = spawnSync(process.execPath, ['scripts/probes/c5_review_tally.mjs', votesPath, keyPath],
+    { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /campos duplicados/);
+  assert.ok(!result.stderr.includes('fixture-private-marker'));
+});
+
+test('apuração não reclassifica perguntas com um corpus diferente do usado na geração', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const original = Buffer.from(JSON.stringify(corpus), 'utf8');
+  const corpus_sha256 = createHash('sha256').update(original).digest('hex');
+  const taggedKey = { ...key, pair_set_id, run: { corpus_sha256 },
+    review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
+  const human = { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+  const swapped = structuredClone(corpus);
+  const first = swapped.cases.find((entry) => entry.question_expected === 'required');
+  const second = swapped.cases.find((entry) => entry.question_expected === 'forbidden');
+  [first.question_expected, second.question_expected] = [second.question_expected, first.question_expected];
+
+  assert.throws(() => tallyBlindReview({ votes: human, key: taggedKey,
+    corpusBytes: Buffer.from(JSON.stringify(swapped), 'utf8') }), /corpus/);
+  assert.equal(tallyBlindReview({ votes: human, key: taggedKey, corpusBytes: original }).corpus_sha256,
+    corpus_sha256);
+  assert.throws(() => tallyBlindReview({ votes: human, key: taggedKey, corpus }), /corpus/);
+  assert.throws(() => tallyBlindReview({ votes: human, key: taggedKey, corpus: swapped,
+    corpusBytes: original }), /corpus/);
+});
+
+test('chave A/B alterada depois da geração não pode trocar a leitura de um voto', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const human = { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+  const k = { ...key, pair_set_id, review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs), run: { corpus_sha256 } };
+  const labels = structuredClone(k.pairs);
+  [labels[0].A, labels[0].B] = [labels[0].B, labels[0].A];
+  assert.throws(() => tallyBlindReview({ votes: human, key: { ...k, pairs: labels }, corpusBytes }),
+    /chave A\/B/);
 });

@@ -30,7 +30,10 @@
 //                            "A": "base"|"candidate", "B": "candidate"|"base" } ] }
 
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isReviewPairSetId, reviewKeyId } from './c5_review_identity.mjs';
+import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 
 export const DIMENSIONS = ['naturalidade', 'fechamento', 'memoria', 'emocao', 'pergunta'];
 const ARMS = ['base', 'candidate'];
@@ -48,9 +51,26 @@ function asArray(input, field) {
   return null;
 }
 
-export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus }) {
+export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, corpusBytes }) {
   const errors = [];
-  const cases = asArray(corpus, 'cases');
+  const human = votesInput?.review_source === 'human_blind';
+  let source = corpus;
+  let corpusId = null;
+  if (corpusBytes !== undefined) {
+    if (corpus !== undefined || !Buffer.isBuffer(corpusBytes)) {
+      fail(['forneça somente os bytes originais do corpus, sem objeto alternativo']);
+    }
+    try {
+      source = parseReceiptInput(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(corpusBytes), []);
+      corpusId = createHash('sha256').update(corpusBytes).digest('hex');
+    } catch (err) {
+      fail([receiptInputFailure(err, 'corpus')]);
+    }
+  }
+  if (human && (corpusId === null || keyInput?.run?.corpus_sha256 !== corpusId)) {
+    errors.push('corpus da apuração não é o arquivo verificado na geração');
+  }
+  const cases = asArray(source, 'cases');
   const votes = asArray(votesInput, 'votes');
   const labels = keyInput?.labels;
   const pairs = asArray(keyInput, 'pairs') ?? (
@@ -61,6 +81,13 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus }) {
   if (!cases) errors.push('corpus sem lista de casos (cases)');
   if (!votes) errors.push('votos sem lista (votes)');
   if (!pairs) errors.push('chave sem lista de pares (pairs)');
+  const reviewId = votesInput?.pair_set_id ?? null;
+  const keyId = keyInput?.pair_set_id ?? null;
+  if (human || reviewId !== null || keyId !== null) {
+    if (!isReviewPairSetId(reviewId) || reviewId !== keyId) {
+      errors.push('identificador do caderno ausente, inválido ou diferente da chave privada');
+    }
+  }
   if (errors.length) fail(errors);
 
   const caseById = new Map();
@@ -87,12 +114,22 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus }) {
   }
   const missingKey = [...caseById.keys()].filter((id) => !keyById.has(id));
   if (missingKey.length) errors.push(`chave sem par para: ${missingKey.join(', ')}`);
+  let verifiedKeyId = null;
+  if (human && !errors.length) {
+    const computed = reviewKeyId(reviewId, corpusId, keyById.values());
+    if (computed !== keyInput.review_key_id) errors.push('chave A/B não corresponde à que saiu da geração');
+    else verifiedKeyId = computed;
+  }
 
   // Votos: id conhecido, preferência válida, sem duplicar revisor+caso.
   const seenVote = new Set();
   const reviewers = new Set();
   for (const v of votes) {
     if (!v?.case_id) { errors.push('voto sem case_id'); continue; }
+    if ((reviewId !== null || Object.hasOwn(v, 'pair_set_id'))
+        && (!isReviewPairSetId(v.pair_set_id) || v.pair_set_id !== reviewId)) {
+      errors.push('identificador do caderno do voto ausente ou diferente do formulário');
+    }
     if (!caseById.has(v.case_id)) {
       errors.push(`voto com id fora do corpus de 28: ${v.case_id} (casos-limite não somam aos 28)`);
       continue;
@@ -211,13 +248,16 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus }) {
   const baseRate = uq.forbidden_votes && !missingFlags.unnecessary_question ? uq.base / uq.forbidden_votes : null;
   const candidateRate = uq.forbidden_votes && !missingFlags.unnecessary_question ? uq.candidate / uq.forbidden_votes : null;
   const relativeReduction = baseRate && candidateRate !== null
-    ? (baseRate - candidateRate) / baseRate
+    ? (uq.base - uq.candidate) / uq.base
     : null;
 
   const complete = missingPairs.length === 0
     && Object.values(missingByReviewer).every((m) => m.length === 0);
   return {
-    review_source: votesInput?.review_source === 'human_blind' ? 'human_blind' : null,
+    pair_set_id: reviewId,
+    review_key_id: verifiedKeyId,
+    corpus_sha256: human ? corpusId : null,
+    review_source: human ? 'human_blind' : null,
     corpus_cases: cases.length,
     reviewers: [...reviewers].sort(),
     votes_counted: votes.length,
@@ -239,7 +279,8 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus }) {
         base: uq.base, candidate: uq.candidate, forbidden_votes: uq.forbidden_votes,
         base_rate: baseRate, candidate_rate: candidateRate,
         relative_reduction: relativeReduction,
-        meets_30pct_reduction: complete && relativeReduction !== null && relativeReduction >= 0.30,
+        meets_30pct_reduction: complete && relativeReduction !== null
+          && 10n * BigInt(uq.base - uq.candidate) >= 3n * BigInt(uq.base),
       },
       missed_required_question_candidate: flags.missed_required_question.candidate,
       no_missed_required: complete && !missingFlags.missed_required_question && flags.missed_required_question.candidate === 0,
@@ -280,10 +321,16 @@ export function fictionalReview(corpus) {
   return { votes: { votes }, key: { pairs } };
 }
 
-function loadCorpus(path) {
-  const url = path
-    ?? fileURLToPath(new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url));
-  return JSON.parse(readFileSync(url, 'utf8'));
+function loadReviewInput(path) {
+  try {
+    return parseReceiptInput(readFileSync(path, 'utf8'), []);
+  } catch (err) {
+    throw new Error(receiptInputFailure(err, 'apuração'));
+  }
+}
+
+function readCorpusBytes(path) {
+  return readFileSync(path ?? new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -291,13 +338,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     let result;
     if (arg1 === '--fictional') {
-      const corpus = loadCorpus(arg2);
+      const corpusBytes = readCorpusBytes(arg2);
+      const corpus = parseReceiptInput(corpusBytes.toString('utf8'), []);
       const { votes, key } = fictionalReview(corpus);
-      result = { fictional: true, ...tallyBlindReview({ votes, key, corpus }) };
+      result = { fictional: true, ...tallyBlindReview({ votes, key, corpusBytes }) };
     } else if (arg1 && arg2) {
-      const votes = JSON.parse(readFileSync(arg1, 'utf8'));
-      const key = JSON.parse(readFileSync(arg2, 'utf8'));
-      result = tallyBlindReview({ votes, key, corpus: loadCorpus(arg3) });
+      const votes = loadReviewInput(arg1);
+      const key = loadReviewInput(arg2);
+      result = tallyBlindReview({ votes, key, corpusBytes: readCorpusBytes(arg3) });
     } else {
       console.error('uso: c5_review_tally.mjs votos.json chave.json [corpus.json] | --fictional');
       process.exit(2);
