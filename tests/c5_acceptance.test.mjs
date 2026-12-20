@@ -460,3 +460,25 @@ test('parecer rejeita vitória global ou cobertura que contradizem as categorias
     assert.equal(result.overall, 'reprovado');
   }
 });
+
+test('proveniência fictícia nos votos ou na chave não pode virar aceite humano', () => {
+  for (const mark of [
+    (ballots) => { ballots.fictional = true; },
+    (ballots) => { ballots.votes[0].fictional = true; },
+    (_ballots, key) => { key.fictional = true; },
+    (_ballots, key) => { key.run.fictional = true; },
+  ]) {
+    const input = passingShapeFixture();
+    const { votes, key } = fictionalReview(corpus);
+    const ballots = { review_source: 'human_blind', pair_set_id,
+      votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+    const privateKey = { ...key, pair_set_id, run: { corpus_sha256 },
+      review_key_id: input.generated.review_key_id };
+    mark(ballots, privateKey);
+    input.tally = tallyBlindReview({ votes: ballots, key: privateKey, corpusBytes });
+    assert.equal(input.tally.fictional, true);
+    assert.notEqual(input.tally.review_source, 'human_blind');
+    assert.equal(acceptanceVerdict(input).items.avaliacao_humana_cega.status, 'pendente');
+    assert.notEqual(acceptanceVerdict(input).overall, 'fechado');
+  }
+});

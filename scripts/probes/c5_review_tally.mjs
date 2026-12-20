@@ -96,6 +96,9 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   }
   const cases = asArray(source, 'cases');
   const votes = asArray(votesInput, 'votes');
+  // A declared mock stays mock even when a file also claims human review.
+  const fictional = votesInput?.fictional === true || keyInput?.fictional === true
+    || keyInput?.run?.fictional === true || votes?.some((vote) => vote?.fictional === true);
   const labels = keyInput?.labels;
   const pairs = asArray(keyInput, 'pairs') ?? (
     labels && typeof labels === 'object' && !Array.isArray(labels)
@@ -277,7 +280,8 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     pair_set_id: reviewId,
     review_key_id: verifiedKeyId,
     corpus_sha256: human ? corpusId : null,
-    review_source: human ? 'human_blind' : null,
+    review_source: human && !fictional ? 'human_blind' : null,
+    ...(fictional ? { fictional: true } : {}),
     corpus_cases: cases.length,
     reviewers: [...reviewers].sort(),
     votes_counted: votes.length,
