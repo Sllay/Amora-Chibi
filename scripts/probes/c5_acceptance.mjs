@@ -238,7 +238,9 @@ function regressionCoverage(coverage, critical) {
 export function acceptanceVerdict(input = {}) {
   const { control, batch_cost: batch, generated, tally, regression, measurements } = input ?? {};
   const fictionalRun = input?.fictional === true;
-  const realPairs = !fictionalRun && !generated?.fictional
+  const fictionalGeneration = generated?.fictional === true || generated?.run?.fictional === true;
+  const invalidPairProvenance = [input, control, batch, generated, generated?.run].some(invalidFictionalMarker);
+  const realPairs = !fictionalRun && !fictionalGeneration && !invalidPairProvenance
     && generated?.run?.transport === 'inferway_live'
     && generated?.run?.model === MODEL
     && generated?.base?.n === 28 && generated?.candidate?.n === 28;
@@ -285,7 +287,8 @@ export function acceptanceVerdict(input = {}) {
   else items.custo_explicito = item(PASS, 'custo zero explícito conciliado para os recibos da geração');
 
   // 28 pares reais: controle liberado + 28 iniciais em cada braço.
-  if (fictionalRun || control?.fictional || batch?.fictional || generated?.fictional) items.pares_reais_28 = fictionalNote('controle/lote');
+  if (invalidPairProvenance) items.pares_reais_28 = item(FAIL, 'marca fictional de controle, lote ou geração precisa ser booleana');
+  else if (fictionalRun || control?.fictional || batch?.fictional || fictionalGeneration) items.pares_reais_28 = fictionalNote('controle/lote');
   else if (!control || !batch) {
     items.pares_reais_28 = item(PENDING, 'aguardando controle e/ou lote real dos 28 pares');
   } else if (control.released === false || !completeBatch(batch)
@@ -345,7 +348,9 @@ export function acceptanceVerdict(input = {}) {
   const currentRevisions = [generated?.base?.revision, generated?.candidate?.revision];
   const critical = regression?.critical_regressions;
   const coverage = regressionCoverage(regression?.coverage, critical);
-  if (fictionalRun || regression?.fictional) items.nenhuma_regressao_critica = fictionalNote('regression');
+  if (invalidFictionalMarker(regression)) {
+    items.nenhuma_regressao_critica = item(FAIL, 'marca fictional da regressão precisa ser booleana');
+  } else if (fictionalRun || regression?.fictional) items.nenhuma_regressao_critica = fictionalNote('regression');
   else if (!Number.isSafeInteger(critical) || critical < 0) {
     items.nenhuma_regressao_critica = item(PENDING, 'sem resumo de regressão crítica');
   } else if (!realPairs || [...regressionRevisions, ...currentRevisions].some((revision) => revision == null)) {

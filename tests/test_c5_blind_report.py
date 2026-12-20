@@ -293,3 +293,12 @@ def test_exact_matching_answers_are_bound_to_the_private_key():
                            input=json.dumps({**private, "corpus_sha256": sha256(raw).hexdigest()}),
                            text=True, capture_output=True)
     assert value.stdout.strip() == private["review_key_id"]
+
+
+@pytest.mark.parametrize(("location", "marker"), [("root", 0), ("run", None), ("run", "false")])
+def test_comparison_does_not_discard_malformed_provenance(location, marker):
+    base, candidate = fixture("base"), fixture("candidata")
+    target = candidate if location == "root" else candidate["run"]
+    target["fictional"] = marker
+    with pytest.raises(ValueError, match="fictional"):
+        report.comparison(base, candidate)

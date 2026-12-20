@@ -33,6 +33,9 @@ pergunta necessária, recall/correção, perspectiva).
   e `critical_regressions`. O total crítico deve bater com a soma das quatro
   frentes. Uma frente ausente ou sem execução não comprova zero.
 - Avaliação humana cega de naturalidade por esta rúbrica.
+- Quando presente, `fictional` deve ser booleano nos artefatos. Uma geração
+  marcada como fictícia no relatório ou nos metadados da execução (`run`)
+  não comprova pares reais, mesmo que o transporte declarado seja `inferway_live`.
 
 Casos `question_expected=optional` não contam nem a favor nem contra na métrica
 de perguntas; entram só na naturalidade.

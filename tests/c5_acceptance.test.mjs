@@ -610,3 +610,20 @@ test('zero regressões só aprova com execução confirmada nas quatro frentes d
   check((r) => { r.coverage.restart.critical_regressions = 4; }, 'falhou');
   check(() => {}, 'passou');
 });
+
+test('parecer preserva a origem fictícia da geração e não interpreta marca inválida como evidência real', () => {
+  const withFictionalRun = passingShapeFixture();
+  withFictionalRun.generated.run.fictional = true;
+  const simulated = acceptanceVerdict(withFictionalRun);
+  assert.equal(simulated.items.pares_reais_28.status, 'pendente');
+  assert.equal(simulated.overall, 'pendente');
+
+  for (const select of [input => input, input => input.control, input => input.batch_cost,
+    input => input.generated, input => input.generated.run, input => input.regression]) {
+    for (const marker of [false, 0, null, 'false']) {
+      const input = passingShapeFixture();
+      select(input).fictional = marker;
+      assert.equal(acceptanceVerdict(input).overall, marker === false ? 'fechado' : 'reprovado');
+    }
+  }
+});

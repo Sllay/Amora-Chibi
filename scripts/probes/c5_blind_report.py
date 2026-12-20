@@ -147,6 +147,9 @@ def batch_receipt_set_id(arm, rows):
 
 
 def comparison(base, candidate, *, random=None, corpus_bytes=None):
+    provenance = [source for report in (base, candidate) for source in (report, report["run"])]
+    if any("fictional" in source and type(source["fictional"]) is not bool for source in provenance):
+        raise ValueError("fictional must be a JSON boolean")
     fields = ("model", "transport", "concurrency", "delivery_boundary")
     a, b = ({k: report["run"].get(k) for k in fields} for report in (base, candidate))
     if a != b or not all(a.values()):
@@ -170,10 +173,7 @@ def comparison(base, candidate, *, random=None, corpus_bytes=None):
         pairs.append({"id": key, "input": left[key]["input"], "A": texts[0][1], "B": texts[1][1]})
         reveal[key] = {"A": texts[0][0], "B": texts[1][0]}
     private = {"run": a, "base": _metrics(left), "candidate": _metrics(right), "labels": reveal}
-    if revisions is None or any(
-        run.get("fictional") is True or run["run"].get("fictional") is True
-        for run in (base, candidate)
-    ):
+    if revisions is None or any(source.get("fictional") is True for source in provenance):
         private["fictional"] = True
     if revisions is not None:
         if corpus_bytes is None:
