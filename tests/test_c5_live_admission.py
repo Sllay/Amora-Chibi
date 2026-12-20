@@ -60,7 +60,7 @@ def test_whole_batch_consumes_offline_verdict_without_node_in_runtime(tmp_path, 
     corpus = {"cases": [{"id": f"case-{i:02}"} for i in range(28)]}
     rec = [{"case_id": "case-00", "revision": rev, "request_id": f"offline-sample-{rev}",
             "model": EXPECTED_MODEL, "status": 200, "cost_signal": 0}
-           for rev in ("540c8b8", "b8ba517")]
+           for rev in ("540c8b8", "313ea9d")]
     path = tmp_path / "verdict.json"
     root = Path(__file__).parents[1]
     result = subprocess.run(["node", str(root / "scripts/probes/c5_control_receipts.mjs"), "-"],
@@ -69,20 +69,20 @@ def test_whole_batch_consumes_offline_verdict_without_node_in_runtime(tmp_path, 
     verdict = json.loads(result.stdout)
     path.write_text(json.dumps(verdict))
     monkeypatch.setenv("PATH", str(tmp_path))  # App has no Node on PATH.
-    require_control_verdict(path, corpus, "b8ba517")
+    require_control_verdict(path, corpus, "313ea9d")
     with pytest.raises(ValueError, match="not admitted"):
         require_control_verdict(path, corpus, "fffffff")
     path.write_text(json.dumps({"fictional": True, **verdict}))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "b8ba517")
+        require_control_verdict(path, corpus, "313ea9d")
     verdict["summary"]["cost_zero_explicit"] = False
     path.write_text(json.dumps(verdict))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "b8ba517")
+        require_control_verdict(path, corpus, "313ea9d")
     del verdict["summary"]
     path.write_text(json.dumps(verdict))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "b8ba517")
+        require_control_verdict(path, corpus, "313ea9d")
 
 
 def test_live_outbox_wait_accepts_response_after_offline_window(monkeypatch):
@@ -343,7 +343,9 @@ def test_executor_marks_the_exact_corpus_bytes_it_read_without_network(tmp_path,
                        "--case", first_case["id"], "--attested-test-binding", "--revision", "540c8b8"])
     probe.main()
     assert captured == [first_case]
-    assert json.loads(out.read_text())["run"]["corpus_sha256"] == sha256(raw).hexdigest()
+    run_meta = json.loads(out.read_text())["run"]
+    assert run_meta["corpus_sha256"] == sha256(raw).hexdigest()
+    assert run_meta["revision"] == "540c8b86e8daf01faae0259b373736c3611da2b3"
 
 
 @pytest.mark.parametrize(("cost_members", "usage", "header", "expected"), [
@@ -475,3 +477,38 @@ def test_live_probe_rejects_modified_corpus_even_when_all_28_ids_match(tmp_path,
     assert stopped.value.code == 2
     assert "approved corpus" in capsys.readouterr().err
     assert not calls and not out.exists()
+
+
+@pytest.mark.parametrize("revisions", [
+    ["540c8b8", "aaaaaaa"],
+    ["540c8b8", "540c8b86e8daf01faae0259b373736c3611da2b3"],
+    ["bbbbbbb", "313ea9d"],
+])
+def test_admission_rejects_control_verdict_for_a_different_revision_pair(tmp_path, revisions):
+    import json
+    from c5_dm_live import require_control_verdict
+
+    corpus = {"cases": [{"id": "casual-01"}]}
+    verdict = tmp_path / "control.json"
+    verdict.write_text(json.dumps({
+        "released": True, "reasons": [],
+        "summary": {
+            "revisions": revisions, "model": EXPECTED_MODEL, "control_receipts": 2,
+            "expected_pairs": 28, "expected_initial_calls": 56, "max_rewrites": 28,
+            "cost_zero_explicit": True, "control_case_id": "casual-01",
+        },
+    }), encoding="utf-8")
+    current_revision = "313ea9d" if revisions[1] == "313ea9d" else "540c8b8"
+    with pytest.raises(ValueError, match="not admitted"):
+        require_control_verdict(verdict, corpus, current_revision)
+
+
+def test_live_approved_revision_constants_match_the_offline_package_recipe():
+    import re
+    from c5_dm_live import APPROVED_REVISIONS, canonical_revision
+
+    script = (Path(__file__).parents[1] / "scripts/probes/c5_pack_runtime.sh").read_text()
+    assert set(re.findall(r"^(?:base|candidate)=([0-9a-f]{40})$", script, re.M)) == APPROVED_REVISIONS
+    assert {canonical_revision(revision[:7]) for revision in APPROVED_REVISIONS} == APPROVED_REVISIONS
+    with pytest.raises(ValueError):
+        canonical_revision("fffffff")

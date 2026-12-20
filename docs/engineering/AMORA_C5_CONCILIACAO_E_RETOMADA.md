@@ -255,10 +255,15 @@ Falta de identificador deixa a avaliação pendente.
 
 O executor rejeita um parecer que tenha chaves duplicadas, razões de
 reprovação ou marca fictícia inválida, mesmo se houver `released: true`
-e zero explícito no resumo. O pacote local anterior foi preservado; o
-pacote fixado no lançador passa a usar os probes de `be3875cbaf15cfd6dc4e1bbd0e3c7a33f205f530`,
-SHA-256 `30b5bf800714ad68e02d97986c02809d04e7abe1c4500ef8b54e730ca56d24d7`. A conferência local parou
-no interpretador inerte, sem iniciar o executor nem enviar nada ao app.
+e zero explícito no resumo. O executor só aceita o par de revisões
+aprovado no pacote: `540c8b8` e `313ea9d`. Um parecer com outro commit
+ou duas grafias do mesmo commit não admite lote. Abreviações inequívocas
+deste par são registradas como SHA completo.
+
+O pacote atual fixa os probes de `e70e789fbb627801122c73534bffd95ed109c409`,
+SHA-256 `35f28bbeba3994cdfd566df311caeb05d5983beccb46e1c0b0ce5333f711e283`.
+A conferência parou no interpretador inerte, sem iniciar o executor ou
+enviar nada ao app. Pacotes locais anteriores foram preservados.
 
 ### Entrada local sanitizada (não é um formato oficial da Inferway)
 

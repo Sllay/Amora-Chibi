@@ -24,6 +24,10 @@ EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
 ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
 TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
 APPROVED_CORPUS_SHA256 = "50f551f5716d3ad034f24e010d28f6a8391fc42952002940467492576beef5b7"
+APPROVED_REVISIONS = frozenset({
+    "540c8b86e8daf01faae0259b373736c3611da2b3",
+    "313ea9d1b9e0f58685a0037190285f4dd18752d6",
+})
 _ALLOWED_HTTP = ContextVar("allowed_inferway_egress", default=False)
 
 
@@ -188,6 +192,15 @@ def unique_json_fields(pairs):
     return fields
 
 
+def canonical_revision(revision):
+    if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{7,40}", revision):
+        raise ValueError("invalid C5 revision")
+    matches = [approved for approved in APPROVED_REVISIONS if approved.startswith(revision)]
+    if len(matches) != 1:
+        raise ValueError("C5 revision is not one of the approved commits")
+    return matches[0]
+
+
 def require_control_verdict(verdict_file, corpus, revision):
     """Consume only the verdict produced by the offline receipt reconciler."""
     try:
@@ -198,9 +211,9 @@ def require_control_verdict(verdict_file, corpus, revision):
         summary = verdict["summary"]
         revisions = summary["revisions"]
         if (not isinstance(revisions, list) or len(revisions) != 2
-                or not all(isinstance(r, str) and re.fullmatch(r"[a-f0-9]{7,40}", r) for r in revisions)
-                or len(set(revisions)) != 2 or revision not in revisions):
+                or {canonical_revision(r) for r in revisions} != APPROVED_REVISIONS):
             raise ValueError
+        canonical_revision(revision)
         if (summary["model"] != EXPECTED_MODEL or summary["control_receipts"] != 2
                 or summary["expected_pairs"] != 28 or summary["expected_initial_calls"] != 56
                 or summary["max_rewrites"] != 28 or summary["cost_zero_explicit"] is not True
@@ -224,8 +237,10 @@ def main():
         p.error("restored, verified zero-spend test binding required before network")
     if (a.case is None) == (a.control_verdict is None):
         p.error("run either a single control case or the full corpus after confirming both receipts")
-    if not re.fullmatch(r"[a-f0-9]{7,40}", a.revision):
-        p.error("--revision must be a Git commit ID")
+    try:
+        a.revision = canonical_revision(a.revision)
+    except ValueError:
+        p.error("--revision must match one of the two approved C5 commits before network")
     if a.out.exists():
         p.error("refusing to overwrite a result")
     try:
