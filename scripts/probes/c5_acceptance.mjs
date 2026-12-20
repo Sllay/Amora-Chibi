@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 import { isReviewPairSetId } from './c5_review_identity.mjs';
-import { DIMENSIONS } from './c5_review_tally.mjs';
+import { canonicalReviewerId, DIMENSIONS } from './c5_review_tally.mjs';
 
 const PASS = 'passou';
 const FAIL = 'falhou';
@@ -115,7 +115,7 @@ function voteTotalsMatch(tally) {
   const missing = tally.missing_by_reviewer;
   const totals = VOTE_OUTCOMES.map((field) => tally.totals?.[field]);
   return Array.isArray(reviewers) && reviewers.length > 0
-    && reviewers.every((reviewer) => typeof reviewer === 'string' && reviewer.trim().length > 0)
+    && reviewers.every((reviewer) => typeof reviewer === 'string' && canonicalReviewerId(reviewer) === reviewer)
     && new Set(reviewers).size === reviewers.length
     && emptyList(tally.missing_pairs) && missing && typeof missing === 'object' && !Array.isArray(missing)
     && Object.keys(missing).length === reviewers.length

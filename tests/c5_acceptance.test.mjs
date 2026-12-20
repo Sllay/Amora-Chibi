@@ -514,3 +514,25 @@ test('média por categoria precisa ser realizável com notas inteiras dos votos 
   assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
   assert.equal(result.overall, 'reprovado');
 });
+
+test('parecer não conta a mesma pessoa duas vezes por variação do pseudônimo no resumo', () => {
+  const input = passingShapeFixture();
+  const { votes, key } = fictionalReview(corpus);
+  const human = votes.votes.map((vote) => ({ ...vote, pair_set_id, reviewer: 'revisão-1' }));
+  input.tally = tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id,
+      votes: [...human, ...human.map((vote) => ({ ...vote, reviewer: 'revisão-2' }))] },
+    key: { ...key, pair_set_id, run: { corpus_sha256 },
+      review_key_id: input.generated.review_key_id },
+    corpusBytes,
+  });
+  assert.equal(acceptanceVerdict(input).overall, 'fechado');
+  assert.equal(input.tally.votes_counted, 56);
+  const duplicate = '  REVISÃO-1  '.normalize('NFD');
+  input.tally.reviewers[1] = duplicate;
+  delete input.tally.missing_by_reviewer['revisão-2'];
+  input.tally.missing_by_reviewer[duplicate] = [];
+  const result = acceptanceVerdict(input);
+  assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+  assert.equal(result.overall, 'reprovado');
+});

@@ -51,10 +51,13 @@ function asArray(input, field) {
   return null;
 }
 
-function reviewerId(value, human) {
-  if (!human) return value ?? 'anonimo';
+export function canonicalReviewerId(value) {
   if (typeof value !== 'string' || !value.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(value)) return null;
   return value.trim().toLowerCase().normalize('NFC') || null;
+}
+
+function reviewerId(value, human) {
+  return human ? canonicalReviewerId(value) : value ?? 'anonimo';
 }
 
 function scoreSummary() {
