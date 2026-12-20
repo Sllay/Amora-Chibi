@@ -72,6 +72,47 @@ resposta, outras requisições, saldo da conta ou identificadores pro chat.
    `c5_review_tally.mjs` e verificar o aceite com `c5_acceptance.mjs`.
    Nenhum desses pareceres autoriza merge ou deploy.
 
+### Do lote conciliado ao parecer
+
+Na raiz do checkout, depois de conciliar os recibos do lote, use os dois
+relatórios dessa mesma geração. Separe os arquivos destinados ao revisor dos
+privados e escolha nomes novos para a tentativa:
+
+```sh
+python scripts/probes/c5_blind_report.py base.json candidata.json pares.json privado.json
+node scripts/probes/c5_review_packet.mjs pares.json > caderno.md
+```
+
+Envie só `caderno.md` e seu formulário. O revisor preenche o formulário
+sem chave nem métricas. Ao reunir os votos humanos reais em `votos.json`,
+registre `review_source: "human_blind"` no envelope; preserve
+`pair_set_id` no envelope e em cada linha, e qualquer marca de
+simulação. Não marque um ensaio como revisão humana.
+
+```sh
+node scripts/probes/c5_review_tally.mjs votos.json privado.json > apuracao.json
+node scripts/probes/c5_acceptance.mjs resumos.json > parecer.json
+```
+
+Em `resumos.json`, reúna os objetos `control` (conciliação dos dois
+recibos), `batch_cost` (conciliação do lote), `generated` (de
+`privado.json`), `tally` (de `apuracao.json`) e `regression` (da
+[rodada offline nas mesmas revisões](AMORA_C5_REGRESSAO_OFFLINE.md)).
+`measurements` é opcional. Preserve o arquivo privado fora do caderno.
+Código de saída 1 do parecer não autoriza novo disparo: consulte o JSON
+para distinguir pendência de reprovação.
+
+**Ensaio integral offline, 20/12/2026.** No Core base `540c8b8` e
+candidato `313ea9d`, os 28 casos por braço chegaram ao ACK local com
+transporte falso (56/56). O comparador gerou 28 pares; o caderno e o
+formulário conservaram a marca de simulação. A apuração consumiu 28 votos
+de ensaio, todos empatados, com o mesmo ID do caderno e sem classificá-los
+como revisão humana. Os CLIs de recibos fictícios devolveram
+`released:false` e `reconciled:false`. Reunidos os resumos, o parecer
+devolveu `pendente` e não autorizou merge/deploy. Foi um teste dos
+arquivos e comandos, não da qualidade das respostas, da cobrança
+histórica ou do serviço real.
+
 ## Ensaio offline e reprodução do pacote
 
 Dez fichas sintéticas exercitadas com valores decimais exatos: zero
