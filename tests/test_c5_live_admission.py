@@ -325,9 +325,9 @@ def test_executor_marks_the_exact_corpus_bytes_it_read_without_network(tmp_path,
     import c5_dm_live as probe
 
     corpus = tmp_path / "corpus.json"
-    raw = b'\n  {"corpus":"c5_blind","cases":' + json.dumps(
-        [{"id": f"fixture-{i:02}"} for i in range(28)]
-    ).encode() + b'}\n'
+    raw = (Path(__file__).parent / "fixtures/c5_blind/corpus.json").read_bytes()
+    approved_cases = json.loads(raw)["cases"]
+    first_case = approved_cases[0]
     corpus.write_bytes(raw)
     out = tmp_path / "result.json"
     captured = []
@@ -340,9 +340,9 @@ def test_executor_marks_the_exact_corpus_bytes_it_read_without_network(tmp_path,
     monkeypatch.setattr(probe.sys, "addaudithook", lambda hook: None)
     monkeypatch.setattr(probe.os, "environ", {probe.TEST_BINDING: "fictional"})
     monkeypatch.setattr(probe.sys, "argv", ["c5_dm_live.py", str(corpus), str(out),
-                       "--case", "fixture-00", "--attested-test-binding", "--revision", "540c8b8"])
+                       "--case", first_case["id"], "--attested-test-binding", "--revision", "540c8b8"])
     probe.main()
-    assert captured == [{"id": "fixture-00"}]
+    assert captured == [first_case]
     assert json.loads(out.read_text())["run"]["corpus_sha256"] == sha256(raw).hexdigest()
 
 
@@ -430,3 +430,48 @@ def test_admitted_batch_stops_on_missing_or_repeated_request_id(tmp_path, monkey
     assert failed["private_receipts"][1]["request_id"] == (
         "fixture-first" if request_id == "fixture-first" else None
     )
+
+
+@pytest.mark.parametrize("mode", ["control", "batch"])
+def test_live_probe_rejects_modified_corpus_even_when_all_28_ids_match(tmp_path, monkeypatch, capsys, mode):
+    import json
+    import c5_dm_live as probe
+
+    original = Path(__file__).parent / "fixtures/c5_blind/corpus.json"
+    corpus = json.loads(original.read_text(encoding="utf-8"))
+    corpus["cases"][0]["user_message"] += " Alteração fictícia fora do corpus aprovado."
+    altered = tmp_path / "different-corpus.json"
+    altered.write_text(json.dumps(corpus, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "result.json"
+    calls = []
+
+    async def fixture_execute(_args, cases):
+        calls.extend(cases)
+        return {"run": {"transport": "fake"}, "private_receipts": []}
+
+    monkeypatch.setattr(probe, "execute", fixture_execute)
+    monkeypatch.setattr(probe.sys, "addaudithook", lambda hook: None)
+    monkeypatch.setattr(probe.os, "environ", {probe.TEST_BINDING: "fictional"})
+    first_id = corpus["cases"][0]["id"]
+    if mode == "control":
+        mode_args = ["--case", first_id]
+    else:
+        verdict = tmp_path / "control.json"
+        verdict.write_text(json.dumps({
+            "released": True, "reasons": [],
+            "summary": {
+                "revisions": ["540c8b8", "313ea9d"], "model": EXPECTED_MODEL,
+                "control_receipts": 2, "expected_pairs": 28, "expected_initial_calls": 56,
+                "max_rewrites": 28, "cost_zero_explicit": True, "control_case_id": first_id,
+            },
+        }), encoding="utf-8")
+        mode_args = ["--control-verdict", str(verdict)]
+
+    monkeypatch.setattr(probe.sys, "argv", [
+        "c5_dm_live.py", str(altered), str(out), "--attested-test-binding", "--revision", "540c8b8", *mode_args,
+    ])
+    with pytest.raises(SystemExit) as stopped:
+        probe.main()
+    assert stopped.value.code == 2
+    assert "approved corpus" in capsys.readouterr().err
+    assert not calls and not out.exists()

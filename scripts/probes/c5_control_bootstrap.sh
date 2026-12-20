@@ -5,8 +5,8 @@ umask 077
 ARCHIVE=/data/c5-control-runtime-v2.tar.gz
 BASE=540c8b86e8daf01faae0259b373736c3611da2b3
 CANDIDATE=313ea9d1b9e0f58685a0037190285f4dd18752d6
-PROBE=11ca39eba6b046727bad9dd2a47faec3746989bf
-PACKAGE_SHA=fc54c86c650330323919488e86cb586cadc20ba830179887c99f4ddfdcb678cf
+PROBE=10cc9f149d6c0a7a064a67ab5be2576962b1cfdb
+PACKAGE_SHA=4dd57aabf2c0db1af1bb7fa3664643f354d403723129e38e9fe9488d619bb21b
 ROOT=/data/c5-control-run-20261219-v2
 finish() { printf 'C5_CONTROL_%s\n' "$1"; sleep 180; exit 0; }
 if ! mkdir "$ROOT" 2>/dev/null; then

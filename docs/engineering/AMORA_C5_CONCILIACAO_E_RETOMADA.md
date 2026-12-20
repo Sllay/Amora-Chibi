@@ -205,6 +205,15 @@ O executor registra `corpus_sha256` dos bytes efetivamente lidos em
 cada braço. Em relatórios reais, ambos os registros têm de corresponder
 ao arquivo exato usado na comparação. Falta ou divergência na impressão
 do corpus impede gerar o caderno, mesmo com mensagens e revisões iguais.
+O executor também fixa o SHA-256 do corpus oficial antes de iniciar
+controle ou lote. Ter a marca `c5_blind` e os mesmos 28 IDs não basta:
+uma mensagem, contexto ou outro byte diferente é recusado antes de
+qualquer chamada. Alteração autorizada do corpus exige atualizar o
+valor fixado e conferir o pacote correspondente.
+O pacote local atualizado fixa o probe `10cc9f149d6c0a7a064a67ab5be2576962b1cfdb`
+e o SHA-256 `4dd57aabf2c0db1af1bb7fa3664643f354d403723129e38e9fe9488d619bb21b`.
+O manifesto e os bytes foram conferidos com interpretador inerte; o
+pacote anterior foi preservado, sem upload ou execução remota.
 Na apuração humana, o mesmo SHA-256 do corpus completo precisa constar
 na chave privada e bater com os bytes do arquivo efetivamente lido
 pelo apurador. Isso inclui critérios que não aparecem no caderno,

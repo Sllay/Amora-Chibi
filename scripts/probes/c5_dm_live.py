@@ -23,6 +23,7 @@ from c5_dm_offline import LiveDeliveryError, run
 EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
 ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
 TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
+APPROVED_CORPUS_SHA256 = "50f551f5716d3ad034f24e010d28f6a8391fc42952002940467492576beef5b7"
 _ALLOWED_HTTP = ContextVar("allowed_inferway_egress", default=False)
 
 
@@ -227,7 +228,13 @@ def main():
         p.error("--revision must be a Git commit ID")
     if a.out.exists():
         p.error("refusing to overwrite a result")
-    corpus_bytes = a.corpus.read_bytes()
+    try:
+        corpus_bytes = a.corpus.read_bytes()
+    except OSError:
+        p.error("unable to read the approved corpus")
+    corpus_id = sha256(corpus_bytes).hexdigest()
+    if corpus_id != APPROVED_CORPUS_SHA256:
+        p.error("approved corpus does not match the pinned C5 fixture; no network")
     corpus = json.loads(corpus_bytes.decode("utf-8"))
     cases = corpus["cases"]
     if corpus.get("corpus") != "c5_blind" or len(cases) != 28:
@@ -250,7 +257,7 @@ def main():
     sys.addaudithook(network_guard)
     result = asyncio.run(execute(a, cases))
     result["run"]["revision"] = a.revision
-    result["run"]["corpus_sha256"] = sha256(corpus_bytes).hexdigest()
+    result["run"]["corpus_sha256"] = corpus_id
     for receipt in result["private_receipts"]:
         receipt["revision"] = a.revision
     with a.out.open("x", encoding="utf-8") as stream:
