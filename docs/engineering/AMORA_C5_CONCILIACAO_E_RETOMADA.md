@@ -260,8 +260,8 @@ aprovado no pacote: `540c8b8` e `313ea9d`. Um parecer com outro commit
 ou duas grafias do mesmo commit não admite lote. Abreviações inequívocas
 deste par são registradas como SHA completo.
 
-O pacote atual fixa os probes de `8b40ff53c1df4b206684df523082c42e94800ead`,
-SHA-256 `319dcb367fa60edf392dd25b8795f2e7930cbaed9be157b6252f32472dd6ac3d`.
+O pacote atual fixa os probes de `661f2feeb5138167dcc8266780e3e1fe206d2bb2`,
+SHA-256 `24ed5ddd163438fcd67aa06f8b75adb6aaa785ae43cc59d1177cfa37ea6c6b29`.
 A conferência parou no interpretador inerte, sem iniciar o executor ou
 enviar nada ao app. Pacotes locais anteriores foram preservados.
 
@@ -350,6 +350,11 @@ admitida. Um caso estranho, inicial duplicada, fase fora da ordem ou
 terceira chamada para o mesmo caso para antes do HTTP, mesmo com
 otimizações do Python e saldo no teto global. Só tentativas que chegaram
 ao transporte e seus recibos parciais ficam no arquivo de falha.
+O ensaio também bloqueia o marcador e o texto fictício de memória
+retida antes do provedor e antes do ACK local, inclusive com
+`PYTHONOPTIMIZE=1`. O ACK precisa ser executado de fato e deixar o
+item como enviado; as verificações e a chamada não dependem de
+`assert`. Isso valida o ensaio isolado, não uma entrega real.
 
 Pacote local atualizado para os probes de `11ca39eba6b046727bad9dd2a47faec3746989bf`,
 SHA-256 `fc54c86c650330323919488e86cb586cadc20ba830179887c99f4ddfdcb678cf`. O manifesto e o

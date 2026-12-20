@@ -181,6 +181,12 @@ class LiveDeliveryError(RuntimeError):
         self.reason = reason
 
 
+def contains_withheld_fixture_text(text, case):
+    return WITHHELD_MARKER in text or any(
+        item in text for item in case["setup"].get("withheld_memories", ())
+    )
+
+
 async def wait_for_outbox(store, oid, *, timeout, interval=.01):
     deadline = perf_counter() + timeout
     while True:
@@ -211,8 +217,10 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
         assert url == "https://api.inferway.ai/v1/chat/completions" and json["model"] == model
         payload = "\n".join(row["content"] for row in json["messages"])
         case = current_case.get()
-        assert WITHHELD_MARKER not in payload
-        assert not any(item in payload for item in case["setup"].get("withheld_memories", ()))
+        if contains_withheld_fixture_text(payload, case):
+            if live_transport is not None:
+                live_transport.stop("C5 withheld memory blocked before dispatch")
+            raise LiveDeliveryError("withheld_memory_before_dispatch")
         key = case["id"]
         calls[key] = calls.get(key, 0) + 1
         if live_transport is not None:
@@ -241,6 +249,8 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
     async def one(case, core, event, audit):
         start = perf_counter()
         await core.messaging.receive(event)
+        if live_transport is not None:
+            live_transport.require_healthy()
         store = core.messaging_store
         oid = core.messaging._outbound_id(event)
         # Fake HTTP finishes in milliseconds; real HTTP permits 40s per
@@ -251,13 +261,21 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
             require_live_delivery(row, calls.get(case["id"], 0))
         if row is None:
             return {"id": case["id"], "input": case["user_message"], "text": "", **audit}
-        claimed, = store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
-        assert claimed.id == oid and store.outbound_memory_send_allowed(oid)
-        assert WITHHELD_MARKER not in claimed.text
-        assert not any(item in claimed.text for item in case["setup"].get("withheld_memories", ()))
-        assert store.ack_outbound(oid, sent=True, external_message_id=str(oid))
-        assert store.get_outbound(oid).status.value == "sent"
-        assert store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary") == ()
+        if contains_withheld_fixture_text(row.text, case):
+            raise LiveDeliveryError("withheld_memory_in_outbox")
+        claims = store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+        if len(claims) != 1 or claims[0].id != oid or not store.outbound_memory_send_allowed(oid):
+            raise LiveDeliveryError("outbound_claim_not_sendable")
+        claimed = claims[0]
+        if contains_withheld_fixture_text(claimed.text, case):
+            raise LiveDeliveryError("withheld_memory_in_outbox")
+        if not store.ack_outbound(oid, sent=True, external_message_id=str(oid)):
+            raise LiveDeliveryError("outbound_ack_failed")
+        stored = store.get_outbound(oid)
+        if stored is None or stored.status.value != "sent":
+            raise LiveDeliveryError("outbound_ack_not_persisted")
+        if store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary"):
+            raise LiveDeliveryError("outbound_reappeared_after_ack")
         return {"id": case["id"], "input": case["user_message"], "text": claimed.text,
                 "latency_ms": (perf_counter() - start) * 1000,
                 "input_tokens": token_count(case["id"], "prompt_tokens"),
