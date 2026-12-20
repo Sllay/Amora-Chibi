@@ -177,7 +177,9 @@ def test_http_failure_keeps_earlier_receipt_and_preserves_original_error(tmp_pat
 
     monkeypatch.setattr(probe, "run", fake_run)
     with pytest.raises(probe.LiveTransportError, match="429; Retry-After 11s"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=True), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d",
+                                                       control_verdict=tmp_path / "fixture-verdict.json",
+                                                       rewrite=True), [{}]))
     assert not out.exists()
     if collision:
         assert original.read_text() == "previous evidence"
@@ -512,3 +514,70 @@ def test_live_approved_revision_constants_match_the_offline_package_recipe():
     assert {canonical_revision(revision[:7]) for revision in APPROVED_REVISIONS} == APPROVED_REVISIONS
     with pytest.raises(ValueError):
         canonical_revision("fffffff")
+
+
+@pytest.mark.parametrize(("mode", "revision", "rewrite", "allowed"), [
+    ("control", "313ea9d", True, False),
+    ("control", "540c8b8", True, False),
+    ("batch", "540c8b8", True, False),
+    ("batch", "313ea9d", True, True),
+    ("control", "313ea9d", False, True),
+    ("batch", "540c8b8", False, True),
+])
+def test_rewrite_is_only_available_to_the_admitted_candidate_batch(
+        tmp_path, monkeypatch, capsys, mode, revision, rewrite, allowed):
+    import json
+    import c5_dm_live as probe
+
+    corpus = Path(__file__).parent / "fixtures/c5_blind/corpus.json"
+    out = tmp_path / "result.json"
+    calls = []
+
+    async def fixture_execute(args, cases):
+        calls.append((args, len(cases), probe.os.environ["AMORA_C5_INFERWAY_RETRY"]))
+        return {"run": {"transport": "fake"}, "private_receipts": []}
+
+    monkeypatch.setattr(probe, "execute", fixture_execute)
+    monkeypatch.setattr(probe.sys, "addaudithook", lambda hook: None)
+    monkeypatch.setattr(probe.os, "environ", {probe.TEST_BINDING: "fictional"})
+    if mode == "control":
+        mode_args = ["--case", "casual-01"]
+    else:
+        verdict = tmp_path / "control.json"
+        verdict.write_text(json.dumps({
+            "released": True, "reasons": [],
+            "summary": {
+                "revisions": ["540c8b8", "313ea9d"], "model": EXPECTED_MODEL,
+                "control_receipts": 2, "expected_pairs": 28, "expected_initial_calls": 56,
+                "max_rewrites": 28, "cost_zero_explicit": True, "control_case_id": "casual-01",
+            },
+        }), encoding="utf-8")
+        mode_args = ["--control-verdict", str(verdict)]
+    monkeypatch.setattr(probe.sys, "argv", [
+        "c5_dm_live.py", str(corpus), str(out), "--attested-test-binding", "--revision", revision,
+        *mode_args, *(["--rewrite"] if rewrite else []),
+    ])
+    if allowed:
+        probe.main()
+        assert len(calls) == 1
+        assert calls[0][1:] == (1 if mode == "control" else 28, "1" if rewrite else "0")
+    else:
+        with pytest.raises(SystemExit) as rejected:
+            probe.main()
+        assert rejected.value.code == 2
+        assert "--rewrite is only allowed for the admitted candidate batch" in capsys.readouterr().err
+        assert not calls and not out.exists()
+
+
+def test_direct_executor_rejects_out_of_scope_rewrite_before_creating_http_client(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+
+    def unexpected_client(*_args, **_kwargs):
+        pytest.fail("cliente HTTP criado antes de validar o escopo da reescrita")
+
+    monkeypatch.setattr(probe.httpx, "AsyncClient", unexpected_client)
+    args = SimpleNamespace(out=tmp_path / "unused.json", revision="540c8b8",
+                           rewrite=True, control_verdict=tmp_path / "fixture-verdict.json")
+    with pytest.raises(ValueError, match="only allowed for the admitted candidate"):
+        asyncio.run(probe.execute(args, []))

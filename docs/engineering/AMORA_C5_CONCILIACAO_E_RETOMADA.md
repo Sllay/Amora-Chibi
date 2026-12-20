@@ -260,8 +260,8 @@ aprovado no pacote: `540c8b8` e `313ea9d`. Um parecer com outro commit
 ou duas grafias do mesmo commit não admite lote. Abreviações inequívocas
 deste par são registradas como SHA completo.
 
-O pacote atual fixa os probes de `e70e789fbb627801122c73534bffd95ed109c409`,
-SHA-256 `35f28bbeba3994cdfd566df311caeb05d5983beccb46e1c0b0ce5333f711e283`.
+O pacote atual fixa os probes de `e4feaf96b5d0658960217d9eef57308b10d1b447`,
+SHA-256 `2ad3a78926a12cfcdabe73c7700a79724b7dcfbb13abc2e1d852bd167d91872b`.
 A conferência parou no interpretador inerte, sem iniciar o executor ou
 enviar nada ao app. Pacotes locais anteriores foram preservados.
 
@@ -341,6 +341,9 @@ braço também interrompe chamadas, mesmo com zero explícito. Os recibos
 parciais ficam só na evidência privada de falha, sem relatório normal.
 O controle individual continua permitindo que um recibo incompleto
 seja investigado, mas ele não libera o lote.
+A opção `--rewrite` só é aceita no lote admitido da candidata. Controle
+individual de qualquer braço e lote da base recusam a opção antes de
+criar o cliente HTTP.
 
 Pacote local atualizado para os probes de `11ca39eba6b046727bad9dd2a47faec3746989bf`,
 SHA-256 `fc54c86c650330323919488e86cb586cadc20ba830179887c99f4ddfdcb678cf`. O manifesto e o

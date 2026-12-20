@@ -24,10 +24,9 @@ EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
 ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
 TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
 APPROVED_CORPUS_SHA256 = "50f551f5716d3ad034f24e010d28f6a8391fc42952002940467492576beef5b7"
-APPROVED_REVISIONS = frozenset({
-    "540c8b86e8daf01faae0259b373736c3611da2b3",
-    "313ea9d1b9e0f58685a0037190285f4dd18752d6",
-})
+BASE_REVISION = "540c8b86e8daf01faae0259b373736c3611da2b3"
+CANDIDATE_REVISION = "313ea9d1b9e0f58685a0037190285f4dd18752d6"
+APPROVED_REVISIONS = frozenset({BASE_REVISION, CANDIDATE_REVISION})
 _ALLOWED_HTTP = ContextVar("allowed_inferway_egress", default=False)
 
 
@@ -156,7 +155,13 @@ def write_failed_evidence(args, transport, error):
                                         for r in transport.receipts]}, stream)
 
 
+def require_rewrite_scope(args):
+    if args.rewrite and (args.control_verdict is None or canonical_revision(args.revision) != CANDIDATE_REVISION):
+        raise ValueError("--rewrite is only allowed for the admitted candidate batch")
+
+
 async def execute(args, cases):
+    require_rewrite_scope(args)
     # The original method bypasses the probe's HTTP interception exactly once.
     direct_post = httpx.AsyncClient.post
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40) as client:
@@ -241,6 +246,10 @@ def main():
         a.revision = canonical_revision(a.revision)
     except ValueError:
         p.error("--revision must match one of the two approved C5 commits before network")
+    try:
+        require_rewrite_scope(a)
+    except ValueError as exc:
+        p.error(str(exc))
     if a.out.exists():
         p.error("refusing to overwrite a result")
     try:
