@@ -357,3 +357,27 @@ test('respostas literalmente iguais não podem gerar vitória nem diferença art
   assert.equal(tally(rows).complete, true);
   assert.throws(() => tally(rows, { ...taggedKey, identical_pairs: [] }), /chave A\/B/);
 });
+
+test('apuração não interpreta marca fictícia malformada como evidência humana', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  for (const mutate of [
+    (ballots) => { ballots.fictional = 'true'; },
+    (ballots) => { ballots.votes[0].fictional = 'false'; },
+    (_ballots, privateKey) => { privateKey.fictional = 1; },
+    (_ballots, privateKey) => { privateKey.run.fictional = null; },
+  ]) {
+    const ballots = { review_source: 'human_blind', pair_set_id,
+      votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+    const privateKey = { ...key, pair_set_id, run: { corpus_sha256 },
+      review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
+    mutate(ballots, privateKey);
+    assert.throws(() => tallyBlindReview({ votes: ballots, key: privateKey, corpusBytes }),
+      /marca fictional precisa ser booleana/);
+  }
+  const ballots = { review_source: 'human_blind', pair_set_id, fictional: false,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+  const privateKey = { ...key, pair_set_id, run: { corpus_sha256 },
+    review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
+  assert.equal(tallyBlindReview({ votes: ballots, key: privateKey, corpusBytes }).review_source, 'human_blind');
+});

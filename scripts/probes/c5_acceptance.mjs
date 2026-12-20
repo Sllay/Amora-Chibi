@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 import { isReviewPairSetId } from './c5_review_identity.mjs';
-import { canonicalReviewerId, DIMENSIONS } from './c5_review_tally.mjs';
+import { canonicalReviewerId, DIMENSIONS, invalidFictionalMarker } from './c5_review_tally.mjs';
 
 const PASS = 'passou';
 const FAIL = 'falhou';
@@ -243,7 +243,8 @@ export function acceptanceVerdict(input = {}) {
     && generated.review_key_id === tally.review_key_id;
   const wrongReviewKey = revisions === PASS && !tally?.fictional && tally?.review_source === 'human_blind'
     && hasReviewKey && !sameReviewKey;
-  const humanComplete = !fictionalRun && !tally?.fictional && revisions === PASS && sameWorkbook
+  const invalidTallyProvenance = invalidFictionalMarker(tally);
+  const humanComplete = !fictionalRun && !tally?.fictional && !invalidTallyProvenance && revisions === PASS && sameWorkbook
     && receiptIdentity === PASS && sameReviewKey && officialCorpus && tally?.corpus_sha256 === generatedCorpus
     && tally?.review_source === 'human_blind' && tally.complete === true && tally.missing_scores === 0
     && tally.pairs_voted === 28 && tally.corpus_cases === 28;
@@ -279,7 +280,9 @@ export function acceptanceVerdict(input = {}) {
   // Cobertura não é uma vitória. O GDD pede preferência humana pela candidata.
   const wins = tally?.totals?.candidate_wins;
   const losses = tally?.totals?.base_wins;
-  if (fictionalRun || tally?.fictional) items.avaliacao_humana_cega = fictionalNote('tally');
+  if (fictionalRun) items.avaliacao_humana_cega = fictionalNote('tally');
+  else if (invalidTallyProvenance) items.avaliacao_humana_cega = item(FAIL, 'marca fictional da apuração precisa ser booleana');
+  else if (tally?.fictional) items.avaliacao_humana_cega = fictionalNote('tally');
   else if (wrongWorkbook) items.avaliacao_humana_cega = item(FAIL, 'apuração pertence a outro caderno ou tem identificador inválido');
   else if (otherReviewCorpus) items.avaliacao_humana_cega = item(FAIL, 'corpus da apuração ou da geração não corresponde ao C5');
   else if (wrongReviewKey) items.avaliacao_humana_cega = item(FAIL, 'chave A/B da apuração não corresponde à geração');

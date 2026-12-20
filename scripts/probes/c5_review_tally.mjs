@@ -78,6 +78,10 @@ function scoreSummary() {
   };
 }
 
+export function invalidFictionalMarker(input) {
+  return input != null && Object.hasOwn(input, 'fictional') && typeof input.fictional !== 'boolean';
+}
+
 export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, corpusBytes }) {
   const errors = [];
   const human = votesInput?.review_source === 'human_blind';
@@ -100,8 +104,9 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   const cases = asArray(source, 'cases');
   const votes = asArray(votesInput, 'votes');
   // A declared mock stays mock even when a file also claims human review.
-  const fictional = votesInput?.fictional === true || keyInput?.fictional === true
-    || keyInput?.run?.fictional === true || votes?.some((vote) => vote?.fictional === true);
+  const provenance = [votesInput, keyInput, keyInput?.run, ...(votes ?? [])];
+  if (provenance.some(invalidFictionalMarker)) fail(['marca fictional precisa ser booleana']);
+  const fictional = provenance.some((entry) => entry?.fictional === true);
   const labels = keyInput?.labels;
   const pairs = asArray(keyInput, 'pairs') ?? (
     labels && typeof labels === 'object' && !Array.isArray(labels)

@@ -559,3 +559,13 @@ test('CLI não aprova resumo corrompido mesmo quando o pseudônimo muda de forma
   assert.equal(good.status, 0, good.stderr);
   assert.equal(JSON.parse(good.stdout).overall, 'fechado');
 });
+
+test('parecer recusa marcador fictional de tipo inválido no resumo de votos', () => {
+  for (const marker of [0, null, 'false']) {
+    const input = passingShapeFixture();
+    input.tally.fictional = marker;
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+    assert.equal(result.overall, 'reprovado');
+  }
+});
