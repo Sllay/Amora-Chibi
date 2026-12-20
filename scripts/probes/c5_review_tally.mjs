@@ -141,9 +141,15 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   }
   const missingKey = [...caseById.keys()].filter((id) => !keyById.has(id));
   if (missingKey.length) errors.push(`chave sem par para: ${missingKey.join(', ')}`);
+  const identical = keyInput?.identical_pairs === undefined ? [] : keyInput.identical_pairs;
+  if (!Array.isArray(identical) || identical.some((id) => !caseById.has(id))
+      || new Set(identical).size !== identical.length) {
+    fail(['lista de pares idênticos inválida na chave privada']);
+  }
+  const identicalIds = new Set(identical);
   let verifiedKeyId = null;
   if (human && !errors.length) {
-    const computed = reviewKeyId(reviewId, corpusId, keyById.values());
+    const computed = reviewKeyId(reviewId, corpusId, keyById.values(), identical);
     if (computed !== keyInput.review_key_id) errors.push('chave A/B não corresponde à que saiu da geração');
     else verifiedKeyId = computed;
   }
@@ -163,6 +169,12 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     }
     if (!['A', 'B', 'tie'].includes(v.preference)) {
       errors.push(`voto de ${v.case_id} com preference inválida: ${v.preference} (A, B ou tie)`);
+    }
+    if (human && identicalIds.has(v.case_id)) {
+      if (v.preference !== 'tie') errors.push(`par idêntico ${v.case_id} exige empate`);
+      for (const flag of ['unnecessary_question', 'missed_required_question', 'must_not_violation']) {
+        if (v[flag]?.A !== v[flag]?.B) errors.push(`par idêntico ${v.case_id} exige marcações iguais`);
+      }
     }
     const reviewer = reviewerId(v.reviewer, human);
     if (reviewer === null) { errors.push(`pseudônimo de revisor inválido em ${v.case_id}`); continue; }

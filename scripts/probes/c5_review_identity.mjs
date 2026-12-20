@@ -45,7 +45,7 @@ export function reviewPairSetId(pairs, cases) {
 
 
 // Private: never include this value in the blind workbook or vote form.
-export function reviewKeyId(pairSetId, corpusSha256, labels) {
+export function reviewKeyId(pairSetId, corpusSha256, labels, identicalPairs = []) {
   const { add, finish } = framedHash('amora-c5-review-key-v1\0');
   add(pairSetId);
   add(corpusSha256);
@@ -53,6 +53,11 @@ export function reviewKeyId(pairSetId, corpusSha256, labels) {
     add(row.case_id);
     add(row.A);
     add(row.B);
+  }
+  if (identicalPairs.length) {
+    add('identical-pairs');
+    add(String(identicalPairs.length));
+    for (const id of [...identicalPairs].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) add(id);
   }
   return finish();
 }

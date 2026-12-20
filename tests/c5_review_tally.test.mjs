@@ -336,3 +336,21 @@ test('CLI não reescreve votos nem chave com UTF-8 danificado', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).complete, true);
 });
+
+test('respostas literalmente iguais não podem gerar vitória nem diferença artificial de flags', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const identical_pairs = ['casual-01'];
+  const taggedKey = { ...key, pair_set_id, identical_pairs, run: { corpus_sha256 },
+    review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs, identical_pairs) };
+  const rows = votes.votes.map((vote) => ({ ...vote, pair_set_id }));
+  const tally = (ballots, privateKey = taggedKey) => tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id, votes: ballots }, key: privateKey, corpusBytes,
+  });
+  assert.throws(() => tally(rows), /par idêntico.*empate/);
+  rows[0].preference = 'tie';
+  assert.throws(() => tally(rows), /par idêntico.*marcações/);
+  rows[0].unnecessary_question = { A: true, B: true };
+  assert.equal(tally(rows).complete, true);
+  assert.throws(() => tally(rows, { ...taggedKey, identical_pairs: [] }), /chave A\/B/);
+});

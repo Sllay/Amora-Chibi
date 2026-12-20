@@ -267,3 +267,29 @@ def test_comparison_keeps_simulation_out_of_private_review_evidence(marker):
     pairs, private = report.comparison(base, candidate, corpus_bytes=corpus_raw)
     assert private["fictional"] is True
     assert all(set(pair) == {"id", "input", "A", "B"} for pair in pairs)
+
+
+def test_exact_matching_answers_are_bound_to_the_private_key():
+    base, candidate = fixture("base"), fixture("candidata")
+    candidate["cases"][0]["text"] = base["cases"][0]["text"]
+    raw = json.dumps(workbook_corpus(base)).encode("utf-8")
+    pairs, private = report.comparison(base, candidate, random=Random(5), corpus_bytes=raw)
+    assert private["identical_pairs"] == ["0"]
+    assert not any("identical_pairs" in pair for pair in pairs)
+    assert private["review_key_id"] != report.review_key_id(
+        private["pair_set_id"], sha256(raw).hexdigest(), private["labels"],
+    )
+    import subprocess
+
+    module = (Path(__file__).parents[1] / "scripts/probes/c5_review_identity.mjs").as_uri()
+    js = f"""
+        import {{ readFileSync }} from 'node:fs';
+        import {{ reviewKeyId }} from {json.dumps(module)};
+        const d = JSON.parse(readFileSync(0, 'utf8'));
+        const labels = Object.entries(d.labels).map(([case_id, sides]) => ({{case_id, ...sides}}));
+        console.log(reviewKeyId(d.pair_set_id, d.corpus_sha256, labels, d.identical_pairs));
+    """
+    value = subprocess.run(["node", "--input-type=module", "-e", js], check=True,
+                           input=json.dumps({**private, "corpus_sha256": sha256(raw).hexdigest()}),
+                           text=True, capture_output=True)
+    assert value.stdout.strip() == private["review_key_id"]

@@ -111,7 +111,7 @@ def review_pair_set_id(pairs, corpus):
     return finish()
 
 
-def review_key_id(pair_set_id, corpus_sha256, labels):
+def review_key_id(pair_set_id, corpus_sha256, labels, identical_pairs=()):
     add, finish = framed_hash(b"amora-c5-review-key-v1\0")
     add(pair_set_id)
     add(corpus_sha256)
@@ -119,6 +119,11 @@ def review_key_id(pair_set_id, corpus_sha256, labels):
         add(case_id)
         add(labels[case_id]["A"])
         add(labels[case_id]["B"])
+    if identical_pairs:
+        add("identical-pairs")
+        add(str(len(identical_pairs)))
+        for case_id in sorted(identical_pairs):
+            add(case_id)
     return finish()
 
 
@@ -182,8 +187,10 @@ def comparison(base, candidate, *, random=None, corpus_bytes=None):
             private[arm]["receipt_set_id"] = batch_receipt_set_id(arm, report.get("private_receipts"))
     if corpus_bytes is not None:
         private["pair_set_id"] = review_pair_set_id(pairs, read_comparison_json(corpus_bytes, "review corpus"))
+        identical = sorted(pair["id"] for pair in pairs if pair["A"] == pair["B"])
+        private["identical_pairs"] = identical
         private["review_key_id"] = review_key_id(
-            private["pair_set_id"], sha256(corpus_bytes).hexdigest(), reveal
+            private["pair_set_id"], sha256(corpus_bytes).hexdigest(), reveal, identical
         )
     return pairs, private
 
