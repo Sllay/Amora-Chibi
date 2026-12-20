@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tallyBlindReview, fictionalReview } from '../scripts/probes/c5_review_tally.mjs';
 import { reviewKeyId } from '../scripts/probes/c5_review_identity.mjs';
 
@@ -298,4 +299,40 @@ test('apuração separa médias por categoria e braço, sem converter nota ausen
   const unreviewed = Object.values(r.by_category).find((c) => c.voted_pairs === 0);
   assert.equal(unreviewed.dimension_means.candidate.naturalidade, null);
   assert.equal(unreviewed.dimension_means.base.naturalidade, null);
+});
+
+test('CLI não reescreve votos nem chave com UTF-8 danificado', (t) => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const ballot = { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, reviewer: 'revisor-fixture', pair_set_id })) };
+  const privateKey = { ...key, pair_set_id, run: { corpus_sha256 },
+    review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs), note: 'fixture-da-chave' };
+  const dir = mkdtempSync(join(tmpdir(), 'c5-review-utf8-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const votePath = join(dir, 'votos.json');
+  const keyPath = join(dir, 'chave.json');
+  const cli = new URL('../scripts/probes/c5_review_tally.mjs', import.meta.url);
+  const voteRaw = JSON.stringify(ballot);
+  const keyRaw = JSON.stringify(privateKey);
+  const damage = (text, marker) => Buffer.from(text.replace(marker, '\x00'))
+    .map((byte) => byte === 0 ? 0xff : byte);
+  for (const [rawVotes, rawKey] of [
+    [damage(voteRaw, 'revisor-fixture'), keyRaw],
+    [voteRaw, damage(keyRaw, 'fixture-da-chave')],
+  ]) {
+    writeFileSync(votePath, rawVotes);
+    writeFileSync(keyPath, rawKey);
+    const result = spawnSync(process.execPath, [fileURLToPath(cli), votePath, keyPath],
+      { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /arquivo JSON de apuração inválido/);
+  }
+  writeFileSync(votePath, voteRaw);
+  writeFileSync(keyPath, keyRaw);
+  const result = spawnSync(process.execPath, [fileURLToPath(cli), votePath, keyPath],
+    { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).complete, true);
 });

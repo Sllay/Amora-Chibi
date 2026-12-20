@@ -348,7 +348,8 @@ export function fictionalReview(corpus) {
 
 function loadReviewInput(path) {
   try {
-    return parseReceiptInput(readFileSync(path, 'utf8'), []);
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
+    return parseReceiptInput(raw, []);
   } catch (err) {
     throw new Error(receiptInputFailure(err, 'apuração'));
   }
