@@ -32,6 +32,7 @@ pergunta necessária, recall/correção, perspectiva).
   `worker`, `pessoas` e `restart`: cada entrada tem `executed` (sem pulados)
   e `critical_regressions`. O total crítico deve bater com a soma das quatro
   frentes. Uma frente ausente ou sem execução não comprova zero.
+  Consulte a [rodada offline nas revisões do A/B](AMORA_C5_REGRESSAO_OFFLINE.md).
 - Avaliação humana cega de naturalidade por esta rúbrica. A apuração exige os mesmos bytes do
   corpus oficial e da geração. Uma cópia idêntica é válida; trocar a
   classificação de casos e recalcular a chave não autoriza outro corpus.
