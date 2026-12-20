@@ -444,3 +444,19 @@ test('redução não passa com cobertura de proibidas incompatível com o corpus
     assert.equal(result.overall, 'reprovado');
   }
 });
+
+test('parecer rejeita vitória global ou cobertura que contradizem as categorias do corpus', () => {
+  for (const change of [
+    (tally) => { tally.totals.candidate_wins++; tally.totals.base_wins--; },
+    (tally) => { tally.by_category.casual.voted_pairs--; },
+    (tally) => { tally.by_category.casual.ties++; },
+    (tally) => { delete tally.by_category.casual; },
+    (tally) => { tally.by_category.ficticia = tally.by_category.casual; },
+  ]) {
+    const input = passingShapeFixture();
+    change(input.tally);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+    assert.equal(result.overall, 'reprovado');
+  }
+});

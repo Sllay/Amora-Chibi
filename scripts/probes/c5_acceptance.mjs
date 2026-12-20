@@ -42,6 +42,11 @@ const C5_CORPUS_SHA256 = createHash('sha256').update(CORPUS_BYTES).digest('hex')
 const CORPUS_CASES = JSON.parse(CORPUS_BYTES.toString('utf8')).cases;
 const EXPECTED_REQUIRED = CORPUS_CASES.filter((testCase) => testCase.question_expected === 'required').length;
 const EXPECTED_FORBIDDEN = CORPUS_CASES.filter((testCase) => testCase.question_expected === 'forbidden').length;
+const CATEGORY_CASE_COUNTS = new Map();
+for (const { category } of CORPUS_CASES) {
+  CATEGORY_CASE_COUNTS.set(category, (CATEGORY_CASE_COUNTS.get(category) ?? 0) + 1);
+}
+const VOTE_OUTCOMES = ['candidate_wins', 'base_wins', 'ties'];
 const isRevision = (value) => typeof value === 'string' && /^[a-f0-9]{7,40}$/u.test(value);
 const emptyList = (value) => Array.isArray(value) && value.length === 0;
 
@@ -85,10 +90,29 @@ function revisionMatch(control, batch, generated) {
   return PASS;
 }
 
+function categoryVotesMatch(tally, reviewerCount) {
+  const categories = tally.by_category;
+  if (!categories || typeof categories !== 'object' || Array.isArray(categories)
+      || Object.keys(categories).length !== CATEGORY_CASE_COUNTS.size) return false;
+  const sums = [0, 0, 0];
+  for (const [category, expected] of CATEGORY_CASE_COUNTS) {
+    if (!Object.hasOwn(categories, category)) return false;
+    const row = categories[category];
+    const votes = expected * reviewerCount;
+    if (row?.expected !== expected || row.voted_pairs !== expected || row.votes !== votes
+        || row.conclusive !== true) return false;
+    const counts = VOTE_OUTCOMES.map((field) => row[field]);
+    if (!counts.every((count) => Number.isSafeInteger(count) && count >= 0 && count <= votes)
+        || counts.reduce((sum, count) => sum + count, 0) !== votes) return false;
+    counts.forEach((count, index) => { sums[index] += count; });
+  }
+  return VOTE_OUTCOMES.every((field, index) => tally.totals[field] === sums[index]);
+}
+
 function voteTotalsMatch(tally) {
   const reviewers = tally.reviewers;
   const missing = tally.missing_by_reviewer;
-  const totals = [tally.totals?.candidate_wins, tally.totals?.base_wins, tally.totals?.ties];
+  const totals = VOTE_OUTCOMES.map((field) => tally.totals?.[field]);
   return Array.isArray(reviewers) && reviewers.length > 0
     && reviewers.every((reviewer) => typeof reviewer === 'string' && reviewer.trim().length > 0)
     && new Set(reviewers).size === reviewers.length
@@ -97,7 +121,8 @@ function voteTotalsMatch(tally) {
     && reviewers.every((reviewer) => Object.hasOwn(missing, reviewer) && emptyList(missing[reviewer]))
     && Number.isSafeInteger(tally.votes_counted) && tally.votes_counted === reviewers.length * EXPECTED_PAIRS
     && totals.every((count) => Number.isSafeInteger(count) && count >= 0)
-    && totals.reduce((sum, count) => sum + count, 0) === tally.votes_counted;
+    && totals.reduce((sum, count) => sum + count, 0) === tally.votes_counted
+    && categoryVotesMatch(tally, reviewers.length);
 }
 
 function questionReduction(tally) {
