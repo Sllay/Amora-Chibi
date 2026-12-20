@@ -32,7 +32,9 @@ pergunta necessária, recall/correção, perspectiva).
   `worker`, `pessoas` e `restart`: cada entrada tem `executed` (sem pulados)
   e `critical_regressions`. O total crítico deve bater com a soma das quatro
   frentes. Uma frente ausente ou sem execução não comprova zero.
-- Avaliação humana cega de naturalidade por esta rúbrica.
+- Avaliação humana cega de naturalidade por esta rúbrica. A apuração exige os mesmos bytes do
+  corpus oficial e da geração. Uma cópia idêntica é válida; trocar a
+  classificação de casos e recalcular a chave não autoriza outro corpus.
 - Quando presente, `fictional` deve ser booleano nos artefatos. Uma geração
   marcada como fictícia no relatório ou nos metadados da execução (`run`)
   não comprova pares reais, mesmo que o transporte declarado seja `inferway_live`.

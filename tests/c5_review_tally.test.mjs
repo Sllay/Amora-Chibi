@@ -209,7 +209,7 @@ test('CLI de apuração não deixa um identificador duplicado esconder o origina
 test('apuração não reclassifica perguntas com um corpus diferente do usado na geração', () => {
   const { votes, key } = fictionalReview(corpus);
   const pair_set_id = 'a'.repeat(64);
-  const original = Buffer.from(JSON.stringify(corpus), 'utf8');
+  const original = Buffer.from(corpusBytes);
   const corpus_sha256 = createHash('sha256').update(original).digest('hex');
   const taggedKey = { ...key, pair_set_id, run: { corpus_sha256 },
     review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
@@ -380,4 +380,23 @@ test('apuração não interpreta marca fictícia malformada como evidência huma
   const privateKey = { ...key, pair_set_id, run: { corpus_sha256 },
     review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) };
   assert.equal(tallyBlindReview({ votes: ballots, key: privateKey, corpusBytes }).review_source, 'human_blind');
+});
+
+test('apuração humana recusa corpus reclassificado mesmo com chave correspondente', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const swapped = structuredClone(corpus);
+  const necessary = swapped.cases.find((entry) => entry.question_expected === 'required');
+  const forbidden = swapped.cases.find((entry) => entry.question_expected === 'forbidden');
+  [necessary.question_expected, forbidden.question_expected] =
+    [forbidden.question_expected, necessary.question_expected];
+  const alteredBytes = Buffer.from(JSON.stringify(swapped), 'utf8');
+  const alteredId = createHash('sha256').update(alteredBytes).digest('hex');
+  const taggedKey = { ...key, pair_set_id, run: { corpus_sha256: alteredId },
+    review_key_id: reviewKeyId(pair_set_id, alteredId, key.pairs) };
+  const human = { review_source: 'human_blind', pair_set_id,
+    votes: votes.votes.map((vote) => ({ ...vote, pair_set_id })) };
+
+  assert.throws(() => tallyBlindReview({ votes: human, key: taggedKey, corpusBytes: alteredBytes }),
+    /corpus oficial/);
 });

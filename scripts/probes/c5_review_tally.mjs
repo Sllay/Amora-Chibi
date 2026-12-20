@@ -100,6 +100,8 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   }
   if (human && (corpusId === null || keyInput?.run?.corpus_sha256 !== corpusId)) {
     errors.push('corpus da apuração não é o arquivo verificado na geração');
+  } else if (human && !corpusBytes.equals(readCorpusBytes())) {
+    errors.push('apuração humana exige o corpus oficial do C5');
   }
   const cases = asArray(source, 'cases');
   const votes = asArray(votesInput, 'votes');
