@@ -9,10 +9,12 @@ import argparse
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 from random import SystemRandom
 import re
 from statistics import median
+from tempfile import NamedTemporaryFile
 
 
 def _index(report):
@@ -158,6 +160,17 @@ def comparison(base, candidate, *, random=None, corpus_bytes=None):
     return pairs, private
 
 
+def write_new_json(path, data):
+    # Publish only a complete file, without replacing an existing destination.
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                            prefix=".c5-review-", suffix=".tmp") as output:
+        json.dump(data, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+        os.link(output.name, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for argument in ("base", "candidate", "pairs", "private_report"):
@@ -167,13 +180,17 @@ def main():
     args = parser.parse_args()
     if len({path.resolve() for path in vars(args).values()}) != 5:
         parser.error("use distinct corpus, input and output paths")
+    for path in (args.private_report, args.pairs):
+        if os.path.lexists(path):
+            raise FileExistsError(path)
     pairs, metrics = comparison(json.loads(args.base.read_text(encoding="utf-8")),
                                 json.loads(args.candidate.read_text(encoding="utf-8")),
                                 corpus_bytes=args.corpus.read_bytes())
-    for path, data in ((args.pairs, pairs), (args.private_report, metrics)):
-        with path.open("x", encoding="utf-8") as output:
-            json.dump(data, output, ensure_ascii=False, indent=2)
-            output.write("\n")
+    # Reviewers must never get new pairs without the matching private key.
+    # If publishing pairs fails, retain the complete private report and retry
+    # with fresh destinations; never overwrite or delete another run's files.
+    write_new_json(args.private_report, metrics)
+    write_new_json(args.pairs, pairs)
 
 
 if __name__ == "__main__":

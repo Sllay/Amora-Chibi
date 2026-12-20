@@ -157,3 +157,70 @@ def test_live_comparison_rejects_a_corpus_different_from_the_one_read_by_either_
         raw = json.dumps(corpus, ensure_ascii=False).encode("utf-8")
     with pytest.raises(ValueError, match="same verified corpus"):
         report.comparison(base, candidate, corpus_bytes=raw)
+
+
+@pytest.fixture
+def comparison_cli(tmp_path, monkeypatch):
+    import sys
+
+    base, candidate = fixture("base"), fixture("candidata")
+    left, right, pairs, key, corpus = (tmp_path / name for name in (
+        "base.json", "candidate.json", "pairs.json", "private.json", "corpus.json"))
+    for path, data in ((left, base), (right, candidate), (corpus, workbook_corpus(base))):
+        path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["c5_blind_report", *map(str, (left, right, pairs, key)),
+                                     "--corpus", str(corpus)])
+    return pairs, key
+
+
+def test_existing_private_key_never_exposes_new_pairs(comparison_cli):
+    pairs, key = comparison_cli
+    key.write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        report.main()
+    assert not pairs.exists()
+    assert key.read_bytes() == b"original"
+
+
+def test_incomplete_key_write_never_exposes_new_pairs(comparison_cli, monkeypatch):
+    pairs, key = comparison_cli
+    dump = json.dump
+
+    def fail_private(data, stream, **kwargs):
+        if isinstance(data, dict) and "labels" in data:
+            stream.write('{"labels":')
+            raise OSError("fixture: disk full")
+        return dump(data, stream, **kwargs)
+
+    monkeypatch.setattr(report.json, "dump", fail_private)
+    with pytest.raises(OSError, match="disk full"):
+        report.main()
+    assert not pairs.exists()
+    assert not key.exists()
+    assert not list(pairs.parent.glob("*.tmp"))
+
+
+def test_emits_blinded_pairs_and_owner_only_private_key(comparison_cli):
+    pairs, key = comparison_cli
+    report.main()
+    assert all(set(pair) == {"id", "input", "A", "B"} for pair in json.loads(pairs.read_bytes()))
+    assert len(json.loads(key.read_bytes())["labels"]) == 20
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert not list(pairs.parent.glob("*.tmp"))
+
+
+def test_pair_publication_does_not_clobber_a_concurrent_output(comparison_cli, monkeypatch):
+    pairs, key = comparison_cli
+    link = report.os.link
+
+    def collide(source, destination):
+        if destination == pairs:
+            assert len(json.loads(key.read_bytes())["labels"]) == 20
+            destination.write_bytes(b"other execution")
+        return link(source, destination)
+
+    monkeypatch.setattr(report.os, "link", collide)
+    with pytest.raises(FileExistsError):
+        report.main()
+    assert pairs.read_bytes() == b"other execution"
+    assert not list(pairs.parent.glob("*.tmp"))
