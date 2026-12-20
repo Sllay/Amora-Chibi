@@ -496,3 +496,21 @@ test('parecer não fecha quando médias da revisão contradizem as notas por cat
     assert.equal(result.overall, 'reprovado');
   }
 });
+
+test('média por categoria precisa ser realizável com notas inteiras dos votos contados', () => {
+  const input = passingShapeFixture();
+  const { tally } = input;
+  const casual = tally.by_category.casual;
+  assert.equal(casual.votes, 4);
+  const setMean = (mean) => {
+    casual.dimension_means.base.naturalidade = mean;
+    tally.dimension_means.base.naturalidade = (3 * (tally.votes_counted - casual.votes)
+      + mean * casual.votes) / tally.votes_counted;
+  };
+  setMean(3.25); // quatro notas inteiras podem somar 13
+  assert.equal(acceptanceVerdict(input).overall, 'fechado');
+  setMean(3.1); // quatro notas inteiras não podem somar 12,4
+  const result = acceptanceVerdict(input);
+  assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+  assert.equal(result.overall, 'reprovado');
+});

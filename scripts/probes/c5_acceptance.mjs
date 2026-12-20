@@ -136,7 +136,10 @@ function dimensionMeansMatch(tally) {
       for (const row of Object.values(tally.by_category)) {
         const value = row.dimension_means?.[arm]?.[dimension];
         if (!inScale(value)) return false;
-        sum += value * row.votes;
+        const points = Math.round(value * row.votes);
+        // The tally divides an integer score sum by the number of votes.
+        if (!Number.isSafeInteger(points) || points / row.votes !== value) return false;
+        sum += points;
       }
       // With complete scores, every vote contributes one score per arm and dimension.
       const weightedMean = sum / tally.votes_counted;
