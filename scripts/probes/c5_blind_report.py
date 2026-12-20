@@ -165,6 +165,11 @@ def comparison(base, candidate, *, random=None, corpus_bytes=None):
         pairs.append({"id": key, "input": left[key]["input"], "A": texts[0][1], "B": texts[1][1]})
         reveal[key] = {"A": texts[0][0], "B": texts[1][0]}
     private = {"run": a, "base": _metrics(left), "candidate": _metrics(right), "labels": reveal}
+    if revisions is None or any(
+        run.get("fictional") is True or run["run"].get("fictional") is True
+        for run in (base, candidate)
+    ):
+        private["fictional"] = True
     if revisions is not None:
         if corpus_bytes is None:
             raise ValueError("live comparison requires the review corpus")

@@ -245,3 +245,25 @@ def test_cli_rejects_ambiguous_runtime_artifacts_before_writing_outputs(
     assert result.value.code == 2
     assert not pairs.exists()
     assert not key.exists()
+
+
+@pytest.mark.parametrize("marker", ["base", "candidate_run", "fake_transport"])
+def test_comparison_keeps_simulation_out_of_private_review_evidence(marker):
+    base, candidate = fixture("base"), fixture("candidata")
+    corpus_raw = json.dumps(workbook_corpus(base), ensure_ascii=False).encode("utf-8")
+    if marker != "fake_transport":
+        for arm, revision, run in (("base", "540c8b8", base), ("candidate", "313ea9d", candidate)):
+            run["run"].update(transport="inferway_live", revision=revision,
+                              corpus_sha256=sha256(corpus_raw).hexdigest())
+            run["private_receipts"] = [
+                {"request_id": f"fixture-{arm}-{row['id']}", "case_id": row["id"],
+                 "attempt": "initial", "revision": revision, "status": 200, "model": "stub"}
+                for row in run["cases"]
+            ]
+        if marker == "base":
+            base["fictional"] = True
+        else:
+            candidate["run"]["fictional"] = True
+    pairs, private = report.comparison(base, candidate, corpus_bytes=corpus_raw)
+    assert private["fictional"] is True
+    assert all(set(pair) == {"id", "input", "A", "B"} for pair in pairs)
