@@ -55,6 +55,9 @@ Comentário livre (1 linha): ______________________________________
 
 ## Agregação
 
+- A apuração humana só fica completa com as cinco notas em cada lado de
+  cada voto. Preferência registrada sem todas as notas não fecha o parecer.
+
 - Taxa de vitória do candidato = vitórias / (vitórias + derrotas), empates fora.
 - Reportar também média por dimensão e por categoria, e a contagem bruta de
   empates. Categoria com menos de 3 pares avaliados não entra na conclusão.

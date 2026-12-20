@@ -420,3 +420,13 @@ test('lote de outra chamada com revisões e corpus iguais não comprova o custo 
   assert.equal(missing.overall, 'pendente');
   assert.equal(missing.items.custo_explicito.status, 'pendente');
 });
+
+test('parecer não aceita placar completo sem comprovação da cobertura de notas humanas', () => {
+  for (const missing of [undefined, 1, false]) {
+    const input = passingShapeFixture();
+    input.tally.missing_scores = missing;
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.avaliacao_humana_cega.status, 'pendente');
+    assert.notEqual(result.overall, 'fechado');
+  }
+});

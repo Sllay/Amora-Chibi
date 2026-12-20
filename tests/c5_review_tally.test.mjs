@@ -239,3 +239,21 @@ test('chave A/B alterada depois da geração não pode trocar a leitura de um vo
   assert.throws(() => tallyBlindReview({ votes: human, key: { ...k, pairs: labels }, corpusBytes }),
     /chave A\/B/);
 });
+
+test('cobertura humana de 28 preferências sem todas as notas não completa a apuração', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const rows = votes.votes.map((vote) => ({ ...vote, pair_set_id }));
+  delete rows[0].scores.A.naturalidade;
+  delete rows[1].scores.B;
+  const r = tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id, votes: rows },
+    key: { ...key, pair_set_id, run: { corpus_sha256 },
+      review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) },
+    corpusBytes,
+  });
+  assert.equal(r.pairs_voted, 28);
+  assert.equal(r.votes_counted, 28);
+  assert.equal(r.complete, false);
+  assert.equal(r.missing_scores, 6);
+});

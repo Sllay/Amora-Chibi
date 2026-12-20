@@ -193,7 +193,7 @@ export function acceptanceVerdict(input = {}) {
     && hasReviewKey && !sameReviewKey;
   const humanComplete = !fictionalRun && !tally?.fictional && revisions === PASS && sameWorkbook
     && receiptIdentity === PASS && sameReviewKey && officialCorpus && tally?.corpus_sha256 === generatedCorpus
-    && tally?.review_source === 'human_blind' && tally.complete === true
+    && tally?.review_source === 'human_blind' && tally.complete === true && tally.missing_scores === 0
     && tally.pairs_voted === 28 && tally.corpus_cases === 28;
   const inconsistentVotes = humanComplete && !voteTotalsMatch(tally);
   const items = {};

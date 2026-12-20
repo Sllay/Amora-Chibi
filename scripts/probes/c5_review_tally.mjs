@@ -146,7 +146,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
       const scores = v.scores?.[side];
       if (scores !== undefined) {
         for (const dim of DIMENSIONS) {
-          const s = scores[dim];
+          const s = scores?.[dim];
           if (s !== undefined && (!Number.isInteger(s) || s < 1 || s > 5)) {
             errors.push(`nota inválida em ${v.case_id}/${side}/${dim}: ${s} (inteiro 1-5)`);
           }
@@ -184,6 +184,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   }
   const dimSum = { base: {}, candidate: {} };
   const dimCount = { base: {}, candidate: {} };
+  let missingScores = 0;
   const missingFlags = { unnecessary_question: 0, missed_required_question: 0, must_not_violation: 0 };
   const flags = {
     unnecessary_question: { base: 0, candidate: 0, forbidden_votes: 0 },
@@ -209,7 +210,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
         if (s !== undefined) {
           dimSum[arm][dim] = (dimSum[arm][dim] ?? 0) + s;
           dimCount[arm][dim] = (dimCount[arm][dim] ?? 0) + 1;
-        }
+        } else missingScores += 1;
       }
       for (const [flag, applicable] of Object.entries({
         unnecessary_question: c.question_expected === 'forbidden',
@@ -251,7 +252,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     ? (uq.base - uq.candidate) / uq.base
     : null;
 
-  const complete = missingPairs.length === 0
+  const complete = missingPairs.length === 0 && (!human || missingScores === 0)
     && Object.values(missingByReviewer).every((m) => m.length === 0);
   return {
     pair_set_id: reviewId,
@@ -265,6 +266,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     missing_pairs: missingPairs,
     missing_by_reviewer: missingByReviewer,
     complete,
+    missing_scores: missingScores,
     missing_flags: missingFlags,
     totals: {
       ...totals,
