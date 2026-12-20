@@ -381,3 +381,52 @@ def test_wire_provider_accepts_exact_decimal_zero_without_another_signal():
     broker = InferwayOnly(send, 1, require_explicit_zero=True)
     assert invoke(broker).status_code == 200
     assert broker.receipts[0]["cost_signal"] == 0
+
+
+@pytest.mark.parametrize(("request_id", "expected"), [
+    (None, "batch request ID missing or invalid"),
+    ("", "batch request ID missing or invalid"),
+    ("   ", "batch request ID missing or invalid"),
+    ("fixture id with whitespace", "batch request ID missing or invalid"),
+    (17, "batch request ID missing or invalid"),
+    ("fixture-first", "batch request ID repeated"),
+])
+def test_admitted_batch_stops_on_missing_or_repeated_request_id(tmp_path, monkeypatch, request_id, expected):
+    import json
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+
+    calls = []
+
+    async def fake_run(*_args, live_transport):
+        async def fake_send(*_args, **_kwargs):
+            calls.append(1)
+            assert len(calls) <= 2, "o transporte chegou a uma terceira chamada depois do recibo inválido"
+            value = "fixture-first" if len(calls) == 1 else request_id
+            body = {"model": EXPECTED_MODEL, "usage": {"cost": "0.00"}}
+            if value is not None:
+                body["id"] = value
+            return httpx.Response(200, json=body)
+        live_transport.send = fake_send
+        for case_id in ["case-00", "case-01", "case-02"]:
+            try:
+                await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                          case_id=case_id, attempt="initial")
+            except probe.LiveTransportError:
+                if case_id == "case-01":
+                    continue  # Even an accidental retry may not reach the provider.
+                raise
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "batch.json"
+    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False,
+                           control_verdict=tmp_path / "verified-control.json")
+    with pytest.raises(probe.LiveTransportError, match=expected):
+        asyncio.run(probe.execute(args, [{}, {}, {}]))
+    assert len(calls) == 2 and not out.exists()
+    failed = json.loads((tmp_path / "batch.json.failed.json").read_text())
+    assert failed["released"] is False and failed["http_attempts"] == 2
+    assert failed["private_receipts"][0]["request_id"] == "fixture-first"
+    assert failed["private_receipts"][1]["request_id"] == (
+        "fixture-first" if request_id == "fixture-first" else None
+    )

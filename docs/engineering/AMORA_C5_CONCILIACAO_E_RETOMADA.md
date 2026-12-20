@@ -322,6 +322,16 @@ lote, depois dos dois controles válidos, a primeira resposta sem custo
 explícito interrompe novas chamadas. O executor preserva os recibos parciais
 em arquivo privado com `released: false`; não produz relatório normal.
 O bloqueio não presume cobrança nem permite tentar outra rota.
+No lote, o primeiro Request ID ausente, inválido ou repetido no mesmo
+braço também interrompe chamadas, mesmo com zero explícito. Os recibos
+parciais ficam só na evidência privada de falha, sem relatório normal.
+O controle individual continua permitindo que um recibo incompleto
+seja investigado, mas ele não libera o lote.
+
+Pacote local atualizado para os probes de `11ca39eba6b046727bad9dd2a47faec3746989bf`,
+SHA-256 `fc54c86c650330323919488e86cb586cadc20ba830179887c99f4ddfdcb678cf`. O manifesto e o
+arquivo foram conferidos com executor inerte; a versão anterior foi
+preservada, sem upload ou mudança no host.
 
 ### Completude e total da captura
 

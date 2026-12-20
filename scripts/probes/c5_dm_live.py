@@ -53,6 +53,7 @@ class InferwayOnly:
         self.failure = None
         self.attempts = 0
         self.receipts = []
+        self.seen_request_ids = set()
 
     def stop(self, reason):
         self.failure = reason
@@ -105,6 +106,8 @@ class InferwayOnly:
         # The single control may be reconciled afterward by request ID.
         # Once the batch starts, missing cost must stop further dispatches.
         request_id = response.headers.get("X-Request-ID") or body.get("id")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[^\s\x00-\x1f\x7f\ud800-\udfff]+", request_id):
+            request_id = None
         record = {"request_id": request_id, "model": EXPECTED_MODEL, "status": response.status_code}
         if case_id is not None:
             record["case_id"] = case_id
@@ -113,8 +116,14 @@ class InferwayOnly:
         if cost_confirmed:
             record["cost_signal"] = 0
         self.receipts.append(record)
-        if self.require_explicit_zero and not cost_confirmed:
-            self.stop("Inferway batch cost metadata missing; no retry")
+        if self.require_explicit_zero:
+            if not cost_confirmed:
+                self.stop("Inferway batch cost metadata missing; no retry")
+            if request_id is None:
+                self.stop("Inferway batch request ID missing or invalid; no retry")
+            if request_id in self.seen_request_ids:
+                self.stop("Inferway batch request ID repeated; no retry")
+            self.seen_request_ids.add(request_id)
         return response
 
 
