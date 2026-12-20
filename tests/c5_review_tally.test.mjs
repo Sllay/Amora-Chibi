@@ -278,3 +278,24 @@ test('cópias do mesmo voto humano não ganham peso por grafia do pseudônimo', 
   assert.equal(tally([...rows, ...independent]).votes_counted, 56);
   assert.deepEqual(tally(rows.map((v, i) => i % 2 ? retry[i] : v)).reviewers, ['revisão-1']);
 });
+
+test('apuração separa médias por categoria e braço, sem converter nota ausente em zero', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const labels = new Map(key.pairs.map((pair) => [pair.case_id, pair]));
+  const selected = votes.votes.filter((v) => ['casual-01', 'casual-02'].includes(v.case_id));
+  for (const [i, vote] of selected.entries()) {
+    const pair = labels.get(vote.case_id);
+    const candidate = pair.A === 'candidate' ? 'A' : 'B';
+    const base = candidate === 'A' ? 'B' : 'A';
+    vote.scores[candidate].naturalidade = i === 0 ? 5 : 3;
+    vote.scores[base].naturalidade = 2;
+    if (i === 1) delete vote.scores[base].naturalidade;
+  }
+  const r = tallyBlindReview({ votes: { votes: selected }, key, corpus });
+  assert.equal(r.by_category.casual.dimension_means.candidate.naturalidade, 4);
+  assert.equal(r.by_category.casual.dimension_means.base.naturalidade, 2);
+  assert.equal(r.by_category.casual.conclusive, false);
+  const unreviewed = Object.values(r.by_category).find((c) => c.voted_pairs === 0);
+  assert.equal(unreviewed.dimension_means.candidate.naturalidade, null);
+  assert.equal(unreviewed.dimension_means.base.naturalidade, null);
+});

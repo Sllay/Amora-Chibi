@@ -57,6 +57,24 @@ function reviewerId(value, human) {
   return value.trim().toLowerCase().normalize('NFC') || null;
 }
 
+function scoreSummary() {
+  const cells = Object.fromEntries(ARMS.map((arm) =>
+    [arm, Object.fromEntries(DIMENSIONS.map((dim) => [dim, { sum: 0, count: 0 }]))]));
+  return {
+    add(arm, dim, score) {
+      cells[arm][dim].sum += score;
+      cells[arm][dim].count += 1;
+    },
+    means() {
+      return Object.fromEntries(ARMS.map((arm) =>
+        [arm, Object.fromEntries(DIMENSIONS.map((dim) => {
+          const { sum, count } = cells[arm][dim];
+          return [dim, count ? sum / count : null];
+        }))]));
+    },
+  };
+}
+
 export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, corpusBytes }) {
   const errors = [];
   const human = votesInput?.review_source === 'human_blind';
@@ -181,16 +199,17 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
 
   // Soma por braço, categoria, dimensão e flags.
   const totals = { candidate_wins: 0, base_wins: 0, ties: 0 };
-  const byCategory = {};
+  const byCategory = Object.create(null);
+  const scoresByCategory = new Map();
   for (const c of cases) {
     byCategory[c.category] ??= {
       expected: 0, voted_pairs: 0, votes: 0,
       candidate_wins: 0, base_wins: 0, ties: 0, win_rate_candidate: null, conclusive: false,
     };
     byCategory[c.category].expected += 1;
+    if (!scoresByCategory.has(c.category)) scoresByCategory.set(c.category, scoreSummary());
   }
-  const dimSum = { base: {}, candidate: {} };
-  const dimCount = { base: {}, candidate: {} };
+  const allScores = scoreSummary();
   let missingScores = 0;
   const missingFlags = { unnecessary_question: 0, missed_required_question: 0, must_not_violation: 0 };
   const flags = {
@@ -215,8 +234,8 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
       for (const dim of DIMENSIONS) {
         const s = v.scores?.[side]?.[dim];
         if (s !== undefined) {
-          dimSum[arm][dim] = (dimSum[arm][dim] ?? 0) + s;
-          dimCount[arm][dim] = (dimCount[arm][dim] ?? 0) + 1;
+          allScores.add(arm, dim, s);
+          scoresByCategory.get(c.category).add(arm, dim, s);
         } else missingScores += 1;
       }
       for (const [flag, applicable] of Object.entries({
@@ -235,21 +254,14 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
   for (const c of cases) {
     if (votedCaseIds.has(c.id)) byCategory[c.category].voted_pairs += 1;
   }
-  for (const cat of Object.values(byCategory)) {
+  for (const [category, cat] of Object.entries(byCategory)) {
     const decided = cat.candidate_wins + cat.base_wins;
     cat.win_rate_candidate = decided ? cat.candidate_wins / decided : null;
     cat.conclusive = cat.voted_pairs >= MIN_PAIRS_PER_CATEGORY;
+    cat.dimension_means = scoresByCategory.get(category).means();
   }
 
   const decided = totals.candidate_wins + totals.base_wins;
-  const dimensionMeans = { base: {}, candidate: {} };
-  for (const arm of ARMS) {
-    for (const dim of DIMENSIONS) {
-      dimensionMeans[arm][dim] = dimCount[arm][dim]
-        ? dimSum[arm][dim] / dimCount[arm][dim]
-        : null;
-    }
-  }
 
   // Critérios de cruzamento mensuráveis a partir dos votos (rúbrica).
   const uq = flags.unnecessary_question;
@@ -281,7 +293,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
       win_rate_candidate: decided ? totals.candidate_wins / decided : null,
     },
     by_category: byCategory,
-    dimension_means: dimensionMeans,
+    dimension_means: allScores.means(),
     flags,
     criteria: {
       unnecessary_question: {
