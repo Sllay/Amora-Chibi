@@ -19,7 +19,7 @@
 //   "tally":      { "complete": true, "pairs_voted": 28,
 //                   "criteria": {...} },                  // c5_review_tally
 //   "regression": { "critical_regressions": 0, "base_revision": "...",
-//                   "candidate_revision": "..." },       // frente da Ciel
+//                   "candidate_revision": "...", "coverage": {...} }, // frente da Ciel
 //   "measurements": { "latency_p50_ms": ..., "latency_p95_ms": ...,
 //                     "tokens": ... }                     // só relato
 // }
@@ -48,6 +48,7 @@ const CATEGORY_CASE_COUNTS = new Map();
 for (const { category } of CORPUS_CASES) {
   CATEGORY_CASE_COUNTS.set(category, (CATEGORY_CASE_COUNTS.get(category) ?? 0) + 1);
 }
+const REGRESSION_AREAS = ['core', 'worker', 'pessoas', 'restart'];
 const VOTE_OUTCOMES = ['candidate_wins', 'base_wins', 'ties'];
 const isRevision = (value) => typeof value === 'string' && /^[a-f0-9]{7,40}$/u.test(value);
 const emptyList = (value) => Array.isArray(value) && value.length === 0;
@@ -212,6 +213,28 @@ function fictionalNote(name) {
   return item(PENDING, `evidência fictícia em ${name}: smoke não fecha critério`);
 }
 
+function regressionCoverage(coverage, critical) {
+  if (coverage == null) return PENDING;
+  if (typeof coverage !== 'object' || Array.isArray(coverage)
+      || Object.keys(coverage).some((area) => !REGRESSION_AREAS.includes(area))) return FAIL;
+  let missing = false;
+  let total = 0;
+  for (const area of REGRESSION_AREAS) {
+    if (!Object.hasOwn(coverage, area)) {
+      missing = true;
+      continue;
+    }
+    const { executed, critical_regressions: failures } = coverage[area] ?? {};
+    if (!Number.isSafeInteger(executed) || !Number.isSafeInteger(failures)
+        || executed < 0 || failures < 0 || failures > executed) return FAIL;
+    if (executed === 0) missing = true;
+    total += failures;
+    if (total > critical) return FAIL;
+  }
+  if (missing) return PENDING;
+  return total === critical ? PASS : FAIL;
+}
+
 export function acceptanceVerdict(input = {}) {
   const { control, batch_cost: batch, generated, tally, regression, measurements } = input ?? {};
   const fictionalRun = input?.fictional === true;
@@ -321,6 +344,7 @@ export function acceptanceVerdict(input = {}) {
   const regressionRevisions = [regression?.base_revision, regression?.candidate_revision];
   const currentRevisions = [generated?.base?.revision, generated?.candidate?.revision];
   const critical = regression?.critical_regressions;
+  const coverage = regressionCoverage(regression?.coverage, critical);
   if (fictionalRun || regression?.fictional) items.nenhuma_regressao_critica = fictionalNote('regression');
   else if (!Number.isSafeInteger(critical) || critical < 0) {
     items.nenhuma_regressao_critica = item(PENDING, 'sem resumo de regressão crítica');
@@ -329,10 +353,14 @@ export function acceptanceVerdict(input = {}) {
   } else if (!regressionRevisions.every((revision, arm) => isRevision(revision) && revision === currentRevisions[arm])
       || regressionRevisions[0] === regressionRevisions[1]) {
     items.nenhuma_regressao_critica = item(FAIL, 'resumo de regressão pertence a outras revisões ou inverte os braços');
-  } else if (critical === 0) {
-    items.nenhuma_regressao_critica = item(PASS, 'zero regressões críticas nas revisões avaliadas');
-  } else {
+  } else if (coverage === FAIL) {
+    items.nenhuma_regressao_critica = item(FAIL, 'cobertura ou contagens de regressão contraditórias');
+  } else if (critical > 0) {
     items.nenhuma_regressao_critica = item(FAIL, `${critical} regressão(ões) crítica(s) no resumo`);
+  } else if (coverage === PENDING) {
+    items.nenhuma_regressao_critica = item(PENDING, 'falta execução de regressão em Core, worker, Pessoas ou restart');
+  } else {
+    items.nenhuma_regressao_critica = item(PASS, 'zero regressões críticas nas quatro frentes das revisões avaliadas');
   }
 
   // Medidas: relato apenas, sem meta e sem gate.

@@ -28,6 +28,10 @@ pergunta necessária, recall/correção, perspectiva).
   Registre no resumo de regressão os campos `base_revision` e
   `candidate_revision` com as mesmas revisões, na mesma ordem, da geração
   dos pares. Um zero de outra dupla não vale; sem revisão o item fica pendente.
+  Em `coverage`, registre os resultados realmente executados para `core`,
+  `worker`, `pessoas` e `restart`: cada entrada tem `executed` (sem pulados)
+  e `critical_regressions`. O total crítico deve bater com a soma das quatro
+  frentes. Uma frente ausente ou sem execução não comprova zero.
 - Avaliação humana cega de naturalidade por esta rúbrica.
 
 Casos `question_expected=optional` não contam nem a favor nem contra na métrica

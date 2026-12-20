@@ -40,7 +40,11 @@ function passingShapeFixture() {
       base: { n: 28, revision: '540c8b8', receipt_set_id: batch.summary.base.receipt_set_id },
       candidate: { n: 28, revision: '313ea9d', receipt_set_id: batch.summary.candidate.receipt_set_id } },
     tally,
-    regression: { critical_regressions: 0, base_revision: "540c8b8", candidate_revision: "313ea9d" },
+    regression: {
+      critical_regressions: 0, base_revision: '540c8b8', candidate_revision: '313ea9d',
+      coverage: Object.fromEntries(['core', 'worker', 'pessoas', 'restart']
+        .map((area) => [area, { executed: 3, critical_regressions: 0 }])),
+    },
     measurements: { latency_p50_ms: 36.6, latency_p95_ms: 46.6, tokens: 12345 },
   };
 }
@@ -99,6 +103,7 @@ test('necessaria perdida, must_not e regressao critica reprovam', () => {
 
   const regression = passingShapeFixture();
   regression.regression.critical_regressions = 2;
+  regression.regression.coverage.core.critical_regressions = 2;
   const r = acceptanceVerdict(regression);
   assert.equal(r.items.nenhuma_regressao_critica.status, 'falhou');
   assert.equal(r.overall, 'reprovado');
@@ -579,9 +584,29 @@ test('regressão verde sem as revisões do A/B não fecha o C5', () => {
     [{ base_revision: '540c8b8', candidate_revision: '313ea9d' }, 'passou'],
   ]) {
     const input = passingShapeFixture();
-    input.regression = { critical_regressions: 0, ...revisions };
+    input.regression = { critical_regressions: 0, coverage: input.regression.coverage, ...revisions };
     const result = acceptanceVerdict(input);
     assert.equal(result.items.nenhuma_regressao_critica.status, expected);
     assert.equal(result.overall === 'fechado', expected === 'passou');
   }
+});
+
+test('zero regressões só aprova com execução confirmada nas quatro frentes da rubrica', () => {
+  const checks = () => Object.fromEntries(['core', 'worker', 'pessoas', 'restart']
+    .map((name) => [name, { executed: 3, critical_regressions: 0 }]));
+  function check(change, expected) {
+    const input = passingShapeFixture();
+    input.regression.coverage = checks();
+    change(input.regression);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.nenhuma_regressao_critica.status, expected);
+    assert.equal(result.overall === 'fechado', expected === 'passou');
+  }
+  check((r) => delete r.coverage, 'pendente');
+  check((r) => delete r.coverage.restart, 'pendente');
+  check((r) => { r.coverage.worker.executed = 0; }, 'pendente');
+  check((r) => { r.coverage.core.executed = true; }, 'falhou');
+  check((r) => { r.coverage.pessoas.critical_regressions = 1; }, 'falhou');
+  check((r) => { r.coverage.restart.critical_regressions = 4; }, 'falhou');
+  check(() => {}, 'passou');
 });
