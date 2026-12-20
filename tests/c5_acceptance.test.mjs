@@ -430,3 +430,17 @@ test('parecer não aceita placar completo sem comprovação da cobertura de nota
     assert.notEqual(result.overall, 'fechado');
   }
 });
+
+test('redução não passa com cobertura de proibidas incompatível com o corpus e os revisores', () => {
+  const expected = corpus.cases.filter((c) => c.question_expected === 'forbidden').length;
+  for (const total of [1, expected - 1, expected + 1, 0]) {
+    const input = passingShapeFixture();
+    const tally = input.tally;
+    Object.assign(tally.flags.unnecessary_question, { base: total ? 1 : 0, candidate: 0, forbidden_votes: total });
+    Object.assign(tally.criteria.unnecessary_question, tally.flags.unnecessary_question,
+      { relative_reduction: total ? 1 : null, meets_30pct_reduction: !!total });
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.reducao_perguntas.status, 'falhou', `denominador ${total}`);
+    assert.equal(result.overall, 'reprovado');
+  }
+});

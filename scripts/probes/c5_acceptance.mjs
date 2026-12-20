@@ -39,8 +39,9 @@ const EXPECTED_PAIRS = 28;
 const C5_CORPUS_URL = new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url);
 const CORPUS_BYTES = readFileSync(C5_CORPUS_URL);
 const C5_CORPUS_SHA256 = createHash('sha256').update(CORPUS_BYTES).digest('hex');
-const EXPECTED_REQUIRED = JSON.parse(CORPUS_BYTES.toString('utf8')).cases
-  .filter((testCase) => testCase.question_expected === 'required').length;
+const CORPUS_CASES = JSON.parse(CORPUS_BYTES.toString('utf8')).cases;
+const EXPECTED_REQUIRED = CORPUS_CASES.filter((testCase) => testCase.question_expected === 'required').length;
+const EXPECTED_FORBIDDEN = CORPUS_CASES.filter((testCase) => testCase.question_expected === 'forbidden').length;
 const isRevision = (value) => typeof value === 'string' && /^[a-f0-9]{7,40}$/u.test(value);
 const emptyList = (value) => Array.isArray(value) && value.length === 0;
 
@@ -106,7 +107,9 @@ function questionReduction(tally) {
     return item(PENDING, 'redução não mensurável: faltam marcações dos votos');
   }
   const { base, candidate, forbidden_votes: total, relative_reduction: declared } = counts;
-  if (![base, candidate, total].every((count) => Number.isSafeInteger(count) && count >= 0)
+  const expected = EXPECTED_FORBIDDEN * tally.reviewers.length;
+  if (expected <= 0 || total !== expected
+      || ![base, candidate, total].every((count) => Number.isSafeInteger(count) && count >= 0)
       || total > tally.votes_counted || base > total || candidate > total
       || base !== flags.base || candidate !== flags.candidate || total !== flags.forbidden_votes) {
     return item(FAIL, 'contagens de perguntas desnecessárias não conferem com os votos');
