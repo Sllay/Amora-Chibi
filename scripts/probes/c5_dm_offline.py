@@ -215,7 +215,6 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
         assert not any(item in payload for item in case["setup"].get("withheld_memories", ()))
         key = case["id"]
         calls[key] = calls.get(key, 0) + 1
-        assert calls[key] <= 2
         if live_transport is not None:
             response = await live_transport.post(
                 url, headers=headers, payload=json, case_id=key,
@@ -224,6 +223,7 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
             measured = response.json().get("usage") or {}
             usage.setdefault(key, []).append(measured)
             return response
+        assert calls[key] <= 2
         if REWRITE_MARKER in payload:
             assert calls[key] == 2 and key in EDGE_REWRITES
             response = "Você quer me contar mais?" if reject_rewrite else EDGE_REWRITES[key]

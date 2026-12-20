@@ -128,7 +128,7 @@ def test_live_failure_preserves_private_receipts_without_normal_output(tmp_path,
     monkeypatch.setattr(probe, "run", reject)
     args = SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False)
     with pytest.raises(LiveDeliveryError):
-        asyncio.run(probe.execute(args, [{}]))
+        asyncio.run(probe.execute(args, [{"id": "case-00"}]))
     assert not out.exists()
     evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
     assert evidence == {"released": False, "reason": "unusable_outbox_reply",
@@ -172,14 +172,16 @@ def test_http_failure_keeps_earlier_receipt_and_preserves_original_error(tmp_pat
                     "id": "fictional-earlier-receipt", "usage": {"cost": 0}})
             return httpx.Response(429, headers={"Retry-After": "11"})
         live_transport.send = fake_send
-        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
-        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                  case_id="case-00", attempt="initial")
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                  case_id="case-00", attempt="rewrite")
 
     monkeypatch.setattr(probe, "run", fake_run)
     with pytest.raises(probe.LiveTransportError, match="429; Retry-After 11s"):
         asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d",
                                                        control_verdict=tmp_path / "fixture-verdict.json",
-                                                       rewrite=True), [{}]))
+                                                       rewrite=True), [{"id": "case-00"}]))
     assert not out.exists()
     if collision:
         assert original.read_text() == "previous evidence"
@@ -206,7 +208,7 @@ def test_diagnostic_write_error_leaves_the_original_failure(tmp_path, monkeypatc
     monkeypatch.setattr(probe, "write_failed_evidence", unwritable)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed") as caught:
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
     assert caught.value.__notes__ == ["C5 failed evidence could not be written"]
     assert not out.exists()
 
@@ -220,12 +222,13 @@ def test_network_error_writes_non_admitting_evidence(tmp_path, monkeypatch):
         async def failed_send(*_args, **_kwargs):
             raise httpx.ReadTimeout("fictional")
         live_transport.send = failed_send
-        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                  case_id="case-00", attempt="initial")
 
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="313ea9d", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
     evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
     assert evidence["released"] is False
     assert evidence["http_attempts"] == 1
@@ -257,10 +260,13 @@ def test_admitted_batch_aborts_on_first_missing_cost_and_preserves_partial_recei
             return httpx.Response(200, json={"model": EXPECTED_MODEL,
                 "id": f"fixture-{current}", "usage": usage})
         live_transport.send = fake_send
-        assert (await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})).status_code == 200
+        first = await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                          case_id="case-00", attempt="initial")
+        assert first.status_code == 200
         for _ in range(2):
             with pytest.raises(probe.LiveTransportError, match="batch cost metadata missing"):
-                await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL})
+                await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                          case_id="case-01", attempt="initial")
         live_transport.require_healthy()
 
     monkeypatch.setattr(probe, "run", fake_run)
@@ -268,7 +274,7 @@ def test_admitted_batch_aborts_on_first_missing_cost_and_preserves_partial_recei
     args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False,
                            control_verdict=tmp_path / "validated-before-execute.json")
     with pytest.raises(probe.LiveTransportError, match="batch cost metadata missing"):
-        asyncio.run(probe.execute(args, [{}, {}, {}]))
+        asyncio.run(probe.execute(args, [{"id": "case-00"}, {"id": "case-01"}, {"id": "case-02"}]))
     assert len(calls) == 2 and not out.exists()
     evidence = json.loads((tmp_path / "batch.json.failed.json").read_text())
     assert evidence["released"] is False and evidence["http_attempts"] == 2
@@ -426,7 +432,7 @@ def test_admitted_batch_stops_on_missing_or_repeated_request_id(tmp_path, monkey
     args = SimpleNamespace(out=out, revision="313ea9d", rewrite=False,
                            control_verdict=tmp_path / "verified-control.json")
     with pytest.raises(probe.LiveTransportError, match=expected):
-        asyncio.run(probe.execute(args, [{}, {}, {}]))
+        asyncio.run(probe.execute(args, [{"id": "case-00"}, {"id": "case-01"}, {"id": "case-02"}]))
     assert len(calls) == 2 and not out.exists()
     failed = json.loads((tmp_path / "batch.json.failed.json").read_text())
     assert failed["released"] is False and failed["http_attempts"] == 2
@@ -581,3 +587,65 @@ def test_direct_executor_rejects_out_of_scope_rewrite_before_creating_http_clien
                            rewrite=True, control_verdict=tmp_path / "fixture-verdict.json")
     with pytest.raises(ValueError, match="only allowed for the admitted candidate"):
         asyncio.run(probe.execute(args, []))
+
+
+@pytest.mark.parametrize(("rewrite", "sequence", "sent"), [
+    (True, [("one", "initial"), ("one", "rewrite"), ("one", "rewrite")], 2),
+    (True, [("one", "rewrite")], 0),
+    (True, [("one", "initial"), ("one", "initial")], 1),
+    (True, [("outside", "initial")], 0),
+    (True, [("one", None)], 0),
+    (False, [("one", "initial"), ("one", "rewrite")], 1),
+])
+def test_executor_rejects_attempts_outside_the_selected_case_sequence(tmp_path, monkeypatch, rewrite, sequence, sent):
+    import json
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+
+    calls = []
+
+    async def fake_run(*_args, live_transport):
+        async def fake_send(*_args, **_kwargs):
+            calls.append(1)
+            return httpx.Response(200, json={"model": EXPECTED_MODEL,
+                "id": f"fixture-attempt-{len(calls)}", "usage": {"cost": 0}})
+        live_transport.send = fake_send
+        for case_id, phase in sequence:
+            await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                      case_id=case_id, attempt=phase)
+        return {"run": {"transport": "fake"}}
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "batch.json"
+    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=rewrite,
+                           control_verdict=tmp_path / "fixture-verdict.json")
+    with pytest.raises(probe.LiveTransportError, match="case request sequence rejected"):
+        asyncio.run(probe.execute(args, [{"id": "one"}, {"id": "two"}]))
+    assert len(calls) == sent and not out.exists()
+    sidecar = json.loads((tmp_path / "batch.json.failed.json").read_text())
+    assert sidecar["http_attempts"] == sent and sidecar["released"] is False
+    assert len(sidecar["private_receipts"]) == sent
+
+
+def test_case_limits_reset_by_case_not_by_attempt_order(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+
+    calls = []
+
+    async def fake_run(*_args, live_transport):
+        async def fake_send(*_args, **_kwargs):
+            calls.append(1)
+            return httpx.Response(200, json={"model": EXPECTED_MODEL,
+                "id": f"fixture-attempt-{len(calls)}", "usage": {"cost": 0}})
+        live_transport.send = fake_send
+        for case_id, phase in [("one", "initial"), ("two", "initial"), ("one", "rewrite"), ("two", "rewrite")]:
+            await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                      case_id=case_id, attempt=phase)
+        return {"run": {"transport": "fake"}}
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    args = SimpleNamespace(out=tmp_path / "batch.json", revision="313ea9d", rewrite=True,
+                           control_verdict=tmp_path / "fixture-verdict.json")
+    result = asyncio.run(probe.execute(args, [{"id": "one"}, {"id": "two"}]))
+    assert len(calls) == len(result["private_receipts"]) == 4

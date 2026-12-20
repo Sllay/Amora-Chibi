@@ -260,8 +260,8 @@ aprovado no pacote: `540c8b8` e `313ea9d`. Um parecer com outro commit
 ou duas grafias do mesmo commit não admite lote. Abreviações inequívocas
 deste par são registradas como SHA completo.
 
-O pacote atual fixa os probes de `e4feaf96b5d0658960217d9eef57308b10d1b447`,
-SHA-256 `2ad3a78926a12cfcdabe73c7700a79724b7dcfbb13abc2e1d852bd167d91872b`.
+O pacote atual fixa os probes de `8b40ff53c1df4b206684df523082c42e94800ead`,
+SHA-256 `319dcb367fa60edf392dd25b8795f2e7930cbaed9be157b6252f32472dd6ac3d`.
 A conferência parou no interpretador inerte, sem iniciar o executor ou
 enviar nada ao app. Pacotes locais anteriores foram preservados.
 
@@ -344,6 +344,12 @@ seja investigado, mas ele não libera o lote.
 A opção `--rewrite` só é aceita no lote admitido da candidata. Controle
 individual de qualquer braço e lote da base recusam a opção antes de
 criar o cliente HTTP.
+Além do teto global, o transporte só envia a chamada inicial por
+caso selecionado e no máximo uma reescrita posterior na candidata
+admitida. Um caso estranho, inicial duplicada, fase fora da ordem ou
+terceira chamada para o mesmo caso para antes do HTTP, mesmo com
+otimizações do Python e saldo no teto global. Só tentativas que chegaram
+ao transporte e seus recibos parciais ficam no arquivo de falha.
 
 Pacote local atualizado para os probes de `11ca39eba6b046727bad9dd2a47faec3746989bf`,
 SHA-256 `fc54c86c650330323919488e86cb586cadc20ba830179887c99f4ddfdcb678cf`. O manifesto e o

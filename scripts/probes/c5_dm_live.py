@@ -50,9 +50,12 @@ class LiveTransportError(RuntimeError):
 
 
 class InferwayOnly:
-    def __init__(self, send, budget, *, require_explicit_zero=False):
+    def __init__(self, send, budget, *, require_explicit_zero=False, case_ids=None, allow_rewrite=False):
         self.send = send
         self.require_explicit_zero = require_explicit_zero
+        self.case_ids = frozenset(case_ids) if case_ids is not None else None
+        self.allow_rewrite = allow_rewrite
+        self.case_attempts = {}
         self.budget = budget
         self.failure = None
         self.attempts = 0
@@ -73,6 +76,19 @@ class InferwayOnly:
             self.stop("route or model changed before dispatch")
         if self.budget <= 0:
             self.stop("C5 request ceiling reached")
+        if self.case_ids is not None:
+            if not isinstance(case_id, str) or case_id not in self.case_ids:
+                self.stop("C5 case request sequence rejected before dispatch")
+            previous = self.case_attempts.get(case_id, 0)
+            if previous == 0:
+                allowed = "initial"
+            elif previous == 1 and self.allow_rewrite:
+                allowed = "rewrite"
+            else:
+                allowed = None
+            if allowed is None or attempt != allowed:
+                self.stop("C5 case request sequence rejected before dispatch")
+            self.case_attempts[case_id] = previous + 1
         self.budget -= 1
         self.attempts += 1
         marker = _ALLOWED_HTTP.set(True)
@@ -172,6 +188,8 @@ async def execute(args, cases):
             send,
             len(cases) * (2 if args.rewrite else 1),
             require_explicit_zero=args.control_verdict is not None,
+            case_ids=[case["id"] for case in cases],
+            allow_rewrite=args.rewrite,
         )
         try:
             with tempfile.TemporaryDirectory(prefix="c5-live-private-") as root:
