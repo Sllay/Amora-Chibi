@@ -257,3 +257,24 @@ test('cobertura humana de 28 preferências sem todas as notas não completa a ap
   assert.equal(r.complete, false);
   assert.equal(r.missing_scores, 6);
 });
+
+test('cópias do mesmo voto humano não ganham peso por grafia do pseudônimo', () => {
+  const { votes, key } = fictionalReview(corpus);
+  const pair_set_id = 'a'.repeat(64);
+  const rows = votes.votes.map((vote) => ({ ...vote, reviewer: 'Revisão-1', pair_set_id }));
+  const tally = (ballots) => tallyBlindReview({
+    votes: { review_source: 'human_blind', pair_set_id, votes: ballots },
+    key: { ...key, pair_set_id, run: { corpus_sha256 },
+      review_key_id: reviewKeyId(pair_set_id, corpus_sha256, key.pairs) },
+    corpusBytes,
+  });
+  const retry = rows.map((v) => ({ ...v, reviewer: '  REVISÃO-1  '.normalize('NFD') }));
+  assert.throws(() => tally([...rows, ...retry]), /voto duplicado/);
+  for (const reviewer of ['', '  ', null, 7, 'revisão\u0000um']) {
+    const invalid = rows.map((v) => ({ ...v, reviewer }));
+    assert.throws(() => tally(invalid), /pseudônimo de revisor inválido/);
+  }
+  const independent = rows.map((v) => ({ ...v, reviewer: 'revisão-2' }));
+  assert.equal(tally([...rows, ...independent]).votes_counted, 56);
+  assert.deepEqual(tally(rows.map((v, i) => i % 2 ? retry[i] : v)).reviewers, ['revisão-1']);
+});

@@ -51,6 +51,12 @@ function asArray(input, field) {
   return null;
 }
 
+function reviewerId(value, human) {
+  if (!human) return value ?? 'anonimo';
+  if (typeof value !== 'string' || !value.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(value)) return null;
+  return value.trim().toLowerCase().normalize('NFC') || null;
+}
+
 export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, corpusBytes }) {
   const errors = [];
   const human = votesInput?.review_source === 'human_blind';
@@ -137,10 +143,11 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     if (!['A', 'B', 'tie'].includes(v.preference)) {
       errors.push(`voto de ${v.case_id} com preference inválida: ${v.preference} (A, B ou tie)`);
     }
-    const reviewer = v.reviewer ?? 'anonimo';
+    const reviewer = reviewerId(v.reviewer, human);
+    if (reviewer === null) { errors.push(`pseudônimo de revisor inválido em ${v.case_id}`); continue; }
     reviewers.add(reviewer);
     const stamp = `${reviewer}\u0000${v.case_id}`;
-    if (seenVote.has(stamp)) errors.push(`voto duplicado de ${reviewer} em ${v.case_id}`);
+    if (seenVote.has(stamp)) errors.push(`voto duplicado para o mesmo revisor em ${v.case_id}`);
     seenVote.add(stamp);
     for (const side of ['A', 'B']) {
       const scores = v.scores?.[side];
@@ -164,7 +171,7 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
 
   // Pares faltantes por revisor (quem votou em algo deve votar nos 28).
   const votedByReviewer = new Map([...reviewers].map((r) => [r, new Set()]));
-  for (const v of votes) votedByReviewer.get(v.reviewer ?? 'anonimo').add(v.case_id);
+  for (const v of votes) votedByReviewer.get(reviewerId(v.reviewer, human)).add(v.case_id);
   const missingByReviewer = Object.create(null);
   for (const [reviewer, voted] of votedByReviewer) {
     missingByReviewer[reviewer] = [...caseById.keys()].filter((id) => !voted.has(id));

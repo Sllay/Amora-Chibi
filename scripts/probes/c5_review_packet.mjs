@@ -233,6 +233,7 @@ function renderMarkdown(packetCases, voteForm) {
   lines.push(
     '## Formulário de voto (JSON, mesmo formato da apuração)',
     '',
+    'Use o mesmo pseudônimo em reviewer em todos os seus votos; não use dados pessoais.',
     'Preencha preference ("A", "B" ou "tie"), notas 1–5 e as marcações',
     'true/false de cada caso; não altere os case_id.',
     '',

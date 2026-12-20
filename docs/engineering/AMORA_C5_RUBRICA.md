@@ -61,6 +61,8 @@ Comentário livre (1 linha): ______________________________________
 - Taxa de vitória do candidato = vitórias / (vitórias + derrotas), empates fora.
 - Reportar também média por dimensão e por categoria, e a contagem bruta de
   empates. Categoria com menos de 3 pares avaliados não entra na conclusão.
+- Use um pseudônimo estável por avaliador, sem dados pessoais. Espaços nas
+  pontas, maiúsculas e grafias Unicode equivalentes não criam outro avaliador.
 - Divergência entre avaliadores: registrar os dois formulários, não descartar.
 
 ## Revisão de casos-limite (lote `c5/uriel-revisao`)
