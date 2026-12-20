@@ -58,8 +58,8 @@ Comentário livre (1 linha): ______________________________________
 - A apuração humana só fica completa com as cinco notas em cada lado de
   cada voto. Preferência registrada sem todas as notas não fecha o parecer.
 
-- Respostas literalmente iguais exigem empate e as mesmas marcações de
-  perguntas e violações nos dois lados.
+- Respostas literalmente iguais exigem empate, notas iguais e as mesmas
+  marcações de perguntas e violações nos dois lados.
 - Taxa de vitória do candidato = vitórias / (vitórias + derrotas), empates fora.
 - Reportar também média por dimensão e por categoria, e a contagem bruta de
   empates. Categoria com menos de 3 pares avaliados não entra na conclusão.

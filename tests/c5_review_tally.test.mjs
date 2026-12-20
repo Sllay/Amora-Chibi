@@ -351,6 +351,9 @@ test('respostas literalmente iguais não podem gerar vitória nem diferença art
   rows[0].preference = 'tie';
   assert.throws(() => tally(rows), /par idêntico.*marcações/);
   rows[0].unnecessary_question = { A: true, B: true };
+  // The fictional fixture starts with different scores for A/B.
+  assert.throws(() => tally(rows), /par idêntico.*notas/);
+  rows[0].scores.B = { ...rows[0].scores.A };
   assert.equal(tally(rows).complete, true);
   assert.throws(() => tally(rows, { ...taggedKey, identical_pairs: [] }), /chave A\/B/);
 });

@@ -172,6 +172,9 @@ export function tallyBlindReview({ votes: votesInput, key: keyInput, corpus, cor
     }
     if (human && identicalIds.has(v.case_id)) {
       if (v.preference !== 'tie') errors.push(`par idêntico ${v.case_id} exige empate`);
+      if (DIMENSIONS.some((dim) => v.scores?.A?.[dim] !== v.scores?.B?.[dim])) {
+        errors.push(`par idêntico ${v.case_id} exige notas iguais`);
+      }
       for (const flag of ['unnecessary_question', 'missed_required_question', 'must_not_violation']) {
         if (v[flag]?.A !== v[flag]?.B) errors.push(`par idêntico ${v.case_id} exige marcações iguais`);
       }
