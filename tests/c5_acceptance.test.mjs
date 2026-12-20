@@ -482,3 +482,17 @@ test('proveniência fictícia nos votos ou na chave não pode virar aceite human
     assert.notEqual(acceptanceVerdict(input).overall, 'fechado');
   }
 });
+
+test('parecer não fecha quando médias da revisão contradizem as notas por categoria', () => {
+  for (const change of [
+    (tally) => { tally.dimension_means.candidate.naturalidade = 5; },
+    (tally) => { tally.by_category.casual.dimension_means.base.memoria = null; },
+    (tally) => { tally.by_category.casual.dimension_means.candidate.emocao = 6; },
+  ]) {
+    const input = passingShapeFixture();
+    change(input.tally);
+    const result = acceptanceVerdict(input);
+    assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
+    assert.equal(result.overall, 'reprovado');
+  }
+});

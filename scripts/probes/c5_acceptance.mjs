@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseReceiptInput, receiptInputFailure } from './c5_receipts_wire.mjs';
 import { isReviewPairSetId } from './c5_review_identity.mjs';
+import { DIMENSIONS } from './c5_review_tally.mjs';
 
 const PASS = 'passou';
 const FAIL = 'falhou';
@@ -123,6 +124,26 @@ function voteTotalsMatch(tally) {
     && totals.every((count) => Number.isSafeInteger(count) && count >= 0)
     && totals.reduce((sum, count) => sum + count, 0) === tally.votes_counted
     && categoryVotesMatch(tally, reviewers.length);
+}
+
+function dimensionMeansMatch(tally) {
+  const inScale = (n) => Number.isFinite(n) && n >= 1 && n <= 5;
+  for (const arm of ['base', 'candidate']) {
+    for (const dimension of DIMENSIONS) {
+      const overall = tally.dimension_means?.[arm]?.[dimension];
+      if (!inScale(overall)) return false;
+      let sum = 0;
+      for (const row of Object.values(tally.by_category)) {
+        const value = row.dimension_means?.[arm]?.[dimension];
+        if (!inScale(value)) return false;
+        sum += value * row.votes;
+      }
+      // With complete scores, every vote contributes one score per arm and dimension.
+      const weightedMean = sum / tally.votes_counted;
+      if (Math.abs(overall - weightedMean) > 8 * Number.EPSILON) return false;
+    }
+  }
+  return true;
 }
 
 function questionReduction(tally) {
@@ -224,6 +245,7 @@ export function acceptanceVerdict(input = {}) {
     && tally?.review_source === 'human_blind' && tally.complete === true && tally.missing_scores === 0
     && tally.pairs_voted === 28 && tally.corpus_cases === 28;
   const inconsistentVotes = humanComplete && !voteTotalsMatch(tally);
+  const inconsistentScores = humanComplete && !inconsistentVotes && !dimensionMeansMatch(tally);
   const items = {};
 
   // Custo explícito: conciliação do lote fechada com total zero.
@@ -259,6 +281,7 @@ export function acceptanceVerdict(input = {}) {
   else if (otherReviewCorpus) items.avaliacao_humana_cega = item(FAIL, 'corpus da apuração ou da geração não corresponde ao C5');
   else if (wrongReviewKey) items.avaliacao_humana_cega = item(FAIL, 'chave A/B da apuração não corresponde à geração');
   else if (inconsistentVotes) items.avaliacao_humana_cega = item(FAIL, 'placar ou cobertura incompatível com os votos contados');
+  else if (inconsistentScores) items.avaliacao_humana_cega = item(FAIL, 'médias inválidas ou incompatíveis com as categorias');
   else if (!humanComplete || !Number.isInteger(wins) || !Number.isInteger(losses) || wins < 0 || losses < 0) {
     items.avaliacao_humana_cega = item(PENDING, 'aguardando 28 pares reais e avaliação humana cega do mesmo caderno');
   } else if (wins > losses) {
