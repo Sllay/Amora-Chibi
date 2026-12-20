@@ -224,3 +224,24 @@ def test_pair_publication_does_not_clobber_a_concurrent_output(comparison_cli, m
         report.main()
     assert pairs.read_bytes() == b"other execution"
     assert not list(pairs.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(("source", "old", "new"), [
+    ("base.json", '"text":', '"\\u0074ext":"resposta fictícia anterior","text":'),
+    ("candidate.json", '"latency_ms":', '"latency_ms":999,"latency_ms":'),
+    ("corpus.json", '"category":', '"category":"categoria anterior","category":'),
+    ("base.json", '"latency_ms": 1,', '"latency_ms": NaN,'),
+])
+def test_cli_rejects_ambiguous_runtime_artifacts_before_writing_outputs(
+    comparison_cli, source, old, new,
+):
+    pairs, key = comparison_cli
+    artifact = pairs.parent / source
+    raw = artifact.read_text(encoding="utf-8")
+    assert old in raw
+    artifact.write_text(raw.replace(old, new, 1), encoding="utf-8")
+    with pytest.raises(SystemExit) as result:
+        report.main()
+    assert result.value.code == 2
+    assert not pairs.exists()
+    assert not key.exists()

@@ -17,6 +17,29 @@ from statistics import median
 from tempfile import NamedTemporaryFile
 
 
+class InvalidComparisonJSON(ValueError):
+    pass
+
+
+def read_comparison_json(raw, source):
+    def unique_fields(pairs):
+        fields = {}
+        for name, value in pairs:
+            if name in fields:
+                raise ValueError("duplicate field")
+            fields[name] = value
+        return fields
+
+    def reject_constant(_):
+        raise ValueError("invalid JSON constant")
+
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields,
+                          parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise InvalidComparisonJSON(f"invalid or ambiguous JSON in {source}") from None
+
+
 def _index(report):
     rows = report["cases"]
     indexed = {row["id"]: row for row in rows}
@@ -153,7 +176,7 @@ def comparison(base, candidate, *, random=None, corpus_bytes=None):
         for arm, report in (("base", base), ("candidate", candidate)):
             private[arm]["receipt_set_id"] = batch_receipt_set_id(arm, report.get("private_receipts"))
     if corpus_bytes is not None:
-        private["pair_set_id"] = review_pair_set_id(pairs, json.loads(corpus_bytes.decode("utf-8")))
+        private["pair_set_id"] = review_pair_set_id(pairs, read_comparison_json(corpus_bytes, "review corpus"))
         private["review_key_id"] = review_key_id(
             private["pair_set_id"], sha256(corpus_bytes).hexdigest(), reveal
         )
@@ -183,9 +206,14 @@ def main():
     for path in (args.private_report, args.pairs):
         if os.path.lexists(path):
             raise FileExistsError(path)
-    pairs, metrics = comparison(json.loads(args.base.read_text(encoding="utf-8")),
-                                json.loads(args.candidate.read_text(encoding="utf-8")),
-                                corpus_bytes=args.corpus.read_bytes())
+    try:
+        pairs, metrics = comparison(
+            read_comparison_json(args.base.read_bytes(), "base report"),
+            read_comparison_json(args.candidate.read_bytes(), "candidate report"),
+            corpus_bytes=args.corpus.read_bytes(),
+        )
+    except InvalidComparisonJSON as error:
+        parser.error(str(error))
     # Reviewers must never get new pairs without the matching private key.
     # If publishing pairs fails, retain the complete private report and retry
     # with fresh destinations; never overwrite or delete another run's files.
