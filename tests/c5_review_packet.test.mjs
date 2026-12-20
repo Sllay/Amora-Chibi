@@ -180,9 +180,26 @@ test('CLI recusa entrada ambígua ou UTF-8 inválido antes de produzir Markdown'
     assert.doesNotMatch(result.stderr, /texto fictício anterior/);
   }
   writeFileSync(pairsFile, validPairs);
-  writeFileSync(corpusFile, validCorpus.replace(corpus.cases[0].category, 'categoria-ficticia'));
+  writeFileSync(corpusFile, readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url)));
   const good = spawnSync(process.execPath, [cli, pairsFile, corpusFile], { encoding: 'utf8' });
   assert.equal(good.status, 0, good.stderr);
-  assert.match(good.stdout, /categoria-ficticia/);
   assert.match(good.stdout, /Caderno do revisor/);
+});
+
+test('CLI não gera caderno real para corpus trocado ou reduzido, mesmo com pares compatíveis', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'c5-review-corpus-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pairsFile = join(dir, 'pairs.json');
+  const corpusFile = join(dir, 'fixture-cases.json');
+  const cli = fileURLToPath(new URL('../scripts/probes/c5_review_packet.mjs', import.meta.url));
+  const changed = structuredClone(corpus);
+  changed.cases[0].question_expected = 'required';
+  for (const alternate of [{ cases: corpus.cases.slice(0, 1) }, changed]) {
+    writeFileSync(corpusFile, JSON.stringify(alternate));
+    writeFileSync(pairsFile, JSON.stringify(fictionalPairs(alternate).pairs));
+    const result = spawnSync(process.execPath, [cli, pairsFile, corpusFile], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /corpus não corresponde ao corpus oficial do C5/);
+  }
 });

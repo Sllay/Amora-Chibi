@@ -27,6 +27,7 @@
 //
 // pares.json: { "pairs": [ { "id": "casual-01", "input": "<mensagem do
 //   corpus>", "A": "<resposta>", "B": "<resposta>" }, ... 28 pares ] }
+// Para pares reais, o corpus informado deve ser uma cópia exata do oficial.
 // A saída é o caderno em Markdown; o formulário de voto em JSON (mesmo
 // formato que a apuração consome) vai embutido no fim do caderno e também
 // é devolvido por buildBlindReviewPacket().vote_form.
@@ -260,13 +261,20 @@ export function fictionalPairs(corpus) {
   };
 }
 
-function loadPacketInput(path, subject) {
+function loadPacketInput(path, subject, expectedCorpus) {
+  let bytes;
+  let data;
   try {
-    const raw = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
-    return parseReceiptInput(raw, []);
+    bytes = readFileSync(path);
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    data = parseReceiptInput(raw, []);
   } catch (error) {
     throw new Error(receiptInputFailure(error, subject));
   }
+  if (expectedCorpus && !bytes.equals(readFileSync(expectedCorpus))) {
+    throw new Error('corpus não corresponde ao corpus oficial do C5; não gerar caderno');
+  }
+  return data;
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
@@ -277,9 +285,9 @@ if (isMain) {
     process.exitCode = 2;
   } else {
     try {
-      const corpus = loadPacketInput(
-        corpusPath ?? new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url), 'corpus',
-      );
+      const officialCorpus = new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url);
+      const corpus = loadPacketInput(corpusPath ?? officialCorpus, 'corpus',
+        corpusPath && inputPath !== '--fictional' ? officialCorpus : undefined);
       if (inputPath === '--fictional') {
         const packet = buildBlindReviewPacket({ corpus, pairs: fictionalPairs(corpus) });
         console.log(`caderno fictício ok: ${packet.packet_cases} casos, formulário com ${packet.vote_form.votes.length} votos`);
