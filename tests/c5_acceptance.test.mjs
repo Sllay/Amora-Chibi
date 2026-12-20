@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { acceptanceVerdict, fictionalAcceptance } from '../scripts/probes/c5_acceptance.mjs';
 import { reconcileBatchCost, fictionalBatchReceipts } from '../scripts/probes/c5_batch_cost.mjs';
 import { reconcileControlReceipts, fictionalControlReceipts } from '../scripts/probes/c5_control_receipts.mjs';
@@ -535,4 +536,26 @@ test('parecer não conta a mesma pessoa duas vezes por variação do pseudônimo
   const result = acceptanceVerdict(input);
   assert.equal(result.items.avaliacao_humana_cega.status, 'falhou');
   assert.equal(result.overall, 'reprovado');
+});
+
+test('CLI não aprova resumo corrompido mesmo quando o pseudônimo muda de forma coerente', (t) => {
+  const input = passingShapeFixture();
+  const reviewer = input.tally.reviewers[0];
+  const dir = mkdtempSync(join(tmpdir(), 'c5-verdict-utf8-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'resumos.json');
+  const cli = fileURLToPath(new URL('../scripts/probes/c5_acceptance.mjs', import.meta.url));
+  const raw = JSON.stringify(input);
+  const damaged = Buffer.from(raw.replaceAll(JSON.stringify(reviewer), '"\x00"'))
+    .map((byte) => byte === 0 ? 0xff : byte);
+  writeFileSync(path, damaged);
+  const bad = spawnSync(process.execPath, [cli, path], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  const rejected = JSON.parse(bad.stdout);
+  assert.match(rejected.input_error, /arquivo JSON de parecer inválido/);
+  assert.notEqual(rejected.overall, 'fechado');
+  writeFileSync(path, raw);
+  const good = spawnSync(process.execPath, [cli, path], { encoding: 'utf8' });
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(JSON.parse(good.stdout).overall, 'fechado');
 });

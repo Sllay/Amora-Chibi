@@ -371,7 +371,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     input = arg === '--fictional'
       ? fictionalAcceptance()
-      : parseReceiptInput(readFileSync(arg, 'utf8'), ['total_cost', 'critical_regressions', 'candidate_wins', 'base_wins', 'ties',
+      : parseReceiptInput(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(arg)),
+        ['total_cost', 'critical_regressions', 'candidate_wins', 'base_wins', 'ties',
         'base', 'candidate', 'forbidden_votes', 'unnecessary_question',
         'missed_required_question', 'must_not_violation', 'required_votes',
         'missed_required_question_candidate', 'must_not_violation_candidate']);
