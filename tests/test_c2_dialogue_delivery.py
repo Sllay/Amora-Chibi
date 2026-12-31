@@ -419,3 +419,22 @@ def test_structured_runtime_wires_narrow_enforcement_and_keeps_delivery_referenc
     assert "dialogue_plan_enforcement_required(context)" in source
     # C1 post-queue delivery reference (revocation gate) must stay intact.
     assert "plan._delivery_memory_ids = tuple(context.selected_memory_ids())" in source
+
+
+@pytest.mark.parametrize("tail", ["Diz aí o teu filme preferido.", "Me conta como foi lá", "Quer me contar mais?"])
+def test_recovery_preserves_answer_before_independent_solicitation(tail):
+    plan, context = _answer_context()
+    raw = {"moves": [{"kind": plan.response_moves[0], "text": "Paris é a capital. " + tail}], "closing": "statement"}
+    with pytest.raises(RealizationError, match="unauthorized question"):
+        RealizationValidator.parse_and_validate(context, raw, enforce_dialogue_plan=False, enforce_questions=True)
+    recovered = RealizationValidator.recover_trailing_followup(context, raw)
+    assert recovered is not None and recovered.text == "Paris é a capital."
+
+
+@pytest.mark.parametrize("text", ["Diz aí o teu filme preferido.", "Paris é a capital. Me conta como foi lá. Eu gosto de Paris.",
+                                  'Paris é a capital. Ele disse "Me conta como foi lá".',
+                                  "Paris é a capital. Não sei como você se sentiu."])
+def test_recovery_does_not_strip_questions_only_middle_quotes_or_declarations(text):
+    plan, context = _answer_context()
+    raw = {"moves": [{"kind": plan.response_moves[0], "text": text}], "closing": "statement"}
+    assert RealizationValidator.recover_trailing_followup(context, raw) is None

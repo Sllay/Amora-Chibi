@@ -88,12 +88,23 @@ class InferwayCognitiveProvider:
         prompt = ProviderPrompt.from_context(context, task=(
             "AMORA REALIZATION CONTRACT\n" + realization_instruction(context, compact_support=True)
         ), compact_acir=True)
+        schema = _realization_schema(context)
+        plan = context.dialogue_plan
+        # Do not advertise a closing expressly forbidden by the same Core
+        # contract on private owner dialogue. Reflection/clarification and
+        # special surfaces retain their existing schema and validation.
+        if (context.speaker_id == "PERSON_BK" and context.scene_visibility == "private"
+                and plan.get("ask_followup") is False and not plan.get("allow_reflective_question")
+                and not context.temporal_opportunity and not context._fiction_scene
+                and not context._detail_section and not context._continuity_evidence
+                and "SCHEDULED_REMINDER" not in context.reason_codes):
+            schema["properties"]["closing"]["enum"] = ["none", "statement"]
         payload = {
             "model": self.MODEL, "messages": prompt.chat_messages(),
             "stream": False, "temperature": 0.70, "top_p": 0.80,
             "max_tokens": _dialogue_token_budget(context),
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "amora_realization", "schema": _realization_schema(context),
+                "name": "amora_realization", "schema": schema,
             }},
         }
         ensure_payload(context, payload, descriptor=self.descriptor)

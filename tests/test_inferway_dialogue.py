@@ -180,3 +180,23 @@ def test_api_lifespan_owns_inferway_transport(tmp_path, monkeypatch):
         assert provider._http_client is None
     finally:
         core.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask, reflective, expected_closing", [
+    (False, False, ["none", "statement"]),
+    (True, False, ["none", "statement", "question"]),
+    (False, True, ["none", "statement", "question"]),
+])
+async def test_inferway_schema_does_not_offer_forbidden_question_closing(monkeypatch, ask, reflective, expected_closing):
+    import httpx
+    async def send(client, url, *, headers, json):
+        schema = json["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["closing"]["enum"] == expected_closing
+        return httpx.Response(200, json={"model": InferwayCognitiveProvider.MODEL,
+            "choices": [{"finish_reason": "stop", "message": {"content":
+             '{"moves":[{"kind":"answer_question","text":"Paris."}],"closing":"statement"}'}}]})
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    p = InferwayCognitiveProvider(Secret())
+    await p.realize(context(dialogue_plan={"ask_followup": ask, "allow_reflective_question": reflective,
+        "act": "answer_question", "closing_mode": "natural", "response_moves": ["answer_question"]}))

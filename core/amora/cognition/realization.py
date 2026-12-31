@@ -274,9 +274,20 @@ class RealizationValidator:
         last = frame.moves[-1]
         # Spaces preserve offsets and protect punctuation inside quotations.
         masked = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), last.text)
-        match = re.search(r"(?:^|(?<=[.!])\s+)([^.!?\n]+\?)\s*$", masked)
+        match = re.search(r"(?:^|(?<=[.!])\s+)([^.!?\n]+[.!?]?)\s*$", masked)
         if match is None:
             return None
+        suffix = last.text[match.start(1):].strip()
+        # Our question validator also recognizes imperatives without '?'.
+        # Recover only an explicit standalone request, not ambiguous
+        # declarative clauses or quoted questions, in that non-question case.
+        if not genuine_questions(suffix):
+            return None
+        if not match.group(1).rstrip().endswith("?"):
+            normalized = _normalize_for_question_scan(_QUOTED_SPAN_RE.sub(" ", suffix))
+            normalized = re.sub(r"^(?:e\s+)?(?:por favor[, ]+)?", "", normalized)
+            if not _SOLICITATION_RE.match(normalized):
+                return None
         prefix = last.text[:match.start(1)].rstrip()
         moves = list(frame.moves[:-1])
         if prefix:

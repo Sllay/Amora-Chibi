@@ -164,10 +164,26 @@ class InferwayOnly:
         role = message.get("role")
         content = message.get("content")
         has_content = isinstance(content, str) and bool(content.strip())
+        frame_shape = None
         structured = False
         if has_content:
             try:
-                structured = isinstance(json.loads(content), dict)
+                decoded = json.loads(content)
+                structured = isinstance(decoded, dict)
+                if structured:
+                    moves = decoded.get("moves")
+                    closing = decoded.get("closing")
+                    if isinstance(moves, list) and 1 <= len(moves) <= 5 and all(
+                        isinstance(m, dict) and isinstance(m.get("text"), str) and len(m["text"]) <= 1200 for m in moves
+                    ):
+                        from amora.cognition.realization import genuine_questions
+                        text = " ".join(m["text"].strip() for m in moves)
+                        frame_shape = {
+                            "closing": closing if closing in ("none", "statement", "question") else "other",
+                            "question_count": max(len(genuine_questions(text)), sum(len(genuine_questions(m["text"])) for m in moves)),
+                            "question_move_count": sum(m.get("kind") in ("ask_followup", "ask_question", "request_more") for m in moves),
+                            "last_move_has_question": bool(genuine_questions(moves[-1]["text"])),
+                        }
             except (ValueError, RecursionError):
                 pass
         self.response_diagnostics.append({
@@ -175,6 +191,7 @@ class InferwayOnly:
             "role": role if role in ("assistant", "tool") else "other",
             "content_present": has_content,
             "json_object": structured,
+            **({"frame_shape": frame_shape} if frame_shape is not None else {}),
         })
         if self.require_explicit_zero or self.defer_free_ledger:
             if not cost_confirmed and not self.defer_free_ledger:

@@ -788,3 +788,16 @@ def test_cancelled_dispatch_survives_core_timeout_and_identifies_attempt(tmp_pat
     assert sidecar["interrupted_dispatch"]["case_id"] == "one"
     assert sidecar["interrupted_dispatch"]["attempt"] == "rewrite"
     assert sidecar["interrupted_dispatch"]["elapsed_ms"] >= 0
+
+
+def test_live_diagnostics_identify_question_shape_without_rejected_text():
+    import json
+    async def send(_url, **_kwargs):
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": "fixture-shape",
+            "usage": {"cost": 0}, "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+            "content": json.dumps({"closing": "question", "moves": [{"kind": "respond", "text": "Resposta fictícia. Diz aí o teu nome secreto."}]})}}]})
+    transport = InferwayOnly(send, 1)
+    asyncio.run(transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL}))
+    assert transport.response_diagnostics[0]["frame_shape"] == {"closing": "question", "question_count": 1,
+        "question_move_count": 0, "last_move_has_question": True}
+    assert "nome secreto" not in repr(transport.response_diagnostics)

@@ -471,3 +471,25 @@ privacidade/entrega do C5, admissão live e contrato C2 passaram, sem rede.
 Essa regressão demonstra um defeito possível na classe observada, não
 reconstitui o texto real nem garante que uma rodada nova passe. C5 aberto,
 sem aceite de custo individual, avaliação humana ou autorização de release.
+
+Reteste real 03:05 BRT, revisão `a19a8c9`: o controle da candidata em
+`casual-01` recebeu um HTTP 200 (JSON, assistant, stop), porém a saída foi
+rejeitada com `FOLLOWUP_NOT_AUTHORIZED`. Nenhum lote da candidata foi
+iniciado nesta rodada. O controle tem uma só tentativa e não habilita a
+reescrita; preserva-se esse limite e a base já concluída. A falha mostra a
+mesma classe, não a redação exata; app parado, comando original restaurado.
+
+Duas divergências adicionais reproduzidas localmente: (1) o validador
+detectava convites explícitos sem pontuação de pergunta, como "Diz aí o teu
+filme preferido.", mas a recuperação de cauda só reconhecia final `?`;
+agora usa a mesma detecção, conservadoramente apenas solicitações explícitas
+independentes no final, mantendo a afirmação original. Citação, declaração,
+pergunta no meio ou sem resposta íntegra continuam sem remoção. (2) O schema
+JSON de Inferway oferecia `closing=question` mesmo quando `ask_followup=false`
+e não havia reflexão permitida em diálogo privado de BK; a projeção não
+oferece mais esse fechamento nesse caso. As permissões de reflexão, pergunta
+necessária e cenas/turnos especiais permanecem. O probe guarda somente
+metadados de forma (fechamento, contagem de perguntas e de moves, presença
+no último move), sem copiar o texto rejeitado. 151 testes Python focados
+passaram; nada prova que a resposta real anterior tinha essa forma. Não
+alterar o limite do controle ou considerar a falha como liberação do lote.
