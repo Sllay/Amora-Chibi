@@ -10,7 +10,7 @@ case "$build" in *[!0-9a-f]*|'') exit 2;; esac
 [ "${#build}" = 40 ] || exit 2
 base="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 [ ! -e "$out/identity.json" ] || { echo 'Refusing to overwrite an existing preview'; exit 2; }
-[ "$(sha256sum "$core" | cut -d ' ' -f1)" = '8741f739779b5d5210872bd3d7d99f0f1e56e6c87409e7d26d6bb4b80aa1ef47' ]
+[ "$(sha256sum "$core" | cut -d ' ' -f1)" = '425e88dbf502ae3a91c00ea8543c953effe82549490cee34af769bb0389f7d6b' ]
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git clone --quiet --no-checkout https://github.com/Live2D/CubismWebFramework.git "$tmp/framework"

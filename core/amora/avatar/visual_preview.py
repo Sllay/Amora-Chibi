@@ -4,7 +4,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-CORE_SHA = "8741f739779b5d5210872bd3d7d99f0f1e56e6c87409e7d26d6bb4b80aa1ef47"
+CORE_SHA = "425e88dbf502ae3a91c00ea8543c953effe82549490cee34af769bb0389f7d6b"
 MOC_SHA = "dd23be7602621ea558b3bca17e2a23ebadb4b5d9b5a08eb73b96169b114e5cc0"
 REQUIRED = {"identity.json", "index.html", "app.js", "presentation.js",
             "lab.css", "presentation.css", "live-overlay/index.html", "companion/index.html",
