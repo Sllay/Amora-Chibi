@@ -93,14 +93,45 @@ class InferwayCognitiveProvider:
         # Do not advertise a closing expressly forbidden by the same Core
         # contract on private owner dialogue. Reflection/clarification and
         # special surfaces retain their existing schema and validation.
-        if (context.speaker_id == "PERSON_BK" and context.scene_visibility == "private"
-                and plan.get("ask_followup") is False and not plan.get("allow_reflective_question")
-                and not context.temporal_opportunity and not context._fiction_scene
-                and not context._detail_section and not context._continuity_evidence
-                and "SCHEDULED_REMINDER" not in context.reason_codes):
+        private_ordinary = (
+            context.speaker_id == "PERSON_BK" and context.scene_visibility == "private"
+            and not context.temporal_opportunity and not context._fiction_scene
+            and not context._detail_section and not context._continuity_evidence
+            and "SCHEDULED_REMINDER" not in context.reason_codes
+        )
+        # The per-turn Core constraint precedes the existing, untouched
+        # personality and evidence. It is never taken from conversation text.
+        messages = prompt.chat_messages()
+        contract = None
+        if private_ordinary and plan.get("ask_followup") is False and not plan.get("allow_reflective_question"):
             schema["properties"]["closing"]["enum"] = ["none", "statement"]
+            contract = (
+                "CONTRATO OBRIGATÓRIO DESTE TURNO — ZERO PERGUNTAS. "
+                "Responda ao assunto diretamente com uma fala completa em português brasileiro, "
+                "sem perguntas reais, retóricas, convites para responder ou pedidos de continuação "
+                "em nenhuma parte da fala ou dos moves. Uma piada pode ter graça em formato de afirmação "
+                "e punchline, sem transformar a fala em pergunta. Citações literais relevantes de outra "
+                "pessoa continuam permitidas; não use uma citação para disfarçar uma pergunta própria. "
+                "Termine com uma afirmação ou reação natural. Respeite exatamente a personalidade e "
+                "as evidências do Core abaixo, sem inventar fatos."
+            )
+        elif (private_ordinary and plan.get("ask_followup") is True
+                and plan.get("closing_mode") == "question"
+                and "CLARIFICATION_REQUIRED" in (plan.get("reason_codes") or [])):
+            schema["properties"]["closing"]["enum"] = ["question"]
+            contract = (
+                "CONTRATO OBRIGATÓRIO DESTE TURNO — UMA PERGUNTA NECESSÁRIA. "
+                "Nomeie somente a lacuna concreta ou risco que o plano identifica. Faça uma única "
+                "frase interrogativa pertinente, com um único ponto de interrogação no fim. "
+                "Se faltarem dois dados da mesma decisão, reúna-os nessa mesma pergunta; "
+                "não divida em várias perguntas nem adicione perguntas de assunto ou convites. "
+                "Pode haver uma afirmação breve antes. closing=question. Não execute, não prometa "
+                "executar, não escolha por BK e não invente informação. Preserve a personalidade abaixo."
+            )
+        if contract is not None:
+            messages[0] = {**messages[0], "content": contract + "\n\n" + messages[0]["content"]}
         payload = {
-            "model": self.MODEL, "messages": prompt.chat_messages(),
+            "model": self.MODEL, "messages": messages,
             "stream": False, "temperature": 0.70, "top_p": 0.80,
             "max_tokens": _dialogue_token_budget(context),
             "response_format": {"type": "json_schema", "json_schema": {

@@ -339,6 +339,14 @@ class RealizationValidator:
         )
 
     @staticmethod
+    def question_count(frame: RealizationFrame) -> int:
+        """The same delivered/per-move count used by the authoritative validator."""
+        combined = " ".join(move.text.strip() for move in frame.moves if move.text.strip())
+        delivered_questions = genuine_questions(combined)
+        per_move_questions = sum(len(genuine_questions(move.text)) for move in frame.moves)
+        return max(len(delivered_questions), per_move_questions)
+
+    @staticmethod
     def validate_question_plan(context: CognitiveContext, frame: RealizationFrame) -> bool:
         plan = context.dialogue_plan
         ask_followup = bool(plan.get("ask_followup", False))
@@ -349,9 +357,7 @@ class RealizationValidator:
         # counts embedded mid-text or in a separate move exactly like a
         # closing one; a quoted interrogative is citation and never counts.
         # Per-move scans catch a question move joined without punctuation.
-        delivered_questions = genuine_questions(combined)
-        per_move_questions = sum(len(genuine_questions(move.text)) for move in frame.moves)
-        question_count = max(len(delivered_questions), per_move_questions)
+        question_count = RealizationValidator.question_count(frame)
 
         # A one-off reflective confirmation is not a new follow-up agenda.
         # The Core grants it only in a narrow, context-aware social plan. The
