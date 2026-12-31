@@ -36,7 +36,7 @@ function passingShapeFixture() {
   return {
     control,
     batch_cost: batch,
-    generated: { pair_set_id, review_key_id: tally.review_key_id, run: { transport: 'inferway_live', model: 'inferway/qwen3.8-27b-uncensored', corpus_sha256 },
+    generated: { pair_set_id, review_key_id: tally.review_key_id, run: { transport: 'inferway_live', model: 'qwen/qwen4-35b-a3b-uncensored', corpus_sha256 },
       base: { n: 28, revision: '540c8b8', receipt_set_id: batch.summary.base.receipt_set_id },
       candidate: { n: 28, revision: '313ea9d', receipt_set_id: batch.summary.candidate.receipt_set_id } },
     tally,

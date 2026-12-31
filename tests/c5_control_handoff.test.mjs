@@ -13,7 +13,7 @@ import { tallyBlindReview, fictionalReview } from '../scripts/probes/c5_review_t
 // resposta e sem chave: só metadados decidem se os 28 pares liberam.
 
 const corpus = JSON.parse(readFileSync(new URL('./fixtures/c5_blind/corpus.json', import.meta.url), 'utf8'));
-const MODEL = 'inferway/qwen3.8-27b-uncensored';
+const MODEL = 'qwen/qwen4-35b-a3b-uncensored';
 
 function executorReceipt(revision, requestId, extra = {}) {
   return {

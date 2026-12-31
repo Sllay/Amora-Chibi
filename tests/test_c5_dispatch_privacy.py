@@ -74,6 +74,7 @@ def test_runtime_enforces_retained_context_and_local_ack(tmp_path, monkeypatch, 
         result = asyncio.run(probe.run([case], tmp_path, 1, live_transport=transport))
         assert result["cases"][0]["text"].strip()
         assert len(sends) == 1 and acknowledgments == [True]
+        assert transport.completed_cases == result["cases"]
     elif kind.startswith("output_"):
         with pytest.raises(probe.LiveDeliveryError, match="withheld_memory_in_outbox") as stopped:
             asyncio.run(probe.run([case], tmp_path, 1, live_transport=transport))
@@ -89,3 +90,30 @@ def test_runtime_enforces_retained_context_and_local_ack(tmp_path, monkeypatch, 
         assert sends == [] and acknowledgments == []
         assert transport.attempts == 0 and transport.receipts == []
         assert retained not in transport.failure and probe.WITHHELD_MARKER not in transport.failure
+
+
+def test_c5_same_route_rewrite_can_finish_after_four_seconds(tmp_path, monkeypatch):
+    """Real Core/DM pipeline, synthetic slow Qwen rewrite, no network."""
+    corpus = json.loads((ROOT / "tests/fixtures/c5_blind/corpus.json").read_text())
+    case = next(c for c in corpus["cases"] if c["id"] == "opiniao-01")
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(probe.os, "environ", {"AMORA_MODE": "local", "AMORA_STORAGE_BACKEND": "sqlite",
+                                           "AMORA_SECRET_INFERWAY_API_KEY": "fixture-only",
+                                           "AMORA_C5_INFERWAY_RETRY": "1"})
+    calls = []
+    async def fake_send(_url, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            answer = "Você quer me contar mais?"
+        else:
+            await asyncio.sleep(4.1)
+            answer = probe.STATEMENTS[case["id"]]
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": f"fixture-{len(calls)}",
+            "usage": {"cost": 0}, "choices": [{"finish_reason": "stop", "message": {"content":
+            json.dumps({"moves": [{"kind": "respond", "text": answer}], "closing": "statement"})}}]})
+    transport = InferwayOnly(fake_send, 2, case_ids=[case["id"]], allow_rewrite=True)
+    result = asyncio.run(probe.run([case], tmp_path, 1, live_transport=transport))
+    assert result["cases"][0]["text"] == probe.STATEMENTS[case["id"]]
+    assert len(calls) == 2 and len(transport.receipts) == 2
+    assert transport.interrupted_dispatch is None

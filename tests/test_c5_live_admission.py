@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts/probes"))
-from c5_dm_live import ENDPOINT, EXPECTED_MODEL, InferwayOnly, TEST_BINDING, binding_present
+from c5_dm_live import ENDPOINT, EXPECTED_MODEL, InferwayOnly, LiveTransportError, TEST_BINDING, binding_present
 
 
 def invoke(broker, *, url=ENDPOINT, model=EXPECTED_MODEL):
@@ -649,3 +649,140 @@ def test_case_limits_reset_by_case_not_by_attempt_order(tmp_path, monkeypatch):
                            control_verdict=tmp_path / "fixture-verdict.json")
     result = asyncio.run(probe.execute(args, [{"id": "one"}, {"id": "two"}]))
     assert len(calls) == len(result["private_receipts"]) == 4
+
+
+def test_masked_transport_failure_preserves_specific_reason(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+    from c5_dm_offline import LiveDeliveryError
+
+    async def fake_run(*_args, live_transport):
+        async def denied(*_args, **_kwargs):
+            return httpx.Response(429, headers={"Retry-After": "23"})
+        live_transport.send = denied
+        try:
+            await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                      case_id="case-00", attempt="initial")
+        except probe.LiveTransportError:
+            # Core turns provider failure into an unusable outbox reply.
+            raise LiveDeliveryError("unusable_outbox_reply")
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "normal.json"
+    args = SimpleNamespace(out=out, revision="540c8b8", control_verdict=None, rewrite=False)
+    with pytest.raises(LiveDeliveryError) as caught:
+        asyncio.run(probe.execute(args, [{"id": "case-00"}]))
+    assert caught.value.__notes__ == ["Inferway HTTP 429; Retry-After 23s; no retry"]
+    evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
+    assert evidence == {"released": False, "reason": "Inferway HTTP 429; Retry-After 23s; no retry",
+                        "http_attempts": 1, "private_receipts": []}
+    assert not out.exists()
+
+
+def test_scoped_dns_copies_audit_permission_without_opening_other_tasks():
+    import subprocess
+    import os
+    import textwrap
+    code = textwrap.dedent("""
+        import asyncio, sys
+        from c5_dm_live import network_guard, _ALLOWED_HTTP, send_with_scoped_dns
+        sys.addaudithook(network_guard)
+        async def exercise():
+            loop = asyncio.get_running_loop()
+            async def denied():
+                try:
+                    await loop.getaddrinfo("localhost", 443)
+                except RuntimeError as e:
+                    assert "non-Inferway network forbidden" in str(e)
+                else:
+                    raise AssertionError("DNS escaped the guard")
+            async def scoped():
+                # localhost resolves locally; no provider or network connection.
+                assert await loop.getaddrinfo("localhost", 443)
+            denied_task = asyncio.create_task(denied())
+            token = _ALLOWED_HTTP.set(True)
+            try:
+                await send_with_scoped_dns(scoped)
+            finally:
+                _ALLOWED_HTTP.reset(token)
+            await denied_task
+            await denied()
+        asyncio.run(exercise())
+    """)
+    paths = [str(Path(__file__).parents[1] / p) for p in ("core", "scripts/probes")]
+    result = subprocess.run([sys.executable, "-c", code],
+                            env={**os.environ, "PYTHONPATH": ":".join(paths)},
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+
+
+def test_qwen4_reasoning_disabled_and_diagnostic_does_not_capture_text():
+    async def send(_url, *, headers, json):
+        assert json["model"] == EXPECTED_MODEL
+        assert json["reasoning_effort"] == "none"
+        assert json["max_tokens"] == 180
+        return httpx.Response(200, json={
+            "model": EXPECTED_MODEL, "id": "fixture-qwen4",
+            "usage": {"cost": 0}, "choices": [{
+                "finish_reason": "length",
+                "message": {"role": "assistant", "content": "",
+                            "reasoning_content": "fictional-private-text"},
+            }],
+        })
+    transport = InferwayOnly(send, 1)
+    asyncio.run(transport.post(ENDPOINT, headers={}, payload={
+        "model": EXPECTED_MODEL, "max_tokens": 180}))
+    assert transport.response_diagnostics == [{
+        "finish": "length", "role": "assistant",
+        "content_present": False, "json_object": False,
+    }]
+    assert "fictional-private-text" not in repr(transport.response_diagnostics)
+
+
+def test_owner_authorized_free_ledger_keeps_cost_pending_and_rejects_bad_id():
+    async def send(_url, *, headers, json):
+        return httpx.Response(200, json={
+            "model": EXPECTED_MODEL, "id": "fixture-ledger",
+            "usage": {"prompt_tokens": 1}})
+    broker = InferwayOnly(send, 2, require_explicit_zero=True, defer_free_ledger=True)
+    assert invoke(broker).status_code == 200
+    assert "cost_signal" not in broker.receipts[0]
+    with pytest.raises(LiveTransportError, match="request ID repeated"):
+        invoke(broker)
+    assert broker.attempts == 2
+
+
+def test_cancelled_dispatch_survives_core_timeout_and_identifies_attempt(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    import c5_dm_live as probe
+    from c5_dm_offline import LiveDeliveryError
+
+    async def fake_run(*_args, live_transport):
+        async def send(*_args, **_kwargs):
+            if live_transport.attempts == 1:
+                return httpx.Response(200, json={"model": EXPECTED_MODEL,
+                    "id": "fixture-initial", "usage": {"cost": 0}})
+            await asyncio.Event().wait()
+        live_transport.send = send
+        await live_transport.post(ENDPOINT, headers={}, payload={"model": EXPECTED_MODEL},
+                                  case_id="one", attempt="initial")
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(live_transport.post(ENDPOINT, headers={},
+                payload={"model": EXPECTED_MODEL}, case_id="one", attempt="rewrite"), .01)
+        raise LiveDeliveryError("unusable_outbox_reply")
+
+    monkeypatch.setattr(probe, "run", fake_run)
+    out = tmp_path / "batch.json"
+    args = SimpleNamespace(out=out, revision="313ea9d", rewrite=True,
+                           control_verdict=tmp_path / "fixture-verdict.json")
+    with pytest.raises(LiveDeliveryError):
+        asyncio.run(probe.execute(args, [{"id": "one"}]))
+    sidecar = json.loads((tmp_path / "batch.json.failed.json").read_text())
+    assert sidecar["released"] is False and not out.exists()
+    assert len(sidecar["private_receipts"]) == 1 and sidecar["http_attempts"] == 2
+    assert sidecar["reason"] == "Inferway dispatch cancelled before receipt; no retry"
+    assert sidecar["interrupted_dispatch"]["case_id"] == "one"
+    assert sidecar["interrupted_dispatch"]["attempt"] == "rewrite"
+    assert sidecar["interrupted_dispatch"]["elapsed_ms"] >= 0

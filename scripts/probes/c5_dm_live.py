@@ -12,15 +12,18 @@ from hashlib import sha256
 import json
 import os
 import re
+import socket
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import tempfile
+from time import perf_counter
 
 import httpx
 
 from c5_dm_offline import LiveDeliveryError, run
 
-EXPECTED_MODEL = "inferway/qwen3.8-27b-uncensored"
+EXPECTED_MODEL = "qwen/qwen4-35b-a3b-uncensored"
 ENDPOINT = "https://api.inferway.ai/v1/chat/completions"
 TEST_BINDING = "AMORA_TEST_INFERWAY_API_KEY"
 APPROVED_CORPUS_SHA256 = "50f551f5716d3ad034f24e010d28f6a8391fc42952002940467492576beef5b7"
@@ -50,9 +53,12 @@ class LiveTransportError(RuntimeError):
 
 
 class InferwayOnly:
-    def __init__(self, send, budget, *, require_explicit_zero=False, case_ids=None, allow_rewrite=False):
+    expected_model = EXPECTED_MODEL
+
+    def __init__(self, send, budget, *, require_explicit_zero=False, case_ids=None, allow_rewrite=False, defer_free_ledger=False):
         self.send = send
         self.require_explicit_zero = require_explicit_zero
+        self.defer_free_ledger = defer_free_ledger
         self.case_ids = frozenset(case_ids) if case_ids is not None else None
         self.allow_rewrite = allow_rewrite
         self.case_attempts = {}
@@ -60,6 +66,9 @@ class InferwayOnly:
         self.failure = None
         self.attempts = 0
         self.receipts = []
+        self.response_diagnostics = []
+        self.interrupted_dispatch = None
+        self.completed_cases = []
         self.seen_request_ids = set()
 
     def stop(self, reason):
@@ -92,8 +101,18 @@ class InferwayOnly:
         self.budget -= 1
         self.attempts += 1
         marker = _ALLOWED_HTTP.set(True)
+        started = perf_counter()
         try:
-            response = await self.send(url, headers=headers, json=payload)
+            # Qwen4 thinks by default; keep the same small dialogue budget
+            # and realization contract on both arms with reasoning disabled.
+            response = await self.send(url, headers=headers, json={**payload, "reasoning_effort": "none"})
+        except asyncio.CancelledError:
+            # A Core timeout may cancel the HTTP await before a receipt exists.
+            # Preserve the case and attempt, but never infer the remote outcome.
+            self.interrupted_dispatch = {"case_id": case_id, "attempt": attempt,
+                                         "elapsed_ms": (perf_counter() - started) * 1000}
+            self.failure = "Inferway dispatch cancelled before receipt; no retry"
+            raise
         except httpx.HTTPError:
             self.stop("Inferway transport failed; no retry")
         finally:
@@ -136,8 +155,29 @@ class InferwayOnly:
         if cost_confirmed:
             record["cost_signal"] = 0
         self.receipts.append(record)
-        if self.require_explicit_zero:
-            if not cost_confirmed:
+        # Diagnose shape only; never copy returned content or reasoning into evidence.
+        choices = body.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message")
+        message = message if isinstance(message, dict) else {}
+        finish = choice.get("finish_reason")
+        role = message.get("role")
+        content = message.get("content")
+        has_content = isinstance(content, str) and bool(content.strip())
+        structured = False
+        if has_content:
+            try:
+                structured = isinstance(json.loads(content), dict)
+            except (ValueError, RecursionError):
+                pass
+        self.response_diagnostics.append({
+            "finish": finish if finish in ("stop", "length", "content_filter", "tool_calls") else "other",
+            "role": role if role in ("assistant", "tool") else "other",
+            "content_present": has_content,
+            "json_object": structured,
+        })
+        if self.require_explicit_zero or self.defer_free_ledger:
+            if not cost_confirmed and not self.defer_free_ledger:
                 self.stop("Inferway batch cost metadata missing; no retry")
             if request_id is None:
                 self.stop("Inferway batch request ID missing or invalid; no retry")
@@ -164,16 +204,40 @@ def write_failed_evidence(args, transport, error):
             prefix=base + ".", suffix=".json", delete=False,
         )
     with stream:
-        json.dump({"released": False,
-                   "reason": error.reason if isinstance(error, LiveDeliveryError) else str(error),
-                   "http_attempts": transport.attempts,
-                   "private_receipts": [{**r, "revision": args.revision}
-                                        for r in transport.receipts]}, stream)
+        evidence = {"released": False,
+                    "reason": transport.failure or (error.reason if isinstance(error, LiveDeliveryError) else str(error)),
+                    "http_attempts": transport.attempts,
+                    "private_receipts": [{**r, "revision": args.revision}
+                                         for r in transport.receipts]}
+        if transport.response_diagnostics:
+            evidence["response_diagnostics"] = transport.response_diagnostics
+        if transport.interrupted_dispatch is not None:
+            evidence["interrupted_dispatch"] = transport.interrupted_dispatch
+        if transport.completed_cases:
+            evidence["partial_cases"] = transport.completed_cases
+            evidence["revision"] = args.revision
+        json.dump(evidence, stream)
 
 
 def require_rewrite_scope(args):
+    if getattr(args, "defer_free_ledger", False) and args.control_verdict is None:
+        raise ValueError("--defer-free-ledger requires the reconciled real control and free-only binding")
     if args.rewrite and (args.control_verdict is None or canonical_revision(args.revision) != CANDIDATE_REVISION):
         raise ValueError("--rewrite is only allowed for the admitted candidate batch")
+
+
+async def send_with_scoped_dns(send, *args, **kwargs):
+    """Propagate the existing egress permission into the DNS worker only.
+
+    asyncio's default getaddrinfo uses run_in_executor without copying
+    ContextVars; the audit hook would otherwise block the approved request.
+    Other tasks still have their own (denied) context.
+    """
+    loop = asyncio.get_running_loop()
+    async def contextual_getaddrinfo(host, port, *, family=0, type=0, proto=0, flags=0):
+        return await asyncio.to_thread(socket.getaddrinfo, host, port, family, type, proto, flags)
+    with patch.object(loop, "getaddrinfo", contextual_getaddrinfo):
+        return await send(*args, **kwargs)
 
 
 async def execute(args, cases):
@@ -182,7 +246,7 @@ async def execute(args, cases):
     direct_post = httpx.AsyncClient.post
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40) as client:
         async def send(*a, **kw):
-            return await direct_post(client, *a, **kw)
+            return await send_with_scoped_dns(direct_post, client, *a, **kw)
 
         transport = InferwayOnly(
             send,
@@ -190,12 +254,15 @@ async def execute(args, cases):
             require_explicit_zero=args.control_verdict is not None,
             case_ids=[case["id"] for case in cases],
             allow_rewrite=args.rewrite,
+            defer_free_ledger=getattr(args, "defer_free_ledger", False),
         )
         try:
             with tempfile.TemporaryDirectory(prefix="c5-live-private-") as root:
                 data = await run(cases, Path(root), 1, live_transport=transport)
             transport.require_healthy()
         except (LiveDeliveryError, LiveTransportError) as exc:
+            if isinstance(exc, LiveDeliveryError) and transport.failure:
+                exc.add_note(transport.failure)
             try:
                 write_failed_evidence(args, transport, exc)
             except OSError:
@@ -246,6 +313,36 @@ def require_control_verdict(verdict_file, corpus, revision):
         raise ValueError("live batch not admitted: provide the offline verdict for two real zero-cost control receipts") from exc
 
 
+def require_technical_control(receipt_file, corpus):
+    """Owner-approved free-only execution; never treats missing cost as zero."""
+    try:
+        rows = json.loads(receipt_file.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
+        if not isinstance(rows, list) or len(rows) != 2:
+            raise ValueError
+        revisions = set()
+        ids = set()
+        cases = set()
+        for row in rows:
+            if not isinstance(row, dict) or set(row) - {
+                "request_id", "model", "status", "case_id", "revision", "attempt", "cost_signal"
+            }:
+                raise ValueError
+            if row.get("status") != 200 or row.get("model") != EXPECTED_MODEL or row.get("attempt") != "initial":
+                raise ValueError
+            request_id = row["request_id"]
+            if not isinstance(request_id, str) or not re.fullmatch(r"[^\s\x00-\x1f\x7f\ud800-\udfff]+", request_id):
+                raise ValueError
+            if "cost_signal" in row and (type(row["cost_signal"]) is not int or row["cost_signal"] != 0):
+                raise ValueError
+            ids.add(request_id)
+            revisions.add(canonical_revision(row["revision"]))
+            cases.add(row["case_id"])
+        if revisions != APPROVED_REVISIONS or len(ids) != 2 or len(cases) != 1 or not cases <= {c["id"] for c in corpus["cases"]}:
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ValueError("technical control missing or invalid; no live batch") from exc
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("corpus", type=Path)
@@ -255,6 +352,7 @@ def main():
     p.add_argument("--control-verdict", type=Path, help="metadata-only verdict from the offline reconciler")
     p.add_argument("--revision", required=True, help="Git revision of this isolated Core checkout")
     p.add_argument("--rewrite", action="store_true")
+    p.add_argument("--defer-free-ledger", action="store_true", help="owner-authorized free-only key: retain missing cost as pending until exact per-ID ledger reconciliation")
     a = p.parse_args()
     if not a.attested_test_binding or not binding_present(os.environ):
         p.error("restored, verified zero-spend test binding required before network")
@@ -287,7 +385,10 @@ def main():
             p.error("unknown or duplicate control case")
     else:
         try:
-            require_control_verdict(a.control_verdict, corpus, a.revision)
+            if a.defer_free_ledger:
+                require_technical_control(a.control_verdict, corpus)
+            else:
+                require_control_verdict(a.control_verdict, corpus, a.revision)
         except ValueError as exc:
             p.error(str(exc))
     for name in tuple(os.environ):
@@ -300,6 +401,8 @@ def main():
     result = asyncio.run(execute(a, cases))
     result["run"]["revision"] = a.revision
     result["run"]["corpus_sha256"] = corpus_id
+    if a.defer_free_ledger:
+        result["run"]["cost_evidence"] = "pending_individual_ledger"
     for receipt in result["private_receipts"]:
         receipt["revision"] = a.revision
     with a.out.open("x", encoding="utf-8") as stream:

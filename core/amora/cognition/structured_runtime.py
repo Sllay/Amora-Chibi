@@ -642,7 +642,10 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             # Isolated C5 only. One same-route rewrite within the
                             # existing attempt window; never emit the rejected draft.
                             spent = perf_counter() - provider_started
-                            retry_seconds = min(4.0, timeout - spent) if timeout is not None else 4.0
+                            # A four-second cap can cancel an otherwise useful
+                            # response on the free route. Keep one rewrite within
+                            # the same attempt budget, capped at 20 seconds.
+                            retry_seconds = min(20.0, timeout - spent) if timeout is not None else 20.0
                             if retry_seconds <= 0:
                                 raise
                             rewrite_plan = dict(context.dialogue_plan)

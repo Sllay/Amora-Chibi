@@ -24,7 +24,7 @@
 //   node scripts/probes/c5_control_receipts.mjs --fictional
 //
 // recibos.json: { "receipts": [ { "case_id": "casual-01",
-//   "revision": "540c8b8", "model": "inferway/qwen3.8-27b-uncensored",
+//   "revision": "540c8b8", "model": "qwen/qwen4-35b-a3b-uncensored",
 //   "request_id": "...", "cost_signal": 0, "status": 200 }, { ... } ],
 //   "expected_case_ids": ["casual-01", ...] }   // opcional: os 28 do corpus
 // Saída: parecer JSON; exit 0 só se liberar o lote, 1 se reprovar.
@@ -36,7 +36,7 @@ import { isExplicitZero, parseReceiptInput, receiptInputFailure } from './c5_rec
 const ALLOWED_FIELDS = new Set([
   'case_id', 'id', 'revision', 'model', 'request_id', 'cost_signal', 'status', 'attempt',
 ]);
-const EXPECTED_MODEL = 'inferway/qwen3.8-27b-uncensored';
+const EXPECTED_MODEL = 'qwen/qwen4-35b-a3b-uncensored';
 const EXPECTED_PAIRS = 28;
 const EXPECTED_INITIAL_CALLS = 56; // 28 pares x 2 revisões
 const MAX_REWRITES = 28;
@@ -146,12 +146,12 @@ export function fictionalControlReceipts() {
     receipts: [
       {
         case_id: 'casual-01', revision: 'ficticia-base',
-        model: 'inferway/qwen3.8-27b-uncensored',
+        model: 'qwen/qwen4-35b-a3b-uncensored',
         request_id: 'req-ficticio-1', cost_signal: 0, status: 200,
       },
       {
         case_id: 'casual-01', revision: 'ficticia-candidata',
-        model: 'inferway/qwen3.8-27b-uncensored',
+        model: 'qwen/qwen4-35b-a3b-uncensored',
         request_id: 'req-ficticio-2', cost_signal: 0, status: 200,
       },
     ],

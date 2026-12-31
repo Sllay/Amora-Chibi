@@ -36,7 +36,7 @@ import { canonicalReviewerId, DIMENSIONS, invalidFictionalMarker } from './c5_re
 const PASS = 'passou';
 const FAIL = 'falhou';
 const PENDING = 'pendente';
-const MODEL = 'inferway/qwen3.8-27b-uncensored';
+const MODEL = 'qwen/qwen4-35b-a3b-uncensored';
 const EXPECTED_PAIRS = 28;
 const C5_CORPUS_URL = new URL('../../tests/fixtures/c5_blind/corpus.json', import.meta.url);
 const CORPUS_BYTES = readFileSync(C5_CORPUS_URL);

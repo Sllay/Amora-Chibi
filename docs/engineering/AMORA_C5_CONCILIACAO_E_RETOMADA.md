@@ -418,3 +418,31 @@ explícito do mesmo recorte e na mesma unidade, se existir; nunca saldo
 ou total da conta. Se informado e divergente do custo individual da
 única linha atribuída, bloqueia a conciliação. Zero continua exigindo
 custo individual explícito; o agregado não substitui esse campo.
+
+### Retomada autorizada em 31/12/2026: modelo gratuito vigente
+
+O controle das 00:32:51 BRT recebeu HTTP 402 na base após corrigir a
+propagação do escopo de rede para a thread de DNS. A Inferway retirou a
+cota diária gratuita do Qwen3.8 27B em 22/12 (changelog oficial:
+https://inferway.ai/changelog). King autorizou substituir o modelo do
+ensaio por `qwen/qwen4-35b-a3b-uncensored` em ambos os braços, mantendo
+as revisões, o corpus, a carga e a política de custo explícito. A troca
+é isolada no probe, não altera as revisões originais nem a produção.
+Histórico de 19/12 permanece atribuído ao modelo antigo; recibos anteriores
+não liberam o lote novo. Qualquer falta de cota, custo, modelo divergente
+ou erro interrompe a execução sem nova tentativa automática.
+
+Atualização de 31/12: o controle técnico Qwen4 entregou respostas úteis nos
+dois braços. O proprietário autorizou a execução com chave free-only e a
+conciliação conjunta posterior, sem criar custo individual ausente. O lote
+base concluiu 28/28; a candidata interrompeu a sexta tentativa, com cinco
+recibos HTTP 200 e `unusable_outbox_reply`. Sem 28 pares úteis, o C5 continua
+aberto. A sexta tentativa não teve recibo; sua causa histórica não foi
+comprovada. O teste do Core reproduziu o cancelamento de uma reescrita em
+4 s com transporte fictício cujo retorno demorava 4,1 s. A correção mantém
+uma reescrita, dentro do mesmo orçamento de tentativa, limitada a 20 s, e
+registra cancelamento e casos úteis já confirmados em evidência privada de
+falha. A base anterior deve ser preservada; uma retomada precisa registrar
+a revisão corrigida, sem reaproveitar recibos da candidata como prova de
+respostas que não foram preservadas. O aceite continua pendente de
+conciliação real e avaliação humana cega; sem merge ou deploy.

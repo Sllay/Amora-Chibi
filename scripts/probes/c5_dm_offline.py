@@ -5,7 +5,7 @@ fixed fake-HTTP challenge to the runtime, not a bank of generated answers.
 """
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import json as jsonlib
@@ -21,6 +21,7 @@ import httpx
 from amora.api import create_api
 from amora.app import AmoraCore
 from amora.cognition.models import ConversationMessage, MessageSource, MessageStatus
+from amora.cognition.providers_inferway import InferwayCognitiveProvider
 from amora.events import PrivacyScope
 from amora.identity.profiles import BindingTrust, PlatformIdentityBinding, PlatformKind
 from amora.memory import MemoryCandidate, MemoryKind, MemoryProvenance, ProvenanceKind
@@ -299,7 +300,10 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
 
         provider.realize = observe
 
-    with patch.object(httpx.AsyncClient, "post", fake_post):
+    # The real A/B shares the approved free model without changing either revision.
+    model_scope = (patch.object(InferwayCognitiveProvider, "MODEL", live_transport.expected_model)
+                   if live_transport is not None else nullcontext())
+    with model_scope, patch.object(httpx.AsyncClient, "post", fake_post):
         for i in range(0, len(cases), concurrency):
             async with AsyncExitStack() as stack:
                 wave = []
@@ -319,7 +323,12 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
                     app = create_api(core)
                     await stack.enter_async_context(app.router.lifespan_context(app))
                     wave.append((case, core, event, audit))
-                output.extend(await asyncio.gather(*(one(*w) for w in wave)))
+                completed = await asyncio.gather(*(one(*w) for w in wave))
+                output.extend(completed)
+                if live_transport is not None:
+                    # C5 is strictly sequential: keep only locally ACKed,
+                    # privacy-checked cases, never rejected drafts.
+                    live_transport.completed_cases.extend(completed)
     return {"run": {"model": model, "transport": "inferway_live" if live_transport is not None else "fake_http_20ms",
                     "concurrency": concurrency,
                     "delivery_boundary": "native_fake_ack"}, "cases": output}

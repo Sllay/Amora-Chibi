@@ -32,7 +32,7 @@ import { batchReceiptSetId, isExplicitZero, parseReceiptInput, receiptInputFailu
 const ALLOWED_FIELDS = new Set([
   'case_id', 'id', 'revision', 'model', 'request_id', 'cost_signal', 'status', 'attempt',
 ]);
-const EXPECTED_MODEL = 'inferway/qwen3.8-27b-uncensored';
+const EXPECTED_MODEL = 'qwen/qwen4-35b-a3b-uncensored';
 const EXPECTED_PAIRS = 28;
 
 function armReceipts(arm) {
