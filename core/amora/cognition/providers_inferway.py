@@ -176,6 +176,9 @@ class InferwayCognitiveProvider:
         payload = {
             "model": self.MODEL, "messages": messages,
             "stream": False, "temperature": 0.70, "top_p": 0.80,
+            # Match the certified C5 wire request. Hidden reasoning must not
+            # exhaust the bounded spoken JSON output before its closing frame.
+            "reasoning_effort": "none",
             "max_tokens": _dialogue_token_budget(context),
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": "amora_realization", "schema": schema,

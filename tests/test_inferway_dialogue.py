@@ -43,6 +43,8 @@ async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model,
     async def send(client, url, *, headers, json):
         assert url == InferwayCognitiveProvider.API_URL
         assert json["model"] == "qwen/qwen4-35b-a3b-uncensored"
+        assert json["reasoning_effort"] == "none"
+        assert json["max_tokens"] == 320
         assert headers == {"Authorization": "Bearer fake-test-value"}
         assert not client.follow_redirects
         sent = json["messages"]
@@ -205,3 +207,58 @@ async def test_inferway_schema_does_not_offer_forbidden_question_closing(monkeyp
     p = InferwayCognitiveProvider(Secret())
     await p.realize(context(dialogue_plan={"ask_followup": ask, "allow_reflective_question": reflective,
         "act": "answer_question", "closing_mode": "natural", "response_moves": ["answer_question"]}))
+
+
+@pytest.mark.asyncio
+async def test_inferway_long_memory_reply_uses_certified_wire_without_extra_calls(monkeypatch):
+    """Fictional 12k-token input; production wire must not omit the C5 parameter."""
+    import httpx
+    from amora.cognition.context_budget import estimate_payload
+
+    calls = []
+    async def send(client, url, *, headers, json):
+        calls.append(url)
+        assert json["reasoning_effort"] == "none"
+        assert json["max_tokens"] == 320
+        assert 10000 <= estimate_payload(json) <= 16000
+        return httpx.Response(200, json={
+            "model": InferwayCognitiveProvider.MODEL,
+            "choices": [{"finish_reason": "stop", "message": {
+                "content": '{"moves":[{"kind":"answer_question","text":"O mapa era da Joana."}],"closing":"statement"}'
+            }}], "usage": {"prompt_tokens": 11897, "completion_tokens": 55},
+        })
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    result = await InferwayCognitiveProvider(Secret()).realize(context(
+        token_budget=20000,
+        recent_messages=[{"speaker_id": "PERSON_BK", "text": "contexto fictício " * 1000}],
+        dialogue_plan={"depth": "medium"},
+    ))
+    assert result["moves"][0]["text"] == "O mapa era da Joana."
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("has_inferway", [True, False])
+def test_unverified_groq_dialogue_fallback_can_be_blocked_without_revoking_credentials(
+        tmp_path, monkeypatch, has_inferway):
+    from amora.app import AmoraCore
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    monkeypatch.setenv("AMORA_BLOCK_GROQ_DIALOGUE_FALLBACK", "1")
+    monkeypatch.setenv("AMORA_SECRET_GROQ_API_KEY", "synthetic")
+    monkeypatch.setenv("AMORA_SECRET_GEMINI_API_KEY", "synthetic")
+    if has_inferway:
+        monkeypatch.setenv("AMORA_SECRET_INFERWAY_API_KEY", "synthetic")
+    else:
+        monkeypatch.delenv("AMORA_SECRET_INFERWAY_API_KEY", raising=False)
+    core = AmoraCore.bootstrap()
+    try:
+        ranked = lambda **kw: [d.name for d in core.cognition.router.ranked_candidates(
+            TaskClass.SOCIAL_DIALOGUE, require_structured_output=True, **kw)]
+        assert ranked() == (["inferway", "gemini"] if has_inferway else ["gemini"])
+        assert ranked(excluded_names={"inferway"}) == ["gemini"]
+        assert ranked(excluded_names={"inferway", "gemini"}) == []
+        assert core.secrets.get("GROQ_API_KEY") == "synthetic"
+        assert core.cognition.router.descriptor("groq") is not None
+    finally:
+        core.close()

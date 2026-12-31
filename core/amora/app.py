@@ -222,8 +222,14 @@ class AmoraCore:
         )
         from amora.cognition.providers_inferway import InferwayCognitiveProvider
         inferway = InferwayCognitiveProvider(secrets)
+        # A production operator may isolate the unverified Groq dialogue
+        # fallback without deleting credentials or disabling unrelated STT,
+        # vision or memory capabilities. If Inferway is missing, keep the
+        # explicit order fail-closed rather than silently selecting Groq.
+        block_groq_dialogue_fallback = _env_true("AMORA_BLOCK_GROQ_DIALOGUE_FALLBACK")
         models = ModelRouter(social_dialogue_order=(
-            ("inferway", "groq", "gemini") if inferway.descriptor.available else ()
+            ("inferway", "gemini") if block_groq_dialogue_fallback
+            else (("inferway", "groq", "gemini") if inferway.descriptor.available else ())
         ))
         if storage.capabilities.name == "postgres-candidate":
             from amora.cognition.postgres_store import PostgresCognitiveStore
