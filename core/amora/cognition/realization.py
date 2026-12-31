@@ -521,7 +521,8 @@ class RealizationValidator:
         )
 
 
-def realization_instruction(context: CognitiveContext, *, compact_support: bool = False) -> str:
+def realization_instruction(context: CognitiveContext, *, compact_support: bool = False,
+                            joke_only_wire: bool = False) -> str:
     if getattr(context, "_fiction_scene", None) is not None:
         scene = context._fiction_scene
         # The current literal already carries the full premise on a new scene.
@@ -732,10 +733,16 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
     )
     from .task_contract import task_guidance
     task_cue=task_guidance(context)
+    wire_example = (
+        'Formato: {"moves":[{"kind":"tell_requested_joke","text":"<premissa declarativa e punchline>"}],'
+        '"closing":"statement"}. '
+        if joke_only_wire else
+        'Formato: {"moves":[{"kind":"...","text":"..."}],"closing":"none|statement|question"}; '
+        'quando autorizado, acrescente "self_choices":[{"key":"...","value":"..."}]. '
+    )
     return (
         "Retorne SOMENTE um objeto JSON válido, sem markdown e sem texto fora do objeto. "
-        "Formato: {\"moves\":[{\"kind\":\"...\",\"text\":\"...\"}],\"closing\":\"none|statement|question\"}; "
-        "quando autorizado, acrescente \"self_choices\":[{\"key\":\"...\",\"value\":\"...\"}]. "
+        + wire_example
         + choice_instructions
         + detailed_cue
         + section_cue

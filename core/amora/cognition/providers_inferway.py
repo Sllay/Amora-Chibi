@@ -85,9 +85,6 @@ class InferwayCognitiveProvider:
         api_key = self.secrets.get("INFERWAY_API_KEY")
         if not api_key:
             raise ProviderError("Inferway key is not configured")
-        prompt = ProviderPrompt.from_context(context, task=(
-            "AMORA REALIZATION CONTRACT\n" + realization_instruction(context, compact_support=True)
-        ), compact_acir=True)
         schema = _realization_schema(context)
         plan = context.dialogue_plan
         # Do not advertise a closing expressly forbidden by the same Core
@@ -99,13 +96,24 @@ class InferwayCognitiveProvider:
             and not context._detail_section and not context._continuity_evidence
             and "SCHEDULED_REMINDER" not in context.reason_codes
         )
-        # The per-turn Core constraint precedes the existing, untouched
-        # personality and evidence. It is never taken from conversation text.
+        reasons = set(plan.get("reason_codes") or [])
+        direct_joke = (private_ordinary and plan.get("ask_followup") is False
+                       and not plan.get("allow_reflective_question")
+                       and "EXPLICIT_JOKE_REQUEST" in reasons
+                       and plan.get("response_moves") == ["tell_requested_joke"])
+        # Only the generated format example is specialized, not the profile,
+        # evidence, literal dialogue, structural schema, or local validator.
+        prompt = ProviderPrompt.from_context(context, task=(
+            "AMORA REALIZATION CONTRACT\n" + realization_instruction(
+                context, compact_support=True, joke_only_wire=direct_joke)
+        ), compact_acir=True)
         messages = prompt.chat_messages()
         contract = None
-        reasons = set(plan.get("reason_codes") or [])
         move_schema = schema["properties"]["moves"]
         move_fields = move_schema["items"]["properties"]
+        # Keep the provider wire schema within the previously exercised
+        # structural keywords. The Core checks every genuine question in the
+        # delivered text, including invitations without punctuation and quotes.
         if private_ordinary and plan.get("ask_followup") is False and not plan.get("allow_reflective_question"):
             schema["properties"]["closing"]["enum"] = ["none", "statement"]
             contract = (
@@ -123,7 +131,6 @@ class InferwayCognitiveProvider:
                 # initiative. A literal quoted question is data, not a follow-up.
                 move_schema["maxItems"] = 1
                 schema["properties"]["closing"]["enum"] = ["statement"]
-                move_fields["text"]["pattern"] = r"""^(?:[^?]|"[^"]*"|“[^”]*”|‘[^’]*’|'[^']*'|«[^»]*»)+$"""
                 contract += (
                     " PEDIDO EXPLÍCITO DE PIADA: conte somente a piada em formato de afirmação "
                     "com a graça no final; nenhum convite, explicação ou pergunta."
@@ -141,7 +148,6 @@ class InferwayCognitiveProvider:
                 # Local genuine_questions/full validation still applies.
                 move_schema["maxItems"] = 1
                 move_fields["kind"]["enum"] = ["ask_followup"]
-                move_fields["text"]["pattern"] = r"^[^?]+\?$"
             contract = (
                 "CONTRATO OBRIGATÓRIO DESTE TURNO — UMA PERGUNTA NECESSÁRIA. "
                 "Nomeie somente a lacuna concreta ou risco que o plano identifica. Faça uma única "
@@ -153,6 +159,20 @@ class InferwayCognitiveProvider:
             )
         if contract is not None:
             messages[0] = {**messages[0], "content": contract + "\n\n" + messages[0]["content"]}
+        if direct_joke:
+            # Reassert the plan next to generation, after the long data frame:
+            # the generic conversational initiative must not leak into a joke.
+            # No canned answer, stripping, or second call is introduced.
+            messages[0]["content"] += (
+                "\n\nREALIZAÇÃO FINAL DO CORE — PIADA PEDIDA: "
+                "Crie uma piada curta, com premissa em afirmação e graça em afirmação. "
+                "Se a ideia começar por uma adivinha interrogativa, transforme a premissa "
+                "em afirmação antes de escrever. Termine exatamente na graça. "
+                "Não peça reação nem acrescente convite, comentário ou explicação. "
+                "Use um único move tell_requested_joke, closing=statement. "
+                "Confira que sua fala não contém pergunta própria ou pedido de continuação; "
+                "citação literal relevante não é pergunta própria. Entregue apenas o JSON."
+            )
         payload = {
             "model": self.MODEL, "messages": messages,
             "stream": False, "temperature": 0.70, "top_p": 0.80,
