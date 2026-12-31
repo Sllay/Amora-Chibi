@@ -802,3 +802,44 @@ def test_live_diagnostics_identify_question_shape_without_rejected_text():
     assert transport.response_diagnostics[0]["frame_shape"] == {"closing": "question", "question_count": 1,
         "question_move_count": 0, "last_move_has_question": True}
     assert "nome secreto" not in repr(transport.response_diagnostics)
+
+
+def test_candidate_control_rewrite_is_explicit_single_case_and_never_base(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_live as probe
+    a = SimpleNamespace(out=tmp_path / "unused", control_verdict=None, case="casual-01",
+                        revision=probe.CANDIDATE_REVISION, rewrite=True, candidate_control_rewrite=True)
+    probe.require_rewrite_scope(a)
+    for changes in ({"revision": probe.BASE_REVISION}, {"case": "opiniao-01"}, {"rewrite": False},
+                    {"candidate_control_rewrite": False}):
+        invalid = SimpleNamespace(**(vars(a) | changes))
+        with pytest.raises(ValueError):
+            probe.require_rewrite_scope(invalid)
+    def unexpected_client(*_args, **_kwargs):
+        pytest.fail("HTTP before checking exact candidate control case")
+    monkeypatch.setattr(probe.httpx, "AsyncClient", unexpected_client)
+    with pytest.raises(ValueError, match="exactly the pinned control case"):
+        asyncio.run(probe.execute(a, [{"id": "casual-01"}, {"id": "casual-02"}]))
+
+
+def test_control_rewrite_receipts_need_explicit_admission_and_three_distinct_ids(tmp_path):
+    import json
+    import c5_dm_live as probe
+    rows = [{"request_id": f"fixture-{i}", "model": EXPECTED_MODEL, "status": 200,
+             "case_id": "casual-01", "revision": revision, "attempt": attempt}
+            for i, (revision, attempt) in enumerate([(probe.BASE_REVISION, "initial"),
+                (probe.CANDIDATE_REVISION, "initial"), (probe.CANDIDATE_REVISION, "rewrite")])]
+    file = tmp_path / "proof.json"
+    corpus = {"cases": [{"id": "casual-01"}]}
+    file.write_text(json.dumps(rows))
+    with pytest.raises(ValueError):
+        probe.require_technical_control(file, corpus)
+    probe.require_technical_control(file, corpus, allow_candidate_control_rewrite=True)
+    for patch in ({"request_id": rows[0]["request_id"]}, {"revision": probe.BASE_REVISION},
+                  {"attempt": "initial"}, {"case_id": "casual-02"}, {"status": 402}, {"cost_signal": 1}):
+        file.write_text(json.dumps([*rows[:2], rows[2] | patch]))
+        with pytest.raises(ValueError):
+            probe.require_technical_control(file, corpus, allow_candidate_control_rewrite=True)
+    file.write_text(json.dumps([*rows, rows[2] | {"request_id": "extra"}]))
+    with pytest.raises(ValueError):
+        probe.require_technical_control(file, corpus, allow_candidate_control_rewrite=True)

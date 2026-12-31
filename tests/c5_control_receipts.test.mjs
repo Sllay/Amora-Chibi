@@ -116,3 +116,22 @@ test('status ausente ou mesmo modelo fora da rota fixada não libera', () => {
   for (const receipt of wrong.receipts) receipt.model = 'outro/modelo';
   assert.equal(reconcileControlReceipts(wrong).released, false);
 });
+
+test('controle com reescrita exige opt-in, candidata, ordem, três IDs e custo explícito', () => {
+  const input = ok();
+  input.receipts = input.receipts.map(r => ({...r, attempt: 'initial'}));
+  input.base_revision = input.receipts[0].revision;
+  input.candidate_revision = input.receipts[1].revision;
+  input.receipts.push({...input.receipts[1], attempt: 'rewrite', request_id: 'req-rewrite'});
+  assert.equal(reconcileControlReceipts(input).released, false);
+  input.control_rewrite_authorized = true;
+  const valid = reconcileControlReceipts(input);
+  assert.equal(valid.released, true);
+  assert.equal(valid.summary.control_receipts, 3);
+  assert.equal(valid.summary.candidate_control_rewrites, 1);
+  for (const patch of [{cost_signal: null}, {cost_signal: 0.01}, {status: 402}, {attempt: 'initial'},
+                       {revision: input.base_revision}, {request_id: input.receipts[0].request_id}, {case_id: 'casual-02'}]) {
+    assert.equal(reconcileControlReceipts({...input, receipts: [...input.receipts.slice(0,2), {...input.receipts[2], ...patch}]}).released, false);
+  }
+  assert.equal(reconcileControlReceipts({...input, receipts: [...input.receipts, {...input.receipts[2], request_id: 'req-4'}]}).released, false);
+});

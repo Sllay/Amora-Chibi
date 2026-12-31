@@ -33,10 +33,11 @@ def staging_core_backend_from_environment() -> PostgresBackendCandidate:
     return _tls_pinned_aiven_backend("amora-staging-core-guarded")
 
 
-def _tls_pinned_aiven_backend(application_name: str) -> PostgresBackendCandidate:
+def tls_pinned_aiven_connection_factory(application_name: str):
     """Shared staging/production TLS, endpoint and PG18 policy; no fallback."""
     if application_name not in {
         "amora-staging-core-guarded", "amora-pg18-production-guarded",
+        "amora-cleanup-receipts-guarded",
     }:
         raise PostgresRuntimeError("PG_CORE_APPLICATION_NAME_BLOCKED")
 
@@ -88,6 +89,13 @@ def _tls_pinned_aiven_backend(application_name: str) -> PostgresBackendCandidate
             raise
         return connection
 
+    return connect, target
+
+
+def _tls_pinned_aiven_backend(application_name: str) -> PostgresBackendCandidate:
+    if application_name not in {"amora-staging-core-guarded", "amora-pg18-production-guarded"}:
+        raise PostgresRuntimeError("PG_CORE_APPLICATION_NAME_BLOCKED")
+    connect, target = tls_pinned_aiven_connection_factory(application_name)
     from .reply_job_rollout import durable_reply_mode
     registry = compiled_domain_registry()
     if durable_reply_mode() != "off":

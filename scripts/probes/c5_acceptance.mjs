@@ -57,7 +57,9 @@ function completeControl(control) {
   const summary = control?.summary;
   const revisions = summary?.revisions;
   return control?.released === true && emptyList(control.reasons)
-    && summary?.control_receipts === 2 && summary?.cost_zero_explicit === true
+    && (summary?.control_receipts === 2 || (summary?.control_receipts === 3
+      && summary.control_rewrite_authorized === true && summary.candidate_control_rewrites === 1))
+    && summary?.cost_zero_explicit === true
     && summary.model === MODEL && summary.expected_pairs === EXPECTED_PAIRS
     && summary.expected_initial_calls === 2 * EXPECTED_PAIRS && summary.max_rewrites === EXPECTED_PAIRS
     && typeof summary.control_case_id === 'string' && summary.control_case_id.trim().length > 0

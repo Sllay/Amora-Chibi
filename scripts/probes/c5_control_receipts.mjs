@@ -8,7 +8,9 @@
 //
 // Regras (docs/engineering/AMORA_ETAPA_1_C5_STATUS.md, "Admissão da rodada
 // real" / "Retomada 19/12"):
-// - exatamente dois recibos distintos, um de cada revisão, mesmo caso;
+// - padrão: exatamente dois recibos distintos, um de cada revisão, mesmo caso;
+// - modo explicitamente autorizado: os dois iniciais e, se necessária,
+//   uma única reescrita candidata (terceiro recibo, mesma revisão/caso);
 // - mesmo modelo nos dois (troca de modelo reprova);
 // - request_id presente e distinto (repetido reprova: não prova duas
 //   chamadas);
@@ -55,8 +57,12 @@ export function reconcileControlReceipts(input = {}) {
   if (!receipts) {
     return verdict(false, ['entrada sem lista de recibos (receipts)'], null);
   }
-  if (receipts.length !== 2) {
-    reasons.push(`esperados exatamente 2 recibos de controle, vieram ${receipts.length}`);
+  const rewriteAuthorized = input?.control_rewrite_authorized === true;
+  if (receipts.length !== 2 && !(rewriteAuthorized && receipts.length === 3)) {
+    reasons.push(`esperados exatamente 2 recibos de controle (3 só com reescrita candidata autorizada), vieram ${receipts.length}`);
+  }
+  if (input?.control_rewrite_authorized !== undefined && typeof input.control_rewrite_authorized !== 'boolean') {
+    reasons.push('autorização explícita de reescrita do controle deve ser booleana');
   }
 
   const normalized = receipts.map((r, i) => {
@@ -85,7 +91,9 @@ export function reconcileControlReceipts(input = {}) {
     } else if (r.status < 200 || r.status >= 300) {
       reasons.push(`${label}: status ${r.status} reprova (401/402/403/429 ou outro não-2xx para o lote)`);
     }
-    if (r.attempt !== undefined && r.attempt !== 'initial') reasons.push(`${label}: controle requer uma chamada inicial por braço`);
+    const allowedAttempt = rewriteAuthorized && receipts.length === 3 ? (i === 2 ? 'rewrite' : 'initial') : 'initial';
+    if ((rewriteAuthorized && receipts.length === 3 && r.attempt !== allowedAttempt) ||
+        (r.attempt !== undefined && r.attempt !== allowedAttempt)) reasons.push(`${label}: sequência de inicial/reescrita do controle inválida`);
     if (r.model !== EXPECTED_MODEL) reasons.push(`${label}: rota/modelo fixado não confere`);
     return { caseId, revision: r.revision, model: r.model, requestId: r.request_id };
   });
@@ -106,6 +114,15 @@ export function reconcileControlReceipts(input = {}) {
     }
   }
 
+  if (rewriteAuthorized && receipts.length === 3) {
+    const third = normalized[2];
+    if (!a || !b || !third || a.caseId !== 'casual-01' || b.caseId !== a.caseId || third.caseId !== a.caseId
+      || a.revision !== input.base_revision || b.revision !== input.candidate_revision || third.revision !== b.revision
+      || new Set([a.requestId, b.requestId, third.requestId]).size !== 3) {
+      reasons.push('reescrita de controle precisa ser da candidata, no mesmo caso, com recibo próprio e revisões ordenadas');
+    }
+  }
+
   if (expected !== null) {
     if (!Array.isArray(expected) || expected.length !== EXPECTED_PAIRS
         || new Set(expected).size !== EXPECTED_PAIRS
@@ -120,7 +137,8 @@ export function reconcileControlReceipts(input = {}) {
     control_case_id: a.caseId,
     revisions: [a.revision, b.revision],
     model: a.model,
-    control_receipts: 2,
+    control_receipts: receipts.length,
+    ...(receipts.length === 3 ? { control_rewrite_authorized: true, candidate_control_rewrites: 1 } : {}),
     expected_pairs: EXPECTED_PAIRS,
     expected_initial_calls: EXPECTED_INITIAL_CALLS,
     max_rewrites: MAX_REWRITES,

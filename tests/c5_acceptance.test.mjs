@@ -627,3 +627,14 @@ test('parecer preserva a origem fictícia da geração e não interpreta marca i
     }
   }
 });
+
+test('controle com terceira chamada só entra com reescrita candidata conciliada e autorizada', () => {
+  const input = passingShapeFixture();
+  input.control.summary.control_receipts = 3;
+  assert.equal(acceptanceVerdict(input).items.pares_reais_28.status, 'falhou');
+  input.control.summary.control_rewrite_authorized = true;
+  input.control.summary.candidate_control_rewrites = 1;
+  assert.equal(acceptanceVerdict(input).items.pares_reais_28.status, 'passou');
+  input.control.summary.candidate_control_rewrites = 2;
+  assert.equal(acceptanceVerdict(input).items.pares_reais_28.status, 'falhou');
+});

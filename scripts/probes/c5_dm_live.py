@@ -241,7 +241,13 @@ def write_failed_evidence(args, transport, error):
 def require_rewrite_scope(args):
     if getattr(args, "defer_free_ledger", False) and args.control_verdict is None:
         raise ValueError("--defer-free-ledger requires the reconciled real control and free-only binding")
-    if args.rewrite and (args.control_verdict is None or canonical_revision(args.revision) != CANDIDATE_REVISION):
+    control_rewrite = getattr(args, "candidate_control_rewrite", False)
+    if control_rewrite:
+        if (not args.rewrite or canonical_revision(args.revision) != CANDIDATE_REVISION
+                or (args.control_verdict is None and getattr(args, "case", None) != "casual-01")
+                or (args.control_verdict is not None and getattr(args, "case", None) is not None)):
+            raise ValueError("candidate control rewrite requires the explicitly authorized candidate and control case")
+    elif args.rewrite and (args.control_verdict is None or canonical_revision(args.revision) != CANDIDATE_REVISION):
         raise ValueError("--rewrite is only allowed for the admitted candidate batch")
 
 
@@ -261,6 +267,9 @@ async def send_with_scoped_dns(send, *args, **kwargs):
 
 async def execute(args, cases):
     require_rewrite_scope(args)
+    if getattr(args, "candidate_control_rewrite", False) and args.control_verdict is None:
+        if [c.get("id") for c in cases] != ["casual-01"]:
+            raise ValueError("candidate control rewrite accepts exactly the pinned control case")
     # The original method bypasses the probe's HTTP interception exactly once.
     direct_post = httpx.AsyncClient.post
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40) as client:
@@ -310,7 +319,7 @@ def canonical_revision(revision):
     return matches[0]
 
 
-def require_control_verdict(verdict_file, corpus, revision):
+def require_control_verdict(verdict_file, corpus, revision, *, allow_candidate_control_rewrite=False):
     """Consume only the verdict produced by the offline receipt reconciler."""
     try:
         verdict = json.loads(verdict_file.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
@@ -323,7 +332,13 @@ def require_control_verdict(verdict_file, corpus, revision):
                 or {canonical_revision(r) for r in revisions} != APPROVED_REVISIONS):
             raise ValueError
         canonical_revision(revision)
-        if (summary["model"] != EXPECTED_MODEL or summary["control_receipts"] != 2
+        counted = summary["control_receipts"]
+        control_ok = type(counted) is int and (counted == 2 or (
+            allow_candidate_control_rewrite and counted == 3
+            and summary.get("control_rewrite_authorized") is True
+            and type(summary.get("candidate_control_rewrites")) is int
+            and summary["candidate_control_rewrites"] == 1))
+        if (summary["model"] != EXPECTED_MODEL or not control_ok
                 or summary["expected_pairs"] != 28 or summary["expected_initial_calls"] != 56
                 or summary["max_rewrites"] != 28 or summary["cost_zero_explicit"] is not True
                 or summary["control_case_id"] not in {case["id"] for case in corpus["cases"]}):
@@ -332,21 +347,22 @@ def require_control_verdict(verdict_file, corpus, revision):
         raise ValueError("live batch not admitted: provide the offline verdict for two real zero-cost control receipts") from exc
 
 
-def require_technical_control(receipt_file, corpus):
+def require_technical_control(receipt_file, corpus, *, allow_candidate_control_rewrite=False):
     """Owner-approved free-only execution; never treats missing cost as zero."""
     try:
         rows = json.loads(receipt_file.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
-        if not isinstance(rows, list) or len(rows) != 2:
+        if not isinstance(rows, list) or len(rows) not in ((2, 3) if allow_candidate_control_rewrite else (2,)):
             raise ValueError
         revisions = set()
         ids = set()
         cases = set()
+        attempts = []
         for row in rows:
             if not isinstance(row, dict) or set(row) - {
                 "request_id", "model", "status", "case_id", "revision", "attempt", "cost_signal"
             }:
                 raise ValueError
-            if row.get("status") != 200 or row.get("model") != EXPECTED_MODEL or row.get("attempt") != "initial":
+            if row.get("status") != 200 or row.get("model") != EXPECTED_MODEL:
                 raise ValueError
             request_id = row["request_id"]
             if not isinstance(request_id, str) or not re.fullmatch(r"[^\s\x00-\x1f\x7f\ud800-\udfff]+", request_id):
@@ -354,9 +370,16 @@ def require_technical_control(receipt_file, corpus):
             if "cost_signal" in row and (type(row["cost_signal"]) is not int or row["cost_signal"] != 0):
                 raise ValueError
             ids.add(request_id)
-            revisions.add(canonical_revision(row["revision"]))
+            revision = canonical_revision(row["revision"])
+            revisions.add(revision)
+            attempts.append((revision, row.get("attempt")))
             cases.add(row["case_id"])
-        if revisions != APPROVED_REVISIONS or len(ids) != 2 or len(cases) != 1 or not cases <= {c["id"] for c in corpus["cases"]}:
+        if revisions != APPROVED_REVISIONS or len(ids) != len(rows) or len(cases) != 1 or not cases <= {c["id"] for c in corpus["cases"]}:
+            raise ValueError
+        if len(rows) == 2:
+            if set(attempts) != {(BASE_REVISION, "initial"), (CANDIDATE_REVISION, "initial")}:
+                raise ValueError
+        elif attempts != [(BASE_REVISION, "initial"), (CANDIDATE_REVISION, "initial"), (CANDIDATE_REVISION, "rewrite")] or cases != {"casual-01"}:
             raise ValueError
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ValueError("technical control missing or invalid; no live batch") from exc
@@ -371,6 +394,7 @@ def main():
     p.add_argument("--control-verdict", type=Path, help="metadata-only verdict from the offline reconciler")
     p.add_argument("--revision", required=True, help="Git revision of this isolated Core checkout")
     p.add_argument("--rewrite", action="store_true")
+    p.add_argument("--candidate-control-rewrite", action="store_true", help="explicitly authorized candidate-only control, at most one rewrite; same receipt policy")
     p.add_argument("--defer-free-ledger", action="store_true", help="owner-authorized free-only key: retain missing cost as pending until exact per-ID ledger reconciliation")
     a = p.parse_args()
     if not a.attested_test_binding or not binding_present(os.environ):
@@ -405,9 +429,9 @@ def main():
     else:
         try:
             if a.defer_free_ledger:
-                require_technical_control(a.control_verdict, corpus)
+                require_technical_control(a.control_verdict, corpus, allow_candidate_control_rewrite=a.candidate_control_rewrite)
             else:
-                require_control_verdict(a.control_verdict, corpus, a.revision)
+                require_control_verdict(a.control_verdict, corpus, a.revision, allow_candidate_control_rewrite=a.candidate_control_rewrite)
         except ValueError as exc:
             p.error(str(exc))
     for name in tuple(os.environ):

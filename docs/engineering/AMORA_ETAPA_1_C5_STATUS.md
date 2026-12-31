@@ -328,3 +328,11 @@ novo controle real.
 
 A folha privada de cruzamento e a sequência de retomada estão em
 [`AMORA_C5_CONCILIACAO_E_RETOMADA.md`](AMORA_C5_CONCILIACAO_E_RETOMADA.md).
+
+## 31/12 — resultado real e decisão de publicação
+
+A revisão de avaliação `e90118993a05a974200bd1e814d8f35db9ed8407` obteve 28 pares reais utilizáveis (26 casos válidos na passagem inicial e dois suplementos autorizados na mesma revisão; as duas rejeições originais permanecem registradas). Base `540c8b86e8daf01faae0259b373736c3611da2b3` intacta, controle válido com três recibos (uma reescrita autorizada), 192/192 recibos históricos conciliados, custo total US$ 0,00. Apuração técnica: custo explícito, pares reais e regressão crítica aprovados.
+
+A avaliação humana cega não foi realizada. Preferência humana, redução das perguntas desnecessárias e ausência de perda de perguntas necessárias continuam **não aferidas pela avaliação cega**. Não há voto, resultado fictício, alteração da rubrica ou aprovação automática do C5. A coordenação do projeto repassou autorização expressa do proprietário para integrar e empacotar a revisão sem aguardar esse voto; trata-se de dispensa administrativa da etapa para a publicação, não de aprovação técnica cega.
+
+Integração preserva as mudanças de produção posteriores na main, inclusive a limpeza e os recibos PostgreSQL, bem como a checagem de revogação antes da entrega. A personalidade não foi alterada. As evidências privadas e a chave A/B permanecem fora do repositório. O workflow de embalagem GHCR não é deploy; `released:false` permanece até confirmação de publicação efetiva no ambiente de produção.

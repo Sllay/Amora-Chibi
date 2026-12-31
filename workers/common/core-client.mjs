@@ -108,6 +108,25 @@ export class MessagingCoreClient {
     return this.request(`/v1/messaging/worker/progress/${encodeURIComponent(turnId)}`, { timeoutMs: 6500 });
   }
 
+  invalidateSources({ conversationId, items, reason }) {
+    if (!Array.isArray(items) || items.length < 1 || items.length > 100) {
+      throw new RangeError('invalidation batch must contain 1..100 messages');
+    }
+    return this.request('/v1/messaging/worker/invalidate-batch', {
+      method: 'POST',
+      body: {
+        platform: this.platform,
+        account_scope: this.accountScope,
+        conversation_id: String(conversationId),
+        reason: String(reason).slice(0, 120),
+        items: items.map(item => ({
+          native_message_id: String(item.nativeMessageId),
+          transport_revision: item.transportRevision ?? null,
+        })),
+      },
+    });
+  }
+
   invalidateSource({ conversationId, nativeMessageId, reason, transportRevision = null }) {
     return this.request('/v1/messaging/worker/invalidate', {
       method: 'POST',

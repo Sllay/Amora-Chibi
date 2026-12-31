@@ -20,6 +20,7 @@ from .models import (
     PresenceCommand,
     PresenceState,
     TransportInvalidation,
+    TransportInvalidationBatch,
 )
 from .presence_control import PresenceControlAction, PresenceControlIntent
 from .visual_routes import register_visual_enrichment_routes
@@ -118,6 +119,10 @@ def register_messaging_routes(app, core, require_auth) -> None:
     async def messaging_progress(turn_id: UUID):
         # No database, private text, model output or native identifiers.
         return {"active": core.messaging.progress_active(turn_id)}
+
+    @app.post("/v1/messaging/worker/invalidate-batch", dependencies=[Depends(require_auth)])
+    def messaging_transport_invalidate_batch(payload: TransportInvalidationBatch):
+        return core.messaging.invalidate_transport_batch(payload)
 
     @app.post("/v1/messaging/worker/invalidate", dependencies=[Depends(require_auth)])
     def messaging_transport_invalidate(payload: TransportInvalidation):

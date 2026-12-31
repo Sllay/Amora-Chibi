@@ -81,10 +81,20 @@ export class DiscordCleanup {
     this.sleep = sleep;
     this.preview = null;
     this.busy = false;
+    this.draining = false;
     this.journal = journal;
     this.inflight = new Map();
     this.seen = new Map();
     this.cooldownUntil = 0;
+  }
+
+  startDrain() {
+    this.draining = true;
+    this.preview = null;
+  }
+
+  get drained() {
+    return this.draining && !this.busy && this.inflight.size === 0;
   }
 
   sweep() {
@@ -102,7 +112,7 @@ export class DiscordCleanup {
     const pending = this.inflight.get(`${applicationId}/${channel}/${id}`);
     if (pending) return pending;
     try {
-      const state = this.journal.get(applicationId, channel, id);
+      const state = await this.journal.get(applicationId, channel, id);
       if (state === 'armed' || state === 'uncertain') this.report('CLEANUP_RECEIPT_AMBIGUOUS_EVENT');
       return state !== null;
     } catch {
@@ -110,6 +120,44 @@ export class DiscordCleanup {
       // cannot attest that this event is independent of a cleanup.
       this.report('CLEANUP_RECEIPT_READ_FAILED');
       return true;
+    }
+  }
+
+  async cleanupDeletes(applicationId, channel, ids) {
+    const unique = [...new Set(ids)];
+    if (!this.journal || !unique.length) return new Set();
+    if (!snowflake(applicationId)) {
+      this.report('CLEANUP_RECEIPT_SCOPE_UNAVAILABLE');
+      return new Set(unique);
+    }
+    const blocked = new Set(), lookup = [];
+    try {
+      // Snapshot current in-flight promises before any await. A confirmed
+      // rejection releases its receipt; all other outcomes protect memory.
+      const pending = unique.map(id => [id, this.inflight.get(`${applicationId}/${channel}/${id}`)]);
+      for (const [id, outcome] of pending) {
+        if (!outcome) lookup.push(id);
+        else if (await outcome !== false) blocked.add(id);
+      }
+      // Gateway batches normally fit 100. Larger input is serialized, never
+      // Promise.all against the bounded PG pool. Validate ALL before delivery.
+      for (let offset = 0; offset < lookup.length; offset += 100) {
+        const batch = lookup.slice(offset, offset + 100);
+        const states = await this.journal.getMany(applicationId, channel, batch);
+        if (!(states instanceof Map) || !batch.every(id => states.has(id)
+            && [null, 'armed', 'accepted', 'uncertain'].includes(states.get(id)))) {
+          throw new Error('CLEANUP_RECEIPT_INVALID_RESPONSE');
+        }
+        for (const id of batch) {
+          const state = states.get(id);
+          if (state === 'armed' || state === 'uncertain') this.report('CLEANUP_RECEIPT_AMBIGUOUS_EVENT');
+          if (state !== null) blocked.add(id);
+        }
+      }
+      return blocked;
+    } catch {
+      this.report('CLEANUP_RECEIPT_READ_FAILED');
+      return new Set(unique); // including earlier chunks: no partial invalidation
     }
   }
 
@@ -177,6 +225,10 @@ export class DiscordCleanup {
         await respond('Limpeza indisponível para esta conta ou neste contexto.');
         return true;
       }
+      if (this.draining) {
+        await respond('Limpeza pausada durante a migração. Nenhuma nova exclusão foi iniciada.');
+        return true;
+      }
       if (!this.journal) {
         await respond('Limpeza indisponível sem registro durável configurado.');
         return true;
@@ -217,7 +269,7 @@ export class DiscordCleanup {
         { type: 2, style: 2, label: 'Cancelar', custom_id: `${PREFIX}${nonce}:cancel` },
       ] }] : [];
       const preview = await this.edit(interaction, previewText(scope, found), buttons);
-      if (found.count && snowflake(preview?.id) && current()) {
+      if (!this.draining && found.count && snowflake(preview?.id) && current()) {
         this.preview = { nonce, messageId: preview.id, scope, found, botId, applicationId: interaction.application_id, expires: this.now() + PREVIEW_TTL };
       }
       this.report('CLEANUP_PREVIEW', `selected=${found.count} channels=${found.groups.length} partial=${Boolean(found.gaps.size)}`);
@@ -313,7 +365,7 @@ export class DiscordCleanup {
   async remove(request, applicationId, channelId, ids, bulk) {
     let reserved;
     try {
-      reserved = this.journal.reserve(applicationId, channelId, ids);
+      reserved = await this.journal.reserve(applicationId, channelId, ids);
     } catch (error) {
       this.report('CLEANUP_RECEIPT_RESERVE_FAILED');
       throw new Error(error?.message === 'RECEIPT_CAPACITY' ? 'RECEIPT_CAPACITY' : 'RECEIPT_UNAVAILABLE');
@@ -339,7 +391,7 @@ export class DiscordCleanup {
         ? 'uncertain' : null;
     }
     try {
-      this.journal.settle(applicationId, channelId, ids, state);
+      await this.journal.settle(applicationId, channelId, ids, state);
     } catch {
       // The durable armed record still protects against later invalidation.
       this.report('CLEANUP_RECEIPT_SETTLE_FAILED');

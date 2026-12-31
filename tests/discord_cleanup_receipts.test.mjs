@@ -79,3 +79,19 @@ test('explicit initialization never replaces existing receipts', t => {
   journal.close();
   assert.equal(journal.get(APP, CH, ID), 'armed');
 });
+
+test('SQLite bulk lookup uses one parameterized SELECT for 20 IDs', t => {
+  const path=join(fixture(t),'bulk.sqlite');initializeCleanupReceipts(path);
+  const journal=new CleanupReceipts(path,'primary');t.after(()=>journal.close());
+  const ids=Array.from({length:20},(_,i)=>String(444444444444444440n+BigInt(i)));
+  journal.reserve(APP,CH,ids.slice(0,3));journal.settle(APP,CH,[ids[1]],'accepted');journal.settle(APP,CH,[ids[2]],'uncertain');
+  const db=journal.open(),prepare=db.prepare.bind(db);let selects=0;
+  db.prepare=sql=>{
+    selects++;assert.match(sql,/scope_hash IN \(\?(,\?){19}\)/);
+    for(const id of ids)assert.equal(sql.includes(id),false);
+    return prepare(sql);
+  };
+  const result=journal.getMany(APP,CH,ids);
+  assert.equal(selects,1);
+  assert.deepEqual(ids.map(id=>result.get(id)),['armed','accepted','uncertain',...Array(17).fill(null)]);
+});
