@@ -92,10 +92,10 @@ def test_runtime_enforces_retained_context_and_local_ack(tmp_path, monkeypatch, 
         assert retained not in transport.failure and probe.WITHHELD_MARKER not in transport.failure
 
 
-def test_c5_same_route_rewrite_can_finish_after_four_seconds(tmp_path, monkeypatch):
+def test_c5_same_route_desabafo_rewrite_can_finish_after_twenty_seconds(tmp_path, monkeypatch):
     """Real Core/DM pipeline, synthetic slow Qwen rewrite, no network."""
     corpus = json.loads((ROOT / "tests/fixtures/c5_blind/corpus.json").read_text())
-    case = next(c for c in corpus["cases"] if c["id"] == "opiniao-01")
+    case = next(c for c in corpus["cases"] if c["id"] == "desabafo-01")
     monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("real socket"))
     monkeypatch.setattr(socket.socket, "connect_ex", lambda *_: pytest.fail("real socket"))
     monkeypatch.setattr(probe.os, "environ", {"AMORA_MODE": "local", "AMORA_STORAGE_BACKEND": "sqlite",
@@ -107,7 +107,7 @@ def test_c5_same_route_rewrite_can_finish_after_four_seconds(tmp_path, monkeypat
         if len(calls) == 1:
             answer = "Você quer me contar mais?"
         else:
-            await asyncio.sleep(4.1)
+            await asyncio.sleep(20.25)
             answer = probe.STATEMENTS[case["id"]]
         return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": f"fixture-{len(calls)}",
             "usage": {"cost": 0}, "choices": [{"finish_reason": "stop", "message": {"content":
@@ -117,6 +117,8 @@ def test_c5_same_route_rewrite_can_finish_after_four_seconds(tmp_path, monkeypat
     assert result["cases"][0]["text"] == probe.STATEMENTS[case["id"]]
     assert len(calls) == 2 and len(transport.receipts) == 2
     assert transport.interrupted_dispatch is None
+    assert result["cases"][0]["provider_calls"] == 2
+    assert result["cases"][0]["latency_ms"] >= 20_000
 
 
 @pytest.mark.parametrize("rewrite_suffix, expected_success", [
@@ -162,3 +164,32 @@ def test_c5_rewrite_reuses_safe_trailing_recovery(tmp_path, monkeypatch, rewrite
         assert not evidence["released"] and "partial_cases" not in evidence
         assert "Você quer me contar" not in json.dumps(evidence, ensure_ascii=False)
     assert len(calls) == 2 and len(transport.receipts) == 2
+
+
+def test_opted_in_candidate_control_rewrite_delivers_real_core_fake_transport(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import c5_dm_live as live
+    case = json.loads((ROOT / "tests/fixtures/c5_blind/corpus.json").read_text())["cases"][0]
+    assert case["id"] == "casual-01"
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(probe.os, "environ", {"AMORA_MODE": "local", "AMORA_STORAGE_BACKEND": "sqlite",
+                                           "AMORA_SECRET_INFERWAY_API_KEY": "fixture-only",
+                                           "AMORA_C5_INFERWAY_RETRY": "1"})
+    calls = []
+    answer = probe.STATEMENTS[case["id"]]
+    async def fake_post(_client, url, *, headers, json):
+        assert url == live.ENDPOINT and json["model"] == EXPECTED_MODEL
+        calls.append(json)
+        text = "Bom dia. Você já fez o café? Que a manhã seja tranquila." if len(calls) == 1 else answer
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": f"fixture-{len(calls)}",
+            "usage": {"cost": 0}, "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content":
+            __import__('json').dumps({"moves": [{"kind": "respond", "text": text}], "closing": "statement"})}}]})
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    args = SimpleNamespace(out=tmp_path / "control.json", revision=live.CANDIDATE_REVISION,
+                          control_verdict=None, case="casual-01", rewrite=True, candidate_control_rewrite=True)
+    result = asyncio.run(live.execute(args, [case]))
+    assert result["cases"][0]["text"] == answer
+    assert len(calls) == 2
+    assert [r["attempt"] for r in result["private_receipts"]] == ["initial", "rewrite"]
+    assert len({r["request_id"] for r in result["private_receipts"]}) == 2
