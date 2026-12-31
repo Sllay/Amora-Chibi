@@ -211,6 +211,8 @@ def write_failed_evidence(args, transport, error):
                                          for r in transport.receipts]}
         if transport.response_diagnostics:
             evidence["response_diagnostics"] = transport.response_diagnostics
+        if isinstance(error, LiveDeliveryError) and error.delivery_diagnostics is not None:
+            evidence["delivery_diagnostics"] = error.delivery_diagnostics
         if transport.interrupted_dispatch is not None:
             evidence["interrupted_dispatch"] = transport.interrupted_dispatch
         if transport.completed_cases:

@@ -651,8 +651,11 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             rewrite_plan = dict(context.dialogue_plan)
                             rewrite_plan["objective"] = str(rewrite_plan.get("objective") or "") + (
                                 " Rewrite as a complete useful answer to the current turn. "
-                                "Do not ask any question or invite a follow-up. Do not claim to have acted."
+                                "Return the useful answer itself as a statement: closing=statement. "
+                                "Do not include question or follow-up moves, ask any question, "
+                                "or invite a follow-up. Do not claim to have acted."
                             )
+                            rewrite_plan["closing_mode"] = "statement"
                             rewrite_context = context.model_copy(update={"dialogue_plan": rewrite_plan})
                             second = dict(await asyncio.wait_for(
                                 timed_realize(lambda _context: realize(rewrite_context)), timeout=retry_seconds,
@@ -667,7 +670,17 @@ class CognitiveEngine(ProductionCognitiveEngine):
                                                       if first_count is not None and second_count is not None else None)
                             retry_usage["latency_ms"] = (perf_counter() - provider_started) * 1000.0
                             usage = retry_usage
-                            validated = validate(context, second, enforce_dialogue_plan=False, enforce_questions=True)
+                            try:
+                                validated = validate(context, second, enforce_dialogue_plan=False, enforce_questions=True)
+                            except RealizationError as second_rejection:
+                                if second_rejection.code != "FOLLOWUP_NOT_AUTHORIZED":
+                                    raise
+                                # Apply the same already-authorized local recovery
+                                # to the rewrite, without another provider call.
+                                # Never emit a question-only or mid-question draft.
+                                validated = RealizationValidator.recover_trailing_followup(context, second)
+                                if validated is None:
+                                    raise
                             validated = ValidatedRealization(validated.frame, validated.text,
                                 (*validated.reason_codes, "C5_SAME_ROUTE_REWRITE"))
                     if (request.metadata.get("speech_device_id") == "WEB_SAFARI"

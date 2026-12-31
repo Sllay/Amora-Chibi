@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import json as jsonlib
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 from time import perf_counter
@@ -177,9 +178,10 @@ def seed(core, case):
 
 
 class LiveDeliveryError(RuntimeError):
-    def __init__(self, reason):
+    def __init__(self, reason, *, delivery_diagnostics=None):
         super().__init__(f"C5 live control: {reason}")
         self.reason = reason
+        self.delivery_diagnostics = delivery_diagnostics
 
 
 def contains_withheld_fixture_text(text, case):
@@ -259,7 +261,20 @@ async def run(cases, root, concurrency, *, reject_rewrite=False, live_transport=
         row = await wait_for_outbox(store, oid, timeout=90 if live_transport is not None else 2.4)
         if live_transport is not None:
             live_transport.require_healthy()
-            require_live_delivery(row, calls.get(case["id"], 0))
+            try:
+                require_live_delivery(row, calls.get(case["id"], 0))
+            except LiveDeliveryError as error:
+                # Each live case has its own Core; record only bounded codes,
+                # not a rejected draft, private context or turn identifier.
+                rejection = getattr(core.cognition, "_last_realization_rejection", None)
+                code = rejection.get("code") if isinstance(rejection, dict) else None
+                error.delivery_diagnostics = {
+                    "case_id": case["id"],
+                    "provider_calls": calls.get(case["id"], 0),
+                    "row_present": row is not None,
+                    "core_rejection_code": code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,100}", code) else None,
+                }
+                raise
         if row is None:
             return {"id": case["id"], "input": case["user_message"], "text": "", **audit}
         if contains_withheld_fixture_text(row.text, case):

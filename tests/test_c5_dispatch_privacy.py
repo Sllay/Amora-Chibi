@@ -117,3 +117,48 @@ def test_c5_same_route_rewrite_can_finish_after_four_seconds(tmp_path, monkeypat
     assert result["cases"][0]["text"] == probe.STATEMENTS[case["id"]]
     assert len(calls) == 2 and len(transport.receipts) == 2
     assert transport.interrupted_dispatch is None
+
+
+@pytest.mark.parametrize("rewrite_suffix, expected_success", [
+    (" Quer me contar mais?", True),
+    ("", False),
+    (" Pergunta indevida? Depois temos outra frase.", False),
+])
+def test_c5_rewrite_reuses_safe_trailing_recovery(tmp_path, monkeypatch, rewrite_suffix, expected_success):
+    """A valid opinion plus an isolated trailing question survives the one rewrite."""
+    case = next(c for c in json.loads((ROOT / "tests/fixtures/c5_blind/corpus.json").read_text())["cases"]
+                if c["id"] == "opiniao-01")
+    monkeypatch.setattr(socket.socket, "connect", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda *_: pytest.fail("real socket"))
+    monkeypatch.setattr(probe.os, "environ", {"AMORA_MODE": "local", "AMORA_STORAGE_BACKEND": "sqlite",
+                                           "AMORA_SECRET_INFERWAY_API_KEY": "fixture-only",
+                                           "AMORA_C5_INFERWAY_RETRY": "1"})
+    answer = probe.STATEMENTS[case["id"]]
+    calls = []
+    async def fake_send(_url, **_kwargs):
+        calls.append(1)
+        text = "Você quer me contar mais?" if len(calls) == 1 or not rewrite_suffix else answer + rewrite_suffix
+        return httpx.Response(200, json={"model": EXPECTED_MODEL, "id": f"fixture-{len(calls)}",
+            "usage": {"cost": 0}, "choices": [{"finish_reason": "stop", "message": {"content":
+            json.dumps({"moves": [{"kind": "respond", "text": text}], "closing": "statement"})}}]})
+    transport = InferwayOnly(fake_send, 2, case_ids=[case["id"]], allow_rewrite=True)
+    if expected_success:
+        result = asyncio.run(probe.run([case], tmp_path, 1, live_transport=transport))
+        assert result["cases"][0]["text"] == answer
+    else:
+        with pytest.raises(probe.LiveDeliveryError, match="unusable_outbox_reply") as failure:
+            asyncio.run(probe.run([case], tmp_path, 1, live_transport=transport))
+        assert not transport.completed_cases
+        assert failure.value.delivery_diagnostics == {
+            "case_id": "opiniao-01", "provider_calls": 2, "row_present": True,
+            "core_rejection_code": "FOLLOWUP_NOT_AUTHORIZED",
+        }
+        from types import SimpleNamespace
+        from c5_dm_live import write_failed_evidence
+        write_failed_evidence(SimpleNamespace(out=tmp_path / "batch.json", revision="fixture"),
+                              transport, failure.value)
+        evidence = json.loads((tmp_path / "batch.json.failed.json").read_text())
+        assert evidence["delivery_diagnostics"] == failure.value.delivery_diagnostics
+        assert not evidence["released"] and "partial_cases" not in evidence
+        assert "Você quer me contar" not in json.dumps(evidence, ensure_ascii=False)
+    assert len(calls) == 2 and len(transport.receipts) == 2

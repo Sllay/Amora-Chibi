@@ -446,3 +446,28 @@ falha. A base anterior deve ser preservada; uma retomada precisa registrar
 a revisão corrigida, sem reaproveitar recibos da candidata como prova de
 respostas que não foram preservadas. O aceite continua pendente de
 conciliação real e avaliação humana cega; sem merge ou deploy.
+
+Reteste real da candidata corrigida em 31/12, 02:44–02:45 BRT: controle
+útil; lote interrompido em `opiniao-01` após quatro casos casuais úteis.
+Sete recibos HTTP 200 com conteúdo JSON em papel assistant e finish stop,
+incluindo a primeira resposta e a reescrita do caso que falhou. O log
+registra `FOLLOWUP_NOT_AUTHORIZED`, confirmado antes do erro de entrega
+`unusable_outbox_reply`. Não é ausência de HTTP nem novo diagnóstico de
+timeout. O texto cru rejeitado não foi gravado; não presumir sua forma.
+O app de ensaio foi parado e o comando original restaurado; a base 28/28
+continua preservada.
+
+Regressão local da rota real do Core/DM com transporte fictício: uma
+primeira resposta só em pergunta força uma reescrita, e a segunda recebe
+uma opinião íntegra com pergunta independente no final. Antes, o Core
+rejeitava o turno todo; após reaplicar a recuperação de cauda já existente
+à segunda resposta, conserva literalmente a opinião e não despacha uma
+terceira chamada. Reescrita só em pergunta ou com uma pergunta no meio
+continua rejeitada, sem ACK. O prompt da reescrita explicita o fechamento
+statement e a proibição de movimentos de pergunta. Evidência de falha
+registra caso, quantidade de chamadas, presença do outbox e código limitado
+do Core; não guarda conteúdo de rascunho rejeitado. 125 testes locais de
+privacidade/entrega do C5, admissão live e contrato C2 passaram, sem rede.
+Essa regressão demonstra um defeito possível na classe observada, não
+reconstitui o texto real nem garante que uma rodada nova passe. C5 aberto,
+sem aceite de custo individual, avaliação humana ou autorização de release.
