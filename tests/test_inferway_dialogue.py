@@ -33,6 +33,7 @@ def context(**overrides):
     (200, "not-the-requested-model", "stop"),
     (200, InferwayCognitiveProvider.MODEL, "length"),
     (429, InferwayCognitiveProvider.MODEL, "stop"),
+    (402, InferwayCognitiveProvider.MODEL, "stop"),
 ])
 async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model, finish):
     import json
@@ -41,6 +42,7 @@ async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model,
 
     async def send(client, url, *, headers, json):
         assert url == InferwayCognitiveProvider.API_URL
+        assert json["model"] == "qwen/qwen4-35b-a3b-uncensored"
         assert headers == {"Authorization": "Bearer fake-test-value"}
         assert not client.follow_redirects
         sent = json["messages"]
@@ -56,6 +58,7 @@ async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model,
 
     monkeypatch.setattr(httpx.AsyncClient, "post", send)
     p = InferwayCognitiveProvider(Secret())
+    assert p.descriptor.model == "qwen/qwen4-35b-a3b-uncensored"
     ctx = context(recent_messages=[{"speaker_id": "PERSON_BK", "text": "fala anterior"}])
     if status == 200 and model == p.MODEL and finish == "stop":
         result = await p.realize(ctx)
@@ -66,6 +69,8 @@ async def test_inferway_full_prompt_and_pinned_model(monkeypatch, status, model,
             await p.realize(ctx)
         if status == 429:
             assert (error.value.status_code, error.value.retry_after) == (429, "42")
+        if status == 402:
+            assert error.value.status_code == 402
 
 
 @pytest.mark.asyncio

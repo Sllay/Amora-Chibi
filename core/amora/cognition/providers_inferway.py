@@ -24,7 +24,7 @@ from .realization import realization_instruction
 
 class InferwayCognitiveProvider:
     API_URL = "https://api.inferway.ai/v1/chat/completions"
-    MODEL = "inferway/qwen3.8-27b-uncensored"
+    MODEL = "qwen/qwen4-35b-a3b-uncensored"
 
     def __init__(self, secrets, *, timeout_seconds: float = 25.0):
         self.secrets = secrets
