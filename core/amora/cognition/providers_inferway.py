@@ -103,6 +103,9 @@ class InferwayCognitiveProvider:
         # personality and evidence. It is never taken from conversation text.
         messages = prompt.chat_messages()
         contract = None
+        reasons = set(plan.get("reason_codes") or [])
+        move_schema = schema["properties"]["moves"]
+        move_fields = move_schema["items"]["properties"]
         if private_ordinary and plan.get("ask_followup") is False and not plan.get("allow_reflective_question"):
             schema["properties"]["closing"]["enum"] = ["none", "statement"]
             contract = (
@@ -115,10 +118,30 @@ class InferwayCognitiveProvider:
                 "Termine com uma afirmação ou reação natural. Respeite exatamente a personalidade e "
                 "as evidências do Core abaixo, sem inventar fatos."
             )
+            if "EXPLICIT_JOKE_REQUEST" in reasons or "EXPLICIT_VENT_ONLY" in reasons:
+                # A single complete speech move, never a second conversational
+                # initiative. A literal quoted question is data, not a follow-up.
+                move_schema["maxItems"] = 1
+                schema["properties"]["closing"]["enum"] = ["statement"]
+                move_fields["text"]["pattern"] = r"""^(?:[^?]|"[^"]*"|“[^”]*”|‘[^’]*’|'[^']*'|«[^»]*»)+$"""
+                contract += (
+                    " PEDIDO EXPLÍCITO DE PIADA: conte somente a piada em formato de afirmação "
+                    "com a graça no final; nenhum convite, explicação ou pergunta."
+                    if "EXPLICIT_JOKE_REQUEST" in reasons else
+                    " PEDIDO EXPLÍCITO DE DESABAFO: acolha o sentimento relatado, sem conselho, "
+                    "solução, pergunta ou novo assunto."
+                )
         elif (private_ordinary and plan.get("ask_followup") is True
                 and plan.get("closing_mode") == "question"
                 and "CLARIFICATION_REQUIRED" in (plan.get("reason_codes") or [])):
             schema["properties"]["closing"]["enum"] = ["question"]
+            if "ask_followup" in (plan.get("response_moves") or []):
+                # The one move can include a short declarative risk/gap
+                # explanation followed by exactly one interrogative ending.
+                # Local genuine_questions/full validation still applies.
+                move_schema["maxItems"] = 1
+                move_fields["kind"]["enum"] = ["ask_followup"]
+                move_fields["text"]["pattern"] = r"^[^?]+\?$"
             contract = (
                 "CONTRATO OBRIGATÓRIO DESTE TURNO — UMA PERGUNTA NECESSÁRIA. "
                 "Nomeie somente a lacuna concreta ou risco que o plano identifica. Faça uma única "

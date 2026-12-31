@@ -116,6 +116,21 @@ class DialogueOrchestrator:
         r"acha que eu to errado|acha que eu estou errado|pode discordar)\b"
     )
     _PLAY_RE = re.compile(r"\b(kkkk+|ksks+|haha+|hehe+|to brincando|tô brincando|zoeira|te zoando)\b")
+    # Contract decisions for explicit requests, not a personality or a general
+    # keyword detector. Mentioning a joke or quoting an invitation is not asking.
+    _DIRECT_JOKE_REQUEST_RE = re.compile(
+        r"^(?:amora\s+)?(?:por favor\s+)?(?:(?:voce|vc|tu)\s+)?"
+        r"(?:(?:pode|consegue)\s+)?(?:me\s+)?"
+        r"(?:conta|conte|contar|faz|faca|fazer|manda|mande|mandar|diz|diga|dizer|cria|crie|criar)\s+"
+        r"(?:me\s+)?(?:(?:uma|alguma|outra|um)\s+)?piadas?\b"
+    )
+    _DIRECT_VENT_ONLY_RE = re.compile(
+        r"\b(?:(?:so|apenas|somente)\s+(?:quero\s+)?desabafar|"
+        r"(?:quero|preciso)\s+(?:so|apenas|somente)\s+desabafar)\b"
+    )
+    _NEGATED_VENT_ONLY_RE = re.compile(
+        r"\bnao\s+(?:(?:quero|preciso)\s+)?(?:so|apenas|somente)\s+desabafar\b"
+    )
     # Explicit *playful* invitations must not depend on a random language
     # budget or a sufficiently high play drive. This selects the social act;
     # it does not force an insult into every conversation.
@@ -534,6 +549,44 @@ class DialogueOrchestrator:
                     clarification,
                 ],
             )
+
+        # A concrete action gap/risk above always takes priority. The explicit
+        # addressed request below owns the social act instead of advance_topic.
+        # Do not treat reported or literal quoted speech as a new request.
+        direct_text = _normalize(self._QUOTED_SPEECH_RE.sub(" ", addressed_raw))
+        if not reported_scene and not possible_self_choices:
+            if (self._DIRECT_VENT_ONLY_RE.search(direct_text)
+                    and not self._NEGATED_VENT_ONLY_RE.search(direct_text)):
+                return DialoguePlan(
+                    act=DialogueAct.RESPOND_TO_DISCLOSURE,
+                    objective=(
+                        "acknowledge the actual disclosure as Amora, with presence rather than advice; "
+                        "the person explicitly wants to vent, not solve or advance the topic. "
+                        "Reflect only what was said without adding questions, invitations, diagnosis, "
+                        "or invented details."
+                    ),
+                    depth=DialogueDepth.SHORT,
+                    response_moves=["acknowledge_disclosure", "share_relational_reaction"],
+                    ask_followup=False, allow_reflective_question=False, offer_help=False,
+                    style_register=style, tone_tags=tone, stance="present",
+                    relational_attitude=attitude, closing_mode="statement",
+                    reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "EXPLICIT_VENT_ONLY", "PRESENCE_BEFORE_HELP"],
+                )
+            if self._DIRECT_JOKE_REQUEST_RE.search(direct_text):
+                return DialoguePlan(
+                    act=DialogueAct.CONTINUE_TOPIC,
+                    objective=(
+                        "tell the requested short original joke directly, respecting its requested subject, "
+                        "as Amora would. Use a declarative setup and punchline rather than a question, "
+                        "explanation, conversation starter or invitation to continue. Do not invent a memory."
+                    ),
+                    depth=DialogueDepth.SHORT,
+                    response_moves=["tell_requested_joke"],
+                    ask_followup=False, allow_reflective_question=False, offer_help=False,
+                    style_register=style, tone_tags=tone, stance="engaged",
+                    relational_attitude=attitude, closing_mode="statement",
+                    reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "EXPLICIT_JOKE_REQUEST", "NO_FORCED_FOLLOWUP"],
+                )
 
         if self._HELP_RE.search(addressed_text):
             return DialoguePlan(
