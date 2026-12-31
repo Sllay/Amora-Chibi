@@ -14,10 +14,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pip-audit==2.10.1
-      - name: Audit all locked Core and Voice Worker dependencies
+      - name: Test temporary Pillow exception guards
+        run: python -m unittest discover -s tests -p test_pillow_temporary_exception.py
+      - name: Audit all locked Core dependencies (temporary, exact advisory exception)
         run: |
           mkdir -p reports
-          pip-audit -r deploy/python.lock --no-deps --disable-pip --progress-spinner off --format json --output reports/python-audit.json
+          status=0
+          pip-audit -r deploy/python.lock --no-deps --disable-pip --progress-spinner off --format json --output reports/python-audit.json || status=$?
+          python tools/ci/pillow_temporary_exception.py --report reports/python-audit.json --audit-status "$status"
+      - name: Audit all locked Voice Worker dependencies (no exception)
+        if: success() || failure()
+        run: |
+          mkdir -p reports
           pip-audit -r deploy/voice-worker.lock --no-deps --disable-pip --progress-spinner off --format json --output reports/voice-audit.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, Node 24
         if: always()
