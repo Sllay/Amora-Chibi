@@ -48,6 +48,21 @@ class TemporaryExceptionTests(unittest.TestCase):
             with self.subTest(report=report), self.assertRaises(ValueError):
                 policy.check_report(report, self.pins, 1)
 
+    def test_pypi_pip_audit_canonical_cve_is_exact_same_advisory(self):
+        report = copy.deepcopy(self.report)
+        vuln = report["dependencies"][0]["vulns"][0]
+        vuln.update(id=policy.ADVISORY_CVE, aliases=[policy.ADVISORY])
+        policy.check_report(report, self.pins, 1)
+        for wrong in [
+            {"id": policy.ADVISORY_CVE, "aliases": []},
+            {"id": policy.ADVISORY_CVE, "aliases": [policy.ADVISORY, "GHSA-other"]},
+            {"id": "CVE-other", "aliases": [policy.ADVISORY]},
+            {"id": policy.ADVISORY, "aliases": ["CVE-other"]},
+        ]:
+            vuln.update(wrong)
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                policy.check_report(report, self.pins, 1)
+
     def test_incomplete_unknown_duplicate_skipped_or_wrong_version_fails_closed(self):
         for edit in [
             lambda d: d.pop(),

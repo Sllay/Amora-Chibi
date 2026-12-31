@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ADVISORY = "GHSA-rr9w-vmjp-9cg9"
+ADVISORY_CVE = "CVE-2026-137940"  # exact alias published by PyPI for this GHSA
 PIN = "13.0.0"
 EXPIRES = date(2027, 1, 15)
 FIX_URL = "https://pypi.org/pypi/Pillow/13.1.0/json"
@@ -92,6 +93,19 @@ def guard_fixed_release() -> None:
     # Other network/TLS/HTTP errors propagate and block this gate.
 
 
+def same_advisory(vuln: dict) -> bool:
+    # pip-audit 2.10.1 prefers the CVE as primary ID when PyPI has both.
+    # Accept the exact published pair, or the GHSA itself without an alias;
+    # any unrelated ID/alias still fails closed.
+    aliases = vuln.get("aliases", [])
+    if not isinstance(aliases, list):
+        return False
+    return (
+        vuln.get("id") == ADVISORY and aliases in ([], [ADVISORY_CVE])
+        or vuln.get("id") == ADVISORY_CVE and aliases == [ADVISORY]
+    )
+
+
 def check_report(report: dict, pins: dict[str, str], audit_status: int) -> None:
     require(audit_status == 1, "Expected pip-audit finding exit (1); no exception for other exits")
     require(isinstance(report, dict) and isinstance(report.get("dependencies"), list),
@@ -112,7 +126,7 @@ def check_report(report: dict, pins: dict[str, str], audit_status: int) -> None:
         observed[name] = version
         for vuln in dependency["vulns"]:
             require(isinstance(vuln, dict) and name == "pillow" and version == PIN
-                    and vuln.get("id") == ADVISORY
+                    and same_advisory(vuln)
                     and vuln.get("fix_versions") == [],
                     f"Unapproved vulnerability or available fix in {name}")
             accepted += 1
