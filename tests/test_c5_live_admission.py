@@ -60,7 +60,7 @@ def test_whole_batch_consumes_offline_verdict_without_node_in_runtime(tmp_path, 
     corpus = {"cases": [{"id": f"case-{i:02}"} for i in range(28)]}
     rec = [{"case_id": "case-00", "revision": rev, "request_id": f"offline-sample-{rev}",
             "model": EXPECTED_MODEL, "status": 200, "cost_signal": 0}
-           for rev in ("540c8b8", "a19a8c9")]
+           for rev in ("540c8b8", "e211501")]
     path = tmp_path / "verdict.json"
     root = Path(__file__).parents[1]
     result = subprocess.run(["node", str(root / "scripts/probes/c5_control_receipts.mjs"), "-"],
@@ -69,20 +69,20 @@ def test_whole_batch_consumes_offline_verdict_without_node_in_runtime(tmp_path, 
     verdict = json.loads(result.stdout)
     path.write_text(json.dumps(verdict))
     monkeypatch.setenv("PATH", str(tmp_path))  # App has no Node on PATH.
-    require_control_verdict(path, corpus, "a19a8c9")
+    require_control_verdict(path, corpus, "e211501")
     with pytest.raises(ValueError, match="not admitted"):
         require_control_verdict(path, corpus, "fffffff")
     path.write_text(json.dumps({"fictional": True, **verdict}))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "a19a8c9")
+        require_control_verdict(path, corpus, "e211501")
     verdict["summary"]["cost_zero_explicit"] = False
     path.write_text(json.dumps(verdict))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "a19a8c9")
+        require_control_verdict(path, corpus, "e211501")
     del verdict["summary"]
     path.write_text(json.dumps(verdict))
     with pytest.raises(ValueError, match="not admitted"):
-        require_control_verdict(path, corpus, "a19a8c9")
+        require_control_verdict(path, corpus, "e211501")
 
 
 def test_live_outbox_wait_accepts_response_after_offline_window(monkeypatch):
@@ -126,7 +126,7 @@ def test_live_failure_preserves_private_receipts_without_normal_output(tmp_path,
         live_transport.receipts.append({"request_id": "fictional", "status": 200, "cost_signal": 0})
         raise LiveDeliveryError("unusable_outbox_reply")
     monkeypatch.setattr(probe, "run", reject)
-    args = SimpleNamespace(out=out, revision="a19a8c9", control_verdict=None, rewrite=False)
+    args = SimpleNamespace(out=out, revision="e211501", control_verdict=None, rewrite=False)
     with pytest.raises(LiveDeliveryError):
         asyncio.run(probe.execute(args, [{"id": "case-00"}]))
     assert not out.exists()
@@ -134,7 +134,7 @@ def test_live_failure_preserves_private_receipts_without_normal_output(tmp_path,
     assert evidence == {"released": False, "reason": "unusable_outbox_reply",
                         "http_attempts": 1, "private_receipts": [
                             {"request_id": "fictional", "status": 200, "cost_signal": 0,
-                             "revision": "a19a8c9"}]}
+                             "revision": "e211501"}]}
 
 
 @pytest.mark.parametrize(("content", "diagnostic"), [
@@ -179,7 +179,7 @@ def test_http_failure_keeps_earlier_receipt_and_preserves_original_error(tmp_pat
 
     monkeypatch.setattr(probe, "run", fake_run)
     with pytest.raises(probe.LiveTransportError, match="429; Retry-After 11s"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="a19a8c9",
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="e211501",
                                                        control_verdict=tmp_path / "fixture-verdict.json",
                                                        rewrite=True), [{"id": "case-00"}]))
     assert not out.exists()
@@ -208,7 +208,7 @@ def test_diagnostic_write_error_leaves_the_original_failure(tmp_path, monkeypatc
     monkeypatch.setattr(probe, "write_failed_evidence", unwritable)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed") as caught:
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="a19a8c9", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="e211501", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
     assert caught.value.__notes__ == ["C5 failed evidence could not be written"]
     assert not out.exists()
 
@@ -228,7 +228,7 @@ def test_network_error_writes_non_admitting_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "normal.json"
     with pytest.raises(probe.LiveTransportError, match="transport failed"):
-        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="a19a8c9", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
+        asyncio.run(probe.execute(SimpleNamespace(out=out, revision="e211501", control_verdict=None, rewrite=False), [{"id": "case-00"}]))
     evidence = json.loads((tmp_path / "normal.json.failed.json").read_text())
     assert evidence["released"] is False
     assert evidence["http_attempts"] == 1
@@ -271,7 +271,7 @@ def test_admitted_batch_aborts_on_first_missing_cost_and_preserves_partial_recei
 
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "batch.json"
-    args = SimpleNamespace(out=out, revision="a19a8c9", rewrite=False,
+    args = SimpleNamespace(out=out, revision="e211501", rewrite=False,
                            control_verdict=tmp_path / "validated-before-execute.json")
     with pytest.raises(probe.LiveTransportError, match="batch cost metadata missing"):
         asyncio.run(probe.execute(args, [{"id": "case-00"}, {"id": "case-01"}, {"id": "case-02"}]))
@@ -295,7 +295,7 @@ def test_batch_rejects_ambiguous_or_contradictory_control_verdict_file(tmp_path,
         "reasons": [],
         "summary": {
             "control_case_id": "case-00",
-            "revisions": ["540c8b8", "a19a8c9"],
+            "revisions": ["540c8b8", "e211501"],
             "model": EXPECTED_MODEL,
             "control_receipts": 2,
             "expected_pairs": 28,
@@ -321,10 +321,10 @@ def test_batch_rejects_ambiguous_or_contradictory_control_verdict_file(tmp_path,
     path = tmp_path / "verdict.json"
     path.write_text(raw, encoding="utf-8")
     if mutation == "none":
-        require_control_verdict(path, corpus, "a19a8c9")
+        require_control_verdict(path, corpus, "e211501")
     else:
         with pytest.raises(ValueError, match="not admitted"):
-            require_control_verdict(path, corpus, "a19a8c9")
+            require_control_verdict(path, corpus, "e211501")
 
 
 def test_executor_marks_the_exact_corpus_bytes_it_read_without_network(tmp_path, monkeypatch):
@@ -429,7 +429,7 @@ def test_admitted_batch_stops_on_missing_or_repeated_request_id(tmp_path, monkey
 
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "batch.json"
-    args = SimpleNamespace(out=out, revision="a19a8c9", rewrite=False,
+    args = SimpleNamespace(out=out, revision="e211501", rewrite=False,
                            control_verdict=tmp_path / "verified-control.json")
     with pytest.raises(probe.LiveTransportError, match=expected):
         asyncio.run(probe.execute(args, [{"id": "case-00"}, {"id": "case-01"}, {"id": "case-02"}]))
@@ -470,7 +470,7 @@ def test_live_probe_rejects_modified_corpus_even_when_all_28_ids_match(tmp_path,
         verdict.write_text(json.dumps({
             "released": True, "reasons": [],
             "summary": {
-                "revisions": ["540c8b8", "a19a8c9"], "model": EXPECTED_MODEL,
+                "revisions": ["540c8b8", "e211501"], "model": EXPECTED_MODEL,
                 "control_receipts": 2, "expected_pairs": 28, "expected_initial_calls": 56,
                 "max_rewrites": 28, "cost_zero_explicit": True, "control_case_id": first_id,
             },
@@ -491,8 +491,9 @@ def test_live_probe_rejects_modified_corpus_even_when_all_28_ids_match(tmp_path,
     ["540c8b8", "aaaaaaa"],
     ["540c8b8", "313ea9d"],
     ["540c8b8", "9c6e03c"],
+    ["540c8b8", "a19a8c9"],
     ["540c8b8", "540c8b86e8daf01faae0259b373736c3611da2b3"],
-    ["bbbbbbb", "a19a8c9"],
+    ["bbbbbbb", "e211501"],
 ])
 def test_admission_rejects_control_verdict_for_a_different_revision_pair(tmp_path, revisions):
     import json
@@ -508,7 +509,7 @@ def test_admission_rejects_control_verdict_for_a_different_revision_pair(tmp_pat
             "cost_zero_explicit": True, "control_case_id": "casual-01",
         },
     }), encoding="utf-8")
-    current_revision = "a19a8c9" if revisions[1] == "a19a8c9" else "540c8b8"
+    current_revision = "e211501" if revisions[1] == "e211501" else "540c8b8"
     with pytest.raises(ValueError, match="not admitted"):
         require_control_verdict(verdict, corpus, current_revision)
 
@@ -525,11 +526,11 @@ def test_live_approved_revision_constants_match_the_offline_package_recipe():
 
 
 @pytest.mark.parametrize(("mode", "revision", "rewrite", "allowed"), [
-    ("control", "a19a8c9", True, False),
+    ("control", "e211501", True, False),
     ("control", "540c8b8", True, False),
     ("batch", "540c8b8", True, False),
-    ("batch", "a19a8c9", True, True),
-    ("control", "a19a8c9", False, True),
+    ("batch", "e211501", True, True),
+    ("control", "e211501", False, True),
     ("batch", "540c8b8", False, True),
 ])
 def test_rewrite_is_only_available_to_the_admitted_candidate_batch(
@@ -555,7 +556,7 @@ def test_rewrite_is_only_available_to_the_admitted_candidate_batch(
         verdict.write_text(json.dumps({
             "released": True, "reasons": [],
             "summary": {
-                "revisions": ["540c8b8", "a19a8c9"], "model": EXPECTED_MODEL,
+                "revisions": ["540c8b8", "e211501"], "model": EXPECTED_MODEL,
                 "control_receipts": 2, "expected_pairs": 28, "expected_initial_calls": 56,
                 "max_rewrites": 28, "cost_zero_explicit": True, "control_case_id": "casual-01",
             },
@@ -619,7 +620,7 @@ def test_executor_rejects_attempts_outside_the_selected_case_sequence(tmp_path, 
 
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "batch.json"
-    args = SimpleNamespace(out=out, revision="a19a8c9", rewrite=rewrite,
+    args = SimpleNamespace(out=out, revision="e211501", rewrite=rewrite,
                            control_verdict=tmp_path / "fixture-verdict.json")
     with pytest.raises(probe.LiveTransportError, match="case request sequence rejected"):
         asyncio.run(probe.execute(args, [{"id": "one"}, {"id": "two"}]))
@@ -647,7 +648,7 @@ def test_case_limits_reset_by_case_not_by_attempt_order(tmp_path, monkeypatch):
         return {"run": {"transport": "fake"}}
 
     monkeypatch.setattr(probe, "run", fake_run)
-    args = SimpleNamespace(out=tmp_path / "batch.json", revision="a19a8c9", rewrite=True,
+    args = SimpleNamespace(out=tmp_path / "batch.json", revision="e211501", rewrite=True,
                            control_verdict=tmp_path / "fixture-verdict.json")
     result = asyncio.run(probe.execute(args, [{"id": "one"}, {"id": "two"}]))
     assert len(calls) == len(result["private_receipts"]) == 4
@@ -777,7 +778,7 @@ def test_cancelled_dispatch_survives_core_timeout_and_identifies_attempt(tmp_pat
 
     monkeypatch.setattr(probe, "run", fake_run)
     out = tmp_path / "batch.json"
-    args = SimpleNamespace(out=out, revision="a19a8c9", rewrite=True,
+    args = SimpleNamespace(out=out, revision="e211501", rewrite=True,
                            control_verdict=tmp_path / "fixture-verdict.json")
     with pytest.raises(LiveDeliveryError):
         asyncio.run(probe.execute(args, [{"id": "one"}]))

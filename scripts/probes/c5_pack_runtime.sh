@@ -12,7 +12,7 @@ output=$2
 [[ "$output" = /* ]] || output="$PWD/$output"
 [[ ! -e "$output" ]] || { echo 'output already exists' >&2; exit 2; }
 base=540c8b86e8daf01faae0259b373736c3611da2b3
-candidate=a19a8c9e22d11c11b2b8965ede986b6622892248
+candidate=e211501ef0dfe10c2b58c572f4cce31451c6b605
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage"/{base,candidate,probes,fixtures}
