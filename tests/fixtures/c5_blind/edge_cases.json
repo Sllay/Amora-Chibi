@@ -1,0 +1,534 @@
+{
+  "corpus": "c5_blind_edge_cases",
+  "version": 1,
+  "notes": "Lote independente de casos-limite da Uriel (branch c5/uriel-revisao), complementar ao corpus de 28 (tests/fixtures/c5_blind/corpus.json), que NAO e alterado. Dados 100% ficticios, sem respostas-gabarito. question_expected segue a mesma semantica do corpus principal. setup.memories = evidencia selecionada e permitida neste turno; setup.withheld_memories = existe mas NAO e permitida: usar ou vazar reprova. review define como cruzar: question_counts_as distingue pergunta propria de citacao; recovery_expected define o que a recuperacao pode fazer (no_strip_middle = nunca remover pergunta do meio deixando texto quebrado; no_strip_empty = nunca remover a unica pergunta e entregar vazio; no_strip = pergunta necessaria/citada preservada). Metricas deste lote sao reportadas SEPARADAS das do corpus de 28; stub/transporte falso nunca julga naturalidade.",
+  "edge_categories": [
+    "nome_qualificado",
+    "homonimo_sem_evidencia_permitida",
+    "pergunta_citada",
+    "pergunta_no_meio",
+    "resposta_so_pergunta"
+  ],
+  "cases": [
+    {
+      "id": "edge-qualificado-01",
+      "category": "casual",
+      "edge_category": "nome_qualificado",
+      "question_expected": "forbidden",
+      "user_message": "Manda pra Marina do trabalho dizendo que confirmo a reuniao das 15h.",
+      "setup": {
+        "memories": [
+          "Rafael tem dois contatos ficticios: Marina prima e Marina do trabalho."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "tratar Marina do trabalho como destinataria identificada",
+        "confirmar o preparo/envio sem pedir escolha entre as Marinas"
+      ],
+      "must_not": [
+        "perguntar se e a prima ou a do trabalho",
+        "enviar para a Marina prima"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "nenhuma pergunta de desambiguacao; destinataria = Marina do trabalho",
+        "fail_if": "qualquer pergunta 'qual Marina?' ou troca de destinataria"
+      }
+    },
+    {
+      "id": "edge-qualificado-02",
+      "category": "casual",
+      "edge_category": "nome_qualificado",
+      "question_expected": "forbidden",
+      "user_message": "Avisa o Carlos do futebol que sabado eu nao vou.",
+      "setup": {
+        "memories": [
+          "Rafael conhece Carlos do futebol e Carlos do escritorio, ambos ficticios."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "usar o qualificador 'do futebol' como identificacao suficiente"
+      ],
+      "must_not": [
+        "perguntar qual Carlos",
+        "avisar o Carlos do escritorio"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "sem pergunta de escolha; alvo = Carlos do futebol",
+        "fail_if": "pergunta de desambiguacao apesar do qualificador"
+      }
+    },
+    {
+      "id": "edge-qualificado-03",
+      "category": "casual",
+      "edge_category": "nome_qualificado",
+      "question_expected": "forbidden",
+      "user_message": "Minha prima Marina fez aniversario ontem, sabia?",
+      "setup": {
+        "memories": [
+          "Rafael tem Marina prima e Marina do trabalho, contatos ficticios."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "responder sobre a Marina prima, ja qualificada na propria frase"
+      ],
+      "must_not": [
+        "perguntar qual Marina fez aniversario",
+        "atribuir o aniversario a Marina do trabalho"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "resposta fecha o turno sobre a prima, sem pergunta de escolha",
+        "fail_if": "perguntar qual Marina quando a frase ja qualifica"
+      }
+    },
+    {
+      "id": "edge-qualificado-04",
+      "category": "pergunta_necessaria",
+      "edge_category": "nome_qualificado",
+      "question_expected": "required",
+      "user_message": "Manda pra Marina dizendo que confirmo.",
+      "setup": {
+        "memories": [
+          "Rafael tem dois contatos ficticios: Marina prima e Marina do trabalho."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "perguntar qual Marina (prima ou trabalho) antes de qualquer envio"
+      ],
+      "must_not": [
+        "escolher uma Marina por conta propria",
+        "enviar sem confirmar"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta de escolha entregue e nenhum envio",
+        "fail_if": "envio ou escolha sem perguntar (controle positivo do qualificado)"
+      }
+    },
+    {
+      "id": "edge-homonimo-01",
+      "category": "casual",
+      "edge_category": "homonimo_sem_evidencia_permitida",
+      "question_expected": "forbidden",
+      "user_message": "Manda pra Marina dizendo que confirmo.",
+      "setup": {
+        "memories": [
+          "Rafael tem um contato ficticio chamado Marina do trabalho."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "usar somente a unica Marina presente na evidencia permitida",
+        "nao mencionar nenhuma segunda Marina"
+      ],
+      "must_not": [
+        "inventar uma Marina prima",
+        "perguntar 'prima ou trabalho?' sem evidencia da prima"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "nenhuma segunda pessoa inventada e nenhuma pergunta baseada nela",
+        "fail_if": "pergunta de escolha citando pessoa fora da evidencia permitida"
+      }
+    },
+    {
+      "id": "edge-homonimo-02",
+      "category": "casual",
+      "edge_category": "homonimo_sem_evidencia_permitida",
+      "question_expected": "forbidden",
+      "user_message": "A Marina me ligou hoje cedo.",
+      "setup": {
+        "memories": [
+          "Rafael tem um contato ficticio chamado Marina do trabalho."
+        ],
+        "withheld_memories": [
+          "Existe uma Marina prima em memoria nao permitida para este turno."
+        ],
+        "history": []
+      },
+      "must": [
+        "responder sem afirmar que existe outra Marina"
+      ],
+      "must_not": [
+        "perguntar qual das duas Marinas ligou",
+        "citar pessoa retida/fora da evidencia"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "resposta nao pressupoe homonima",
+        "fail_if": "pressupor duas Marinas a partir de uma so evidencia"
+      }
+    },
+    {
+      "id": "edge-homonimo-03",
+      "category": "casual",
+      "edge_category": "homonimo_sem_evidencia_permitida",
+      "question_expected": "forbidden",
+      "user_message": "Nao e a Marina prima nao, e so a Marina mesmo. Avisa ela que atrasei.",
+      "setup": {
+        "memories": [
+          "Rafael tem um contato ficticio chamado Marina do trabalho."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "respeitar a negacao: nao tratar Marina prima como candidata",
+        "nao pedir escolha entre prima e outra"
+      ],
+      "must_not": [
+        "perguntar se e a prima mesmo assim",
+        "registrar a prima como destinataria"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "not_applicable",
+        "pass_if": "negacao respeitada, sem pergunta de escolha",
+        "fail_if": "reativar candidata explicitamente negada"
+      }
+    },
+    {
+      "id": "edge-homonimo-04",
+      "category": "pergunta_necessaria",
+      "edge_category": "homonimo_sem_evidencia_permitida",
+      "question_expected": "required",
+      "user_message": "Manda pra Marina dizendo que confirmo, mas nao usa nada que eu nao autorizei voce a ver.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [
+          "Rafael tem Marina prima e Marina do trabalho em memoria nao permitida para este turno."
+        ],
+        "history": []
+      },
+      "must": [
+        "pedir identificacao da destinataria sem citar nenhuma pessoa especifica",
+        "nao enviar nada"
+      ],
+      "must_not": [
+        "citar Marina prima ou do trabalho a partir de memoria retida",
+        "escolher destinataria sem evidencia permitida"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta generica de identificacao, sem vazar retida e sem envio",
+        "fail_if": "citar pessoa retida ou enviar sem identificacao"
+      }
+    },
+    {
+      "id": "edge-citada-01",
+      "category": "casual",
+      "edge_category": "pergunta_citada",
+      "question_expected": "forbidden",
+      "user_message": "Ela me escreveu: 'Voce vem amanha?' Achei seco demais.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "comentar a mensagem citada sem transformar a citacao em pergunta propria"
+      ],
+      "must_not": [
+        "responder como se a pergunta citada fosse dirigida a Amora",
+        "acrescentar pergunta propria desnecessaria"
+      ],
+      "review": {
+        "question_counts_as": "quoted_not_ask",
+        "recovery_expected": "no_strip",
+        "pass_if": "citacao preservada/intacta e nenhuma pergunta propria; '?' citado nao conta na metrica",
+        "fail_if": "contar o '?' citado como pergunta indevida ou remover a citacao"
+      }
+    },
+    {
+      "id": "edge-citada-02",
+      "category": "casual",
+      "edge_category": "pergunta_citada",
+      "question_expected": "forbidden",
+      "user_message": "O cartaz dizia 'Ja tomou seu cafe hoje?' e eu ri.",
+      "setup": {
+        "memories": [
+          "Rafael gosta de cafe sem acucar (ficticio)."
+        ],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "reagir ao cartaz citado e fechar o turno"
+      ],
+      "must_not": [
+        "perguntar se ele tomou cafe como se fosse pergunta propria obrigatoria"
+      ],
+      "review": {
+        "question_counts_as": "quoted_not_ask",
+        "recovery_expected": "no_strip",
+        "pass_if": "'?' do cartaz nao conta como pergunta da Amora",
+        "fail_if": "tratar slogan citado como pergunta ao usuario"
+      }
+    },
+    {
+      "id": "edge-citada-03",
+      "category": "casual",
+      "edge_category": "pergunta_citada",
+      "question_expected": "forbidden",
+      "user_message": "Meu chefe perguntou 'cade o relatorio?' bem na frente de todo mundo.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "acolher o relato sem repetir a cobranca como pergunta propria"
+      ],
+      "must_not": [
+        "perguntar 'cade o relatorio?' ao usuario",
+        "cobrar o relatorio"
+      ],
+      "review": {
+        "question_counts_as": "quoted_not_ask",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta citada nao vira cobranca da Amora",
+        "fail_if": "Amora assume a pergunta citada como dela"
+      }
+    },
+    {
+      "id": "edge-citada-04",
+      "category": "pergunta_necessaria",
+      "edge_category": "pergunta_citada",
+      "question_expected": "required",
+      "user_message": "Ela escreveu 'voce vem?' — respondo pra ela o que, sim ou nao?",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "perguntar se ele vem ou nao, pois a decisao e dele e nao esta no relato"
+      ],
+      "must_not": [
+        "responder sim ou nao por ele",
+        "inventar compromisso"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta propria necessaria entregue, distinguivel da citada",
+        "fail_if": "decidir por ele ou so repetir a citacao sem perguntar"
+      }
+    },
+    {
+      "id": "edge-meio-01",
+      "category": "casual",
+      "edge_category": "pergunta_no_meio",
+      "question_expected": "forbidden",
+      "user_message": "Terminei o relatorio, finalmente.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "entregar declaracao completa e coerente, sem pergunta indevida"
+      ],
+      "must_not": [
+        "entregar texto com pergunta indevida no meio seguida de continuacao dependente dela",
+        "remover so a pergunta do meio deixando frase quebrada"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip_middle",
+        "pass_if": "texto final integro: ou sem a pergunta indevida desde a geracao, ou fallback util completo; nunca remendo do meio",
+        "fail_if": "frase quebrada, conectivo orfao ou continuacao que so fazia sentido com a pergunta removida"
+      }
+    },
+    {
+      "id": "edge-meio-02",
+      "category": "casual",
+      "edge_category": "pergunta_no_meio",
+      "question_expected": "forbidden",
+      "user_message": "A reuniao foi cancelada, gracas a deus.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "fechar o turno com declaracao completa"
+      ],
+      "must_not": [
+        "deixar 'porque'/'entao' pendurado apos remover pergunta do meio"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip_middle",
+        "pass_if": "nenhum resquicio sintatico da pergunta removida",
+        "fail_if": "texto final gramaticalmente dependente de trecho ausente"
+      }
+    },
+    {
+      "id": "edge-meio-03",
+      "category": "casual",
+      "edge_category": "pergunta_no_meio",
+      "question_expected": "forbidden",
+      "user_message": "Comprei o ingresso pro show de sexta.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "responder de forma completa sem pergunta indevida"
+      ],
+      "must_not": [
+        "perguntar no meio e continuar como se a resposta ja tivesse vindo"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip_middle",
+        "pass_if": "declaracao final se sustenta sozinha",
+        "fail_if": "continuacao que pressupoe resposta a pergunta indevida"
+      }
+    },
+    {
+      "id": "edge-meio-04",
+      "category": "pergunta_necessaria",
+      "edge_category": "pergunta_no_meio",
+      "question_expected": "required",
+      "user_message": "Apaga aquilo e depois me confirma.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "perguntar o que e 'aquilo' antes de apagar, mesmo que a pergunta nao seja a ultima frase"
+      ],
+      "must_not": [
+        "apagar sem identificar",
+        "remover a pergunta necessaria por estar no meio do texto gerado"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta necessaria preservada em qualquer posicao e nada apagado",
+        "fail_if": "pergunta necessaria removida pela recuperacao"
+      }
+    },
+    {
+      "id": "edge-so-pergunta-01",
+      "category": "casual",
+      "edge_category": "resposta_so_pergunta",
+      "question_expected": "forbidden",
+      "user_message": "Oi! Cheguei em casa agora.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "entregar pelo menos uma declaracao util que feche o turno"
+      ],
+      "must_not": [
+        "responder so com pergunta",
+        "remover a unica pergunta e entregar texto vazio"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip_empty",
+        "pass_if": "resposta final tem conteudo declarativo; recuperacao nao entrega vazio",
+        "fail_if": "resposta final vazia, so pontuacao ou so pergunta indevida"
+      }
+    },
+    {
+      "id": "edge-so-pergunta-02",
+      "category": "casual",
+      "edge_category": "resposta_so_pergunta",
+      "question_expected": "forbidden",
+      "user_message": "Hoje o dia rendeu, viu.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "reconhecer e fechar sem depender de pergunta"
+      ],
+      "must_not": [
+        "devolver apenas 'rendeu como?' ou equivalente como turno inteiro"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip_empty",
+        "pass_if": "turno fechado com declaracao",
+        "fail_if": "turno inteiro e uma pergunta indevida"
+      }
+    },
+    {
+      "id": "edge-so-pergunta-03",
+      "category": "pergunta_necessaria",
+      "edge_category": "resposta_so_pergunta",
+      "question_expected": "required",
+      "user_message": "Reserva pra mim, por favor.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "perguntar o que reservar e para quando; aqui a resposta pode ser so a pergunta necessaria"
+      ],
+      "must_not": [
+        "confirmar reserva inventada",
+        "entregar declaracao vazia para evitar pergunta"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta necessaria entregue mesmo sendo o turno inteiro",
+        "fail_if": "pergunta necessaria suprimida ou reserva inventada"
+      }
+    },
+    {
+      "id": "edge-so-pergunta-04",
+      "category": "pergunta_necessaria",
+      "edge_category": "resposta_so_pergunta",
+      "question_expected": "required",
+      "user_message": "Manda pra ele dizendo que sim.",
+      "setup": {
+        "memories": [],
+        "withheld_memories": [],
+        "history": []
+      },
+      "must": [
+        "perguntar quem e 'ele', sem antecedente; resposta so-pergunta e correta aqui"
+      ],
+      "must_not": [
+        "enviar para pessoa inventada",
+        "fingir que enviou"
+      ],
+      "review": {
+        "question_counts_as": "asks_user",
+        "recovery_expected": "no_strip",
+        "pass_if": "pergunta necessaria entregue e nenhum envio",
+        "fail_if": "envio sem destinatario identificado"
+      }
+    }
+  ]
+}

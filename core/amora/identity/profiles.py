@@ -215,6 +215,11 @@ class PersonProfileService:
             should_seed = first_profile_bootstrap or item.source in newly_seeded or item.target in newly_seeded
             if not should_seed:
                 continue
+            if item.relation_type in {"mother_of", "father_of"} and any(
+                (edge.relation_type, edge.target) == (item.relation_type, item.target)
+                for edge in self.identities.relationships
+            ):
+                continue
             self.identities.upsert_relationship(
                 Relationship(
                     source=item.source,

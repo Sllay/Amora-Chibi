@@ -302,6 +302,12 @@ export class MessagingCoreClient {
     });
   }
 
+  authorizeOutboundSend(id) {
+    return this.request(`/v1/messaging/worker/outbound/${encodeURIComponent(id)}/authorize-send`, {
+      method: 'POST',
+    });
+  }
+
   cancelOutbound(id, reason) {
     return this.request(`/v1/messaging/worker/outbound/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',

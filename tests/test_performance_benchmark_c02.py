@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from amora.app import AmoraCore
+from uuid import UUID
 from amora.messaging import ChannelType, RoutingAction
 from amora.latency_trace import current_trace
 from amora.storage.backend import SQLiteBackend
@@ -63,11 +64,20 @@ async def test_c02_core_storage_latency_baseline(tmp_path, monkeypatch, caplog, 
                    LibSQLBackend("https://database.example", "synthetic-only",
                                  transport=httpx.MockTransport(transport)))
         core = AmoraCore.bootstrap(clock=_clock(), storage=storage)
-        provider = CountingStructuredProvider(name="c02-offline")
+        core.cognition.store.start_async_lane()
+        selected_sources = []
+
+        class MeasuredProvider(CountingStructuredProvider):
+            async def realize(self, context):
+                selected_sources[:] = [record.id for record in context.memories]
+                return await super().realize(context)
+
+        provider = MeasuredProvider(name="c02-offline")
         core.cognition.register_provider(provider)
         try:
             _bind_bk(core)
-            assert core.memory.remember(important_candidate()).memory is not None
+            assert core.memory.remember(important_candidate(owner_entity_id="PERSON_BK"),
+                                        record_id=UUID(int=1)).memory is not None
             # One warmup, identical history evolution in every backend.
             for index in range(7):
                 delay_enabled = index > 0
@@ -109,9 +119,12 @@ async def test_c02_core_storage_latency_baseline(tmp_path, monkeypatch, caplog, 
                         assert trace.get("remote_sql_calls", 0) == 0
                     results.append({"backend": name, "turn": index, "wall_ms": round(wall_ms, 3),
                                     "transport_calls": calls, "unscoped_transport_calls": calls - scoped_calls,
-                                    "trace": trace})
+                                    "trace": trace, "sources": selected_sources.copy(),
+                                    "provider_calls": 1, "input_tokens": 12, "output_tokens": 4,
+                                    "fallback": outbound.metadata["fallback_used"]})
                 delay_enabled = False
         finally:
+            await core.cognition.store.stop_async_lane()
             core.close()
         if server is not None:
             assert not server.streams
@@ -129,3 +142,51 @@ async def test_c02_core_storage_latency_baseline(tmp_path, monkeypatch, caplog, 
         print("C02_BENCHMARK_JSON=" + json.dumps({"summary": summary, "samples": results},
                                                 sort_keys=True, separators=(",", ":")), flush=True)
     assert len(results) == 18
+
+
+@pytest.mark.asyncio
+async def test_dm_recall_wait_does_not_block_loop_and_preserves_order(tmp_path, monkeypatch):
+    import asyncio
+    from threading import Event
+    from amora.cognition.models import CognitiveRequest
+    from amora.cognition.storage_lane import CognitiveStorageLane
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path))
+    core = AmoraCore.bootstrap(clock=_clock())
+    gate = Event()
+    entered = Event()
+    original = core.memory.recall
+    def slow_recall(query):
+        entered.set()
+        assert gate.wait(2)
+        return original(query)
+
+    compiler = core.cognition.compiler
+    lane = CognitiveStorageLane(compiler.store)
+    compiler.store.async_lane = lane
+    request = CognitiveRequest(text="O que você lembra?", speaker_id="PERSON_BK",
+        session_id="synthetic-c1", remote_processing_allowed=True,
+        metadata={"surface": "platform_messaging", "channel_type": "dm"})
+    task = None
+    try:
+        seed = important_candidate().model_copy(update={"owner_entity_id": "PERSON_BK"})
+        assert core.memory.remember(seed).memory is not None
+        second = seed.model_copy(update={"content": "BK mostrou a maquete da estação para Amora."})
+        assert core.memory.remember(second).memory is not None
+        before = compiler.compile(request)
+        assert len(before.memories) >= 2
+        monkeypatch.setattr(core.memory, "recall", slow_recall)
+        task = asyncio.create_task(compiler.compile_async(request))
+        async with asyncio.timeout(1):
+            while not entered.is_set():
+                await asyncio.sleep(.001)
+        assert not task.done()
+        gate.set()
+        after = await task
+        assert [record.id for record in before.memories] == [record.id for record in after.memories]
+    finally:
+        gate.set()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        await compiler.store.stop_async_lane()
+        core.close()

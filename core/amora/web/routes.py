@@ -13,6 +13,8 @@ from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from amora import __version__
+from amora.cognition.expressive_profile import configured_profile
 from amora.events import PrivacyScope
 from amora.cognition.progress import bind_social_progress, unbind_social_progress
 from amora.voice.backend import StreamingVoiceBackend, VoiceBackend, VoiceSession, validated_chunks
@@ -162,6 +164,11 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
         candidate = str(voice_state.get("voice") or VOICE_ID)
         return {
             "surface": "AMORA_WEB_SAFARI_LAB_V2",
+            "experience": {
+                "core_version": __version__,
+                "expression_profile": configured_profile(),
+                "people_catalog_revision": core.profiles.catalog_revision,
+            },
             "status": "experimental",
             # The Fish clone was approved by BK at provider level; the complete
             # Core -> Safari path still needs physical certification.
@@ -223,6 +230,11 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
         request: WebTextTurnRequest, http_request: Request, *, stream_mode: bool = False,
     ) -> dict[str, object]:
         request_started = perf_counter()
+        role = getattr(http_request.state, "security_role", None)
+        # A browser pairing is bound to the owner capability; the JSON
+        # speaker field cannot switch that browser to another person.
+        if role == "web" and request.speaker_id != "PERSON_BK":
+            raise HTTPException(403, "WEB_SPEAKER_NOT_BOUND")
         continuity = await _continuity_reply(request, http_request)
         if continuity is not None:
             # Private output returns only to this authenticated request. The
@@ -280,7 +292,8 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
             remote_processing_allowed=request.remote_processing_allowed,
             session_id=request.session_id,
             metadata=metadata,
-            web_text_authority="local_operator" if local_operator else "web",
+            web_text_authority=("local_operator" if local_operator
+                                else "paired_owner" if role == "web" else "web"),
         )
         conversation_ms = (perf_counter() - conversation_started) * 1000.0
         cognition_ms = cognitive_duration_ms(reply)
@@ -323,6 +336,9 @@ def register_web_routes(app: FastAPI, core, require_auth: Callable[..., None], *
         a dropped browser connection, so it may still complete and enqueue speech.
         Never transparently replay the POST after a disconnect.
         """
+        if (getattr(http_request.state, "security_role", None) == "web"
+                and request.speaker_id != "PERSON_BK"):
+            raise HTTPException(403, "WEB_SPEAKER_NOT_BOUND")
         if (request.continuity_only or request.continuity_campaign is not None or request.continuity_character is not None) \
                 and not _continuity_authorized(request, http_request):
             raise HTTPException(403, "WEB_CONTINUITY_NOT_AVAILABLE")

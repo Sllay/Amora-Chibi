@@ -1,9 +1,11 @@
 import {VisualAudioTap} from './visual-audio-tap.mjs';
 import { BrowserState, browserStorage } from "./browser-state.mjs";
 import { PcmStreamPlayer, WavPlayer } from "./audio-player.mjs";
+import { createWebSurface } from "./c4-web-surface.mjs";
 
 const $ = (id) => document.getElementById(id);
 const browserStore = new BrowserState(browserStorage("localStorage"), browserStorage("sessionStorage"));
+const webSurface = createWebSurface();
 const REMOTE_KEY = "amora.web.remote.v1";
 // New preference key resets the old lab default without overriding future explicit choices.
 const TEST_KEY = "amora.web.test.v2";
@@ -209,6 +211,10 @@ async function validatePairing() {
   if (!state.token) return false;
   try {
     const data = await api("/v1/web/state");
+    const { state: experience } = webSurface.acceptState(data);
+    $("diagExperience").textContent = experience.complete
+      ? `${experience.coreVersion} · ${experience.expressionProfile} · catálogo rev ${experience.peopleCatalogRevision}`
+      : "contrato incompleto do Core";
     const voice = data.voice || data.local_voice || {};
     const transport = String(data.voice_transport || "");
     const active = voice.last_provider || (voice.fish_configured ? "fish" : voice.gemini_configured ? "gemini" : "");
@@ -227,6 +233,7 @@ async function validatePairing() {
     if (state.voiceMuted) setVoiceStatus("mutada · texto ativo");
     return true;
   } catch (error) {
+    $("diagExperience").textContent = "estado indisponível";
     if (error.status === 401) {
       browserStore.forgetPairing();
       state.token = "";
@@ -447,9 +454,14 @@ async function claimNext(turnId = null) {
 
 function queueLocalSpeech(item, claimEpoch = state.speechEpoch) {
   // A response's literal display text belongs to its turn, never to its TTS ID.
-  const displayId = cognitiveTurnId(item) || item.id;
-  if (!state.displayedTurns.has(displayId)) {
-    addMessage("amora", item.display_text ?? item.text, displayId, item.privacy_scope);
+  // Only the claimed item may render. The SSE completion is not a claim:
+  // it must not bypass the Core's before-delivery checks.
+  const { turn, show } = webSurface.acceptTurn(item);
+  const displayId = turn.cognitiveTurnId || turn.replyId;
+  if (show && !state.displayedTurns.has(displayId)) {
+    addMessage("amora", item.display_text == null ? item.text : turn.displayText,
+      displayId, item.privacy_scope);
+    if (turn.cues.length) $("messages").dispatchEvent(new CustomEvent("amora:expression-cues", { detail: turn.cues }));
     state.displayedTurns.add(displayId);
     while (state.displayedTurns.size > 512) state.displayedTurns.delete(state.displayedTurns.values().next().value);
   }
@@ -1092,6 +1104,7 @@ window.addEventListener("pagehide", () => {
 
 document.addEventListener("visibilitychange", async () => {
   if (document.visibilityState === "visible") {
+    if (state.token) await validatePairing();
     if (state.audioContext?.state === "suspended") {
       try { await state.audioContext.resume(); } catch (_) {}
     }

@@ -48,6 +48,9 @@ class OwnedStorageLane:
     async def call(self, method, *args, **kwargs):
         if method not in self.allowed:
             raise ValueError("OWNED_STORAGE_LANE_METHOD_NOT_ALLOWED")
+        return await self._submit(self._execute, method, args, kwargs)
+
+    async def _submit(self, function, *args):
         if asyncio.get_running_loop() is not self.loop or self.closing:
             raise RuntimeError("OWNED_STORAGE_LANE_UNAVAILABLE")
         with span(self.trace_name + "_wait"):
@@ -58,7 +61,7 @@ class OwnedStorageLane:
             with span(self.trace_name):
                 context = copy_context()
                 return await self._join(self.loop.run_in_executor(
-                    self.executor, context.run, self._execute, method, args, kwargs))
+                    self.executor, context.run, function, *args))
         finally:
             self.lock.release()
 

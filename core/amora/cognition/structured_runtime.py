@@ -21,8 +21,9 @@ from .providers import ProviderError
 from .providers_nvidia import NvidiaStreamTimeout
 from .numes_stream_diagnostics import ACTIVE_NUMES_LIVENESS, NumesConnectionLiveness
 from .providers_structured import GeminiCognitiveProvider
-from .realization import (RealizationError, RealizationValidator, ValidatedRealization,
-    ordinary_web_literal_echo, response_semantic_filter_enabled)
+from .realization import (RealizationError, RealizationFrame, RealizationValidator, ValidatedRealization,
+    dialogue_plan_enforcement_required, ordinary_web_literal_echo,
+    response_semantic_filter_enabled)
 from .speech import SpeechSegmenter
 from .service import SegmentSink
 from .durable_realization import (durable_realization, DeferredRealization, DURABLE_AUTHORIZATION,
@@ -609,9 +610,100 @@ class CognitiveEngine(ProductionCognitiveEngine):
                     validate = (RealizationValidator.validate_with_local_recovery
                                 if descriptor.name == "numes" and (detail is None or adaptive)
                                 else RealizationValidator.parse_and_validate)
-                    validated = validate(
-                        context, raw, enforce_dialogue_plan=response_semantic_filter_enabled(),
+                    # Use the same question contract in private owner Web
+                    # and Discord DM, without turning on the global filter.
+                    metadata = request.metadata
+                    dm_question_contract = (
+                        metadata.get("surface") == "platform_messaging"
+                        and metadata.get("platform") == "discord"
+                        and metadata.get("channel_type") == "dm"
+                        and metadata.get("cognitive_mode", "reply") == "reply"
+                        and not metadata.get("speech_device_id")
                     )
+                    full_filter = dialogue_plan_enforcement_required(context)
+                    private_questions = dm_question_contract or request.is_owner_private_reply_surface()
+                    try:
+                        validated = validate(context, raw, enforce_dialogue_plan=full_filter,
+                                             enforce_questions=private_questions)
+                    except RealizationError as rejection:
+                        if not private_questions or detail is not None or adaptive:
+                            raise
+                        plan = context.dialogue_plan
+                        required_rewrite = (
+                            full_filter and plan.get("ask_followup") is True
+                            and plan.get("closing_mode") == "question"
+                            and "CLARIFICATION_REQUIRED" in (plan.get("reason_codes") or [])
+                            and rejection.code in {"FOLLOWUP_NOT_AUTHORIZED", "CLOSING_MODE_VIOLATION"}
+                            and RealizationValidator.question_count(RealizationFrame.model_validate(raw)) != 1
+                        )
+                        noask_recovery = rejection.code == "FOLLOWUP_NOT_AUTHORIZED" and not full_filter
+                        if not required_rewrite and not noask_recovery:
+                            raise
+                        # Mandatory clarification is never repaired by deleting a
+                        # question. Only the same-route, validated rewrite below.
+                        validated = (None if required_rewrite
+                                     else RealizationValidator.recover_trailing_followup(context, raw))
+                        if validated is None:
+                            if (os.getenv("AMORA_C5_INFERWAY_RETRY", "0") != "1"
+                                    or descriptor.name != "inferway" or is_durable
+                                    or not request.is_owner_private_reply_surface()
+                                    or (plan.get("ask_followup") and not required_rewrite)
+                                    or context.temporal_opportunity or context._fiction_scene
+                                    or context._detail_section or context._continuity_evidence
+                                    or "SCHEDULED_REMINDER" in context.reason_codes):
+                                raise
+                            # Isolated C5 only. One same-route rewrite within the
+                            # existing attempt window; never emit the rejected draft.
+                            spent = perf_counter() - provider_started
+                            # The free route can deliver a useful rewrite after
+                            # 20 seconds. Preserve the same total attempt window
+                            # and one-rewrite limit; cap the rewrite at 35 seconds.
+                            retry_seconds = min(35.0, timeout - spent) if timeout is not None else 35.0
+                            if retry_seconds <= 0:
+                                raise
+                            rewrite_plan = dict(context.dialogue_plan)
+                            rewrite_plan["objective"] = str(rewrite_plan.get("objective") or "") + (
+                                " Rewrite as a complete useful answer to the current turn. "
+                                + (
+                                    "Ask exactly one necessary, pertinent question in one interrogative sentence "
+                                    "with a single terminal question mark; combine the required missing details "
+                                    "in that one question. Do not invent, execute, promise, or invite other topics. "
+                                    "closing=question."
+                                    if required_rewrite else
+                                    "Return the useful answer itself as a statement: closing=statement. "
+                                    "Do not include question or follow-up moves, ask any question, "
+                                    "or invite a follow-up. Do not claim to have acted."
+                                )
+                            )
+                            rewrite_plan["closing_mode"] = "question" if required_rewrite else "statement"
+                            rewrite_context = context.model_copy(update={"dialogue_plan": rewrite_plan})
+                            second = dict(await asyncio.wait_for(
+                                timed_realize(lambda _context: realize(rewrite_context)), timeout=retry_seconds,
+                            ))
+                            retry_usage = second.pop("_usage", {})
+                            if not isinstance(retry_usage, dict):
+                                retry_usage = {}
+                            # Preserve true combined counts, never turn missing token data into zero.
+                            for field in ("input_tokens", "output_tokens"):
+                                first_count, second_count = _optional_int(usage.get(field)), _optional_int(retry_usage.get(field))
+                                retry_usage[field] = (first_count + second_count
+                                                      if first_count is not None and second_count is not None else None)
+                            retry_usage["latency_ms"] = (perf_counter() - provider_started) * 1000.0
+                            usage = retry_usage
+                            try:
+                                validated = validate(context, second, enforce_dialogue_plan=full_filter,
+                                                     enforce_questions=True)
+                            except RealizationError as second_rejection:
+                                if required_rewrite or second_rejection.code != "FOLLOWUP_NOT_AUTHORIZED":
+                                    raise
+                                # Apply the same already-authorized local recovery
+                                # to the rewrite, without another provider call.
+                                # Never emit a question-only or mid-question draft.
+                                validated = RealizationValidator.recover_trailing_followup(context, second)
+                                if validated is None:
+                                    raise
+                            validated = ValidatedRealization(validated.frame, validated.text,
+                                (*validated.reason_codes, "C5_SAME_ROUTE_REWRITE"))
                     if (request.metadata.get("speech_device_id") == "WEB_SAFARI"
                             and ordinary_web_literal_echo(context, validated.text)):
                         raise RealizationError("REALIZATION_LITERAL_ECHO", "ordinary Web reply only mirrors the turn")
@@ -1107,6 +1199,9 @@ class CognitiveEngine(ProductionCognitiveEngine):
                 "usage_persistence": usage.get("persistence", "not_recorded"),
             },
         )
+        if (context is not None and request.metadata.get("surface") == "platform_messaging"
+                and request.metadata.get("channel_type") == "dm"):
+            plan._delivery_memory_ids = tuple(context.selected_memory_ids())
         if text_path:
             await self._finish_validated_text(request, plan, validated_fields)
         else:

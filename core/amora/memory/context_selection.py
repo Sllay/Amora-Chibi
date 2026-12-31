@@ -44,13 +44,20 @@ def subject_terms(text: str) -> frozenset[str]:
     return frozenset(term for term in terms if len(term) >= 3)
 
 
-def select_memories(memories, text: str):
-    """Keep relevant evidence first; preserve limited fallback for vague talk."""
-    if is_social_only(text):
+def _standalone_social(text: str) -> bool:
+    # Strip only direct address, not mentions of Amora inside a sentence.
+    value = normalize_recall(text).strip()
+    value = re.sub(r"^amora\s*[,!:]\s*|\s*,\s*amora[!?.,\s]*$", "", value)
+    return is_social_only(value)
+
+
+def select_memories(memories, text: str, *, on_demand: bool = False):
+    """Project matched evidence; legacy callers retain the bounded fallback."""
+    if (on_demand and _standalone_social(text)) or is_social_only(text):
         return []
     terms = subject_terms(text)
     if not terms:
-        return list(memories[:2])
+        return [] if on_demand else list(memories[:2])
     scored = []
     for index, memory in enumerate(memories):
         overlap = len(terms & topic_terms(memory.content))
@@ -61,15 +68,15 @@ def select_memories(memories, text: str):
         relevant = [item for _, _, item in scored[:5]]
         # One independent high-ranked contextual memory can help resolve
         # pronouns without turning ordinary responses into encyclopedic dumps.
-        if len(relevant) < 3:
+        if not on_demand and len(relevant) < 3:
             secondary = next((m for m in memories if m not in relevant), None)
             if secondary is not None:
                 relevant.append(secondary)
         return relevant[:5]
-    return list(memories[:2])
+    return [] if on_demand else list(memories[:2])
 
 
-def select_recent(recent: list[dict], text: str) -> tuple[list[dict], int]:
+def select_recent(recent: list[dict], text: str, *, on_demand: bool = False) -> tuple[list[dict], int]:
     """Keep latest causal dialogue and up to two older matched conversation turns.
 
     All inputs are already filtered by Core's identity, session, test and
@@ -89,11 +96,12 @@ def select_recent(recent: list[dict], text: str) -> tuple[list[dict], int]:
             amora_segments.setdefault(row["turn_id"], []).append(i)
     dropped = {i for items in amora_segments.values() for i in items[1:-1]}
     anchor_indexes = [i for i in range(len(all_recent)) if i not in dropped]
-    anchor_count = 8 if is_social_only(text) else 10
+    short_social = on_demand and _standalone_social(text)
+    anchor_count = 4 if short_social else (8 if is_social_only(text) else 10)
     anchor_indexes = anchor_indexes[-anchor_count:]
     keep = set(anchor_indexes)
     anchor_turns = {all_recent[i].get("turn_id") for i in anchor_indexes}
-    terms = subject_terms(text)
+    terms = frozenset() if short_social else subject_terms(text)
     if terms:
         matched_turns = []
         for i in range(anchor_indexes[0]):

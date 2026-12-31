@@ -264,6 +264,7 @@ class DetailSession:
                 provider, model = self.providers[0]
                 return DetailQuotaWait(retry_after_seconds=delay, draft={
                     "scopes": list(self.scopes), "frame": first.model_dump(mode="json"),
+                    "selected_memory_ids": self.context.selected_memory_ids(),
                     "provider": provider, "model": model, "text": text,
                 })
         return DeferredRealization(["DETAIL_CONTINUATION_QUOTA_WAIT"], retry_after_seconds=delay)

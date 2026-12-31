@@ -86,7 +86,7 @@ test('health polling is coalesced and queue polling yields while a turn is activ
 test('resilience shim is cache-busted before the existing Safari runtime modules', () => {
   const resilience = html.indexOf('./fetch-resilience.js?v=20261030-76');
   const realtime = html.indexOf('./realtime-preview.js?v=20261030-74');
-  const appScript = html.indexOf('./app-v2.js?v=20261030-74');
+  const appScript = html.indexOf('./app-v2.js?v=20261219-c4');
   assert.ok(resilience >= 0);
   assert.ok(realtime > resilience);
   assert.ok(appScript > realtime);

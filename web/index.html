@@ -101,6 +101,7 @@
             </div>
             <dl>
               <div><dt>Core</dt><dd id="diagCore">—</dd></div>
+              <div><dt>Experiência (Web/DM)</dt><dd id="diagExperience">verificando…</dd></div>
               <div><dt>Entrada → resposta</dt><dd id="diagTurn">—</dd></div>
               <div><dt>Voz</dt><dd id="diagVoice">verificando…</dd></div>
               <div><dt>RTF voz</dt><dd id="diagRtf">—</dd></div>
@@ -174,7 +175,10 @@
                 <label class="checkbox-line compact"><input id="relationshipMirror" type="checkbox" checked /> espelhar se simétrica</label>
                 <button type="submit">Adicionar / revisar</button>
               </form>
+              <span id="relationshipSyncState" class="subtle" role="status"></span>
               <div id="relationshipList" class="relation-list"></div>
+              <button id="showRelationshipHistory" type="button" class="ghost">Ver histórico autorizado</button>
+              <div id="relationshipHistory" class="relation-list"></div>
             </section>
 
             <section class="card admin-card">
@@ -272,7 +276,7 @@
 
   <script type="module" src="./fetch-resilience.js?v=20261030-76"></script>
   <script type="module" src="./realtime-preview.js?v=20261030-74"></script>
-  <script type="module" src="./app-v2.js?v=20261030-74"></script>
-  <script type="module" src="./operator-panel.js?v=20261116-2"></script>
+  <script type="module" src="./app-v2.js?v=20261219-c4"></script>
+  <script type="module" src="./operator-panel.js?v=20261219-c3"></script>
 </body>
 </html>

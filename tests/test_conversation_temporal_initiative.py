@@ -32,10 +32,18 @@ class TemporalProvider(CountingStructuredProvider):
             else:
                 moves = [{"kind": context.temporal_opportunity["allowed_actions"][0],
                           "text": "E aí, conseguiu decidir?"}]
+        elif context.dialogue_plan.get("ask_followup"):
+            # Only an actual information gap may generate the question that
+            # seeds a subsequent question_pending opportunity.
+            moves = [{"kind": "name_gap_or_risk", "text": "Falta identificar a correção."},
+                     {"kind": "ask_followup", "text": "O que devo corrigir no projeto?"}]
         else:
             moves = [{"kind": context.dialogue_plan["response_moves"][0],
-                      "text": "E o seu projeto, como ficou?"}]
-        return {"moves": moves, "closing": "none" if context.temporal_opportunity and self.silent else "statement",
+                      "text": "O projeto novo parece interessante."}]
+        closing = ("none" if context.temporal_opportunity and self.silent else
+                   "question" if not context.temporal_opportunity and context.dialogue_plan.get("ask_followup") else
+                   "statement")
+        return {"moves": moves, "closing": closing,
                 "_usage": {"input_tokens": 12, "output_tokens": 8, "status_code": 200}}
 
 
@@ -105,10 +113,10 @@ def connected(core):
     core.platform_presence.report(platform, PresenceState.CONNECTED, generation=p.generation)
 
 
-async def inbound(core, mid="temporal-1"):
+async def inbound(core, mid="temporal-1", text="Estou fazendo um projeto novo hoje."):
     return await core.messaging.receive(_message(
         core, message_id=mid, actor_id="111111111111111111", channel_type=ChannelType.DM,
-        text="Estou fazendo um projeto novo hoje.", conversation_id="temporal-dm",
+        text=text, conversation_id="temporal-dm",
     ).model_copy(update={"remote_processing_allowed": True}))
 
 
@@ -126,9 +134,10 @@ async def test_real_initiative_pipeline_and_memory(core, silent):
     provider = TemporalProvider(silent=silent)
     core.cognition.register_provider(provider)
     remembered = _memory(core, "Projeto temporal: mapa de uma ilha.")
-    result = await inbound(core)
+    result = await inbound(core, text="Corrige isso no projeto novo.")
     assert len(result.outbound) == 1
     original = result.outbound[0]
+    assert original.text.count("?") == 1 and "O que devo corrigir" in original.text
     deliver(core, original)
     core.clock.advance(timedelta(minutes=6))
     initiative = TemporalInitiative(core)
@@ -158,7 +167,7 @@ async def test_new_user_message_cancels_queued_initiative(core):
     _bind_bk(core)
     connected(core)
     core.cognition.register_provider(TemporalProvider())
-    result = await inbound(core)
+    result = await inbound(core, text="Corrige isso no projeto novo.")
     deliver(core, result.outbound[0])
     core.clock.advance(timedelta(minutes=6))
     initiative = TemporalInitiative(core)
@@ -169,6 +178,22 @@ async def test_new_user_message_cancels_queued_initiative(core):
     claimed = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
     assert out.id not in {item.id for item in claimed}
     assert new.outbound[0].id in {item.id for item in claimed}
+
+
+@pytest.mark.asyncio
+async def test_casual_statement_does_not_seed_question_pending(core):
+    _bind_bk(core)
+    connected(core)
+    provider = TemporalProvider()
+    core.cognition.register_provider(provider)
+    result = await inbound(core)
+    assert len(result.outbound) == 1
+    original = result.outbound[0]
+    assert "?" not in original.text
+    deliver(core, original)
+    core.clock.advance(timedelta(minutes=6))
+    assert await TemporalInitiative(core).tick() is None
+    assert provider.calls == 1
 
 
 def test_bdi_opportunity_is_trusted_and_non_compulsory(monkeypatch):

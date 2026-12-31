@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
 
+from amora.world.models import RelationshipState
 from amora.identity.models import Entity, EntityRegistry, EntityType, Relationship, normalize_alias
 from amora.identity.profiles import (
     IdentityBindingsFile,
@@ -46,13 +47,21 @@ class ProfileMutation(BaseModel):
     confirm_family_authority_change: bool = False
 
 
-class RelationshipMutation(BaseModel):
+SINGULAR_PARENTS = frozenset({"mother_of", "father_of"})
+
+
+class RelationshipKey(BaseModel):
     source_id: str = Field(min_length=1, max_length=96)
     relation_type: str = Field(min_length=1, max_length=80)
     target_id: str = Field(min_length=1, max_length=96)
+
+
+class RelationshipMutation(RelationshipKey):
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     mirror: bool = True
     confirm_revision: bool = False
+    observed_revision: str | None = Field(default=None, max_length=96)
+    replaces: RelationshipKey | None = None
 
 
 class PublicImportRequest(BaseModel):
@@ -237,6 +246,7 @@ def _active_family_relationships(core) -> list[dict[str, object]]:
                 "confidence": relation.confidence,
                 "source_of_truth": revision.source_of_truth if revision else "registry",
                 "valid_from": revision.valid_from.isoformat() if revision else None,
+                "revision": str(revision.id) if revision else None,
             }
         )
     rows.sort(
@@ -247,6 +257,102 @@ def _active_family_relationships(core) -> list[dict[str, object]]:
         )
     )
     return rows
+
+
+def _relationship_key(value: RelationshipKey) -> tuple[str, str, str]:
+    return value.source_id, value.relation_type, value.target_id
+
+
+def _write_singular_parent(core, request: RelationshipMutation) -> dict[str, object]:
+    """Compare and swap the active parent plus its registry projection."""
+    db = core.database
+    key = _relationship_key(request)
+    conn = db._conn
+    conflict = HTTPException(status_code=409, detail="active relationship changed; reload People")
+    with db._lock:
+        with conn:
+            # SQLite/libSQL transactions serialize writers. In PostgreSQL
+            # serialize even if the slot has no active revision yet.
+            if db.backend.capabilities.name == "postgres-candidate":
+                conn.execute("SELECT id FROM entities WHERE id = ? FOR UPDATE", (request.target_id,)).fetchone()
+            now = core.clock.now()
+            instant = now.isoformat()
+            rows = conn.execute(
+                """SELECT * FROM relationship_revisions WHERE relation_type = ? AND target_id = ?
+                   AND valid_from <= ? AND (valid_until IS NULL OR valid_until > ?)""",
+                (request.relation_type, request.target_id, instant, instant),
+            ).fetchall()
+            if len(rows) > 1:
+                raise conflict
+            old = rows[0] if rows else None
+            old_key = (old["source_id"], old["relation_type"], old["target_id"]) if old else None
+            old_revision = str(old["id"]) if old else None
+            if "observed_revision" in request.model_fields_set and request.observed_revision != old_revision:
+                raise conflict
+            replacement = _relationship_key(request.replaces) if request.replaces else None
+            is_swap = old is not None and old_key != key
+            if is_swap:
+                if replacement != old_key or not request.confirm_revision or request.observed_revision != old_revision:
+                    raise conflict
+            elif replacement is not None:
+                raise conflict
+            if old is not None and old_key == key:
+                if float(old["confidence"]) == request.confidence:
+                    relation = core.world_store._hydrate_relationship(old)
+                    return {"relationship": relation.model_dump(mode="json"), "mirrored": None}
+                if not request.confirm_revision:
+                    raise HTTPException(status_code=409, detail="relationship revision requires explicit confirmation")
+            if old is not None:
+                conn.execute(
+                    """UPDATE relationship_revisions SET valid_until = ?
+                       WHERE id = ? AND (valid_until IS NULL OR valid_until > ?)""",
+                    (instant, old_revision, instant),
+                )
+                if is_swap:
+                    conn.execute("DELETE FROM relationships WHERE source = ? AND relation_type = ? AND target = ?", old_key)
+            relation = RelationshipState(
+                source_id=key[0], relation_type=key[1], target_id=key[2],
+                confidence=request.confidence, source_of_truth="operator:web", valid_from=now, created_at=now,
+                supersedes_id=old_revision, metadata={"operator_edit": True},
+            )
+            conn.execute(
+                """INSERT INTO relationship_revisions(
+                    id, source_id, relation_type, target_id, confidence, source_of_truth,
+                    valid_from, valid_until, created_at, supersedes_id, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (str(relation.id), *key, request.confidence, relation.source_of_truth, instant, None,
+                 instant, old_revision, json.dumps(relation.metadata)),
+            )
+            conn.execute(
+                """INSERT INTO relationships(source, relation_type, target, confidence) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(source, relation_type, target) DO UPDATE SET confidence=excluded.confidence""",
+                (*key, request.confidence),
+            )
+        core.identities.project_singular_parent(
+            Relationship(source=key[0], relation_type=key[1], target=key[2], confidence=request.confidence)
+        )
+    return {"relationship": relation.model_dump(mode="json"), "mirrored": None}
+
+
+def _authorized_parent_history(core) -> list[dict[str, object]]:
+    # Called only by the protected operator route on explicit request. Not
+    # part of cognition, the ordinary list, or any public people export.
+    with core.database._lock:
+        rows = core.database._conn.execute(
+            """SELECT source_id, relation_type, target_id, valid_from, valid_until, id
+               FROM relationship_revisions WHERE valid_until <= ?
+               AND relation_type IN ('mother_of', 'father_of')
+               ORDER BY valid_until DESC, id LIMIT 100""",
+            (core.clock.now().isoformat(),),
+        ).fetchall()
+    return [
+        {"source_id": row["source_id"], "target_id": row["target_id"], "relation_type": row["relation_type"],
+         "source_name": _entity_payload(core, row["source_id"])["name"],
+         "target_name": _entity_payload(core, row["target_id"])["name"],
+         "valid_from": row["valid_from"], "valid_until": row["valid_until"],
+         "revision": str(row["id"]), "history_authorized": True}
+        for row in rows
+    ]
 
 
 def _catalog_diff(core, catalog: PeopleProfileCatalog, *, replace: bool) -> dict[str, object]:
@@ -590,17 +696,28 @@ def register_people_admin_routes(app, core, require_auth) -> None:
         return saved.model_dump(mode="json")
 
     @app.get("/v1/operator/relationships", dependencies=protected)
-    def operator_relationships() -> dict[str, object]:
-        return {"relationships": _active_family_relationships(core)}
+    def operator_relationships(include_history: bool = False) -> dict[str, object]:
+        with core.database._lock:
+            result = {"relationships": _active_family_relationships(core)}
+            if include_history:
+                result["history"] = _authorized_parent_history(core)
+            return result
 
     @app.put("/v1/operator/relationships", dependencies=protected)
     def operator_put_relationship(request: RelationshipMutation) -> dict[str, object]:
         _validate_family_relation(core, request.source_id, request.relation_type, request.target_id)
+        if request.relation_type in SINGULAR_PARENTS:
+            return _write_singular_parent(core, request)
+        if request.replaces is not None:
+            raise HTTPException(status_code=422, detail="replacement only applies to singular parent relationships")
         current = core.world_store.current_relationship(
             request.source_id,
             request.relation_type,
             request.target_id,
         )
+        if ("observed_revision" in request.model_fields_set
+                and request.observed_revision != (str(current.id) if current else None)):
+            raise HTTPException(status_code=409, detail="active relationship changed; reload People")
         if current is not None and current.confidence != request.confidence and not request.confirm_revision:
             raise HTTPException(status_code=409, detail="relationship revision requires explicit confirmation")
         relation = core.relationships.record(

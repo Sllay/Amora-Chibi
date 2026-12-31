@@ -106,6 +106,16 @@ def world_statements() -> dict[str,ReviewedStatement]:
         WHERE source_id=%s AND relation_type=%s AND target_id=%s
           AND valid_from<=%s AND (valid_until IS NULL OR valid_until>%s)
         ORDER BY valid_from DESC,created_at DESC LIMIT 1""",5,1)
+    add("""SELECT * FROM relationship_revisions WHERE relation_type = ? AND target_id = ?
+           AND valid_from <= ? AND (valid_until IS NULL OR valid_until > ?)""",
+        """SELECT * FROM amora_pg_v18_lab.relationship_revisions WHERE relation_type=%s AND target_id=%s
+           AND valid_from<=%s AND (valid_until IS NULL OR valid_until>%s)""", 4)
+    add("""SELECT source_id, relation_type, target_id, valid_from, valid_until, id
+           FROM relationship_revisions WHERE valid_until <= ?
+           AND relation_type IN ('mother_of', 'father_of') ORDER BY valid_until DESC, id LIMIT 100""",
+        """SELECT source_id,relation_type,target_id,valid_from,valid_until,id
+           FROM amora_pg_v18_lab.relationship_revisions WHERE valid_until<=%s
+           AND relation_type IN ('mother_of','father_of') ORDER BY valid_until DESC,id LIMIT 100""", 1, 100)
     add(REL_HISTORY,"""SELECT * FROM amora_pg_v18_lab.relationship_revisions
         WHERE source_id=%s AND (%s::text IS NULL OR target_id=%s)
         ORDER BY valid_from DESC,created_at DESC""",3,10000)

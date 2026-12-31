@@ -83,7 +83,7 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     @asynccontextmanager
-    async def lifespan(app):
+    async def runtime_lifespan(app):
         scheduler_runtime = SchedulerRuntime(
             core.scheduler,
             is_idle=lambda: (
@@ -150,6 +150,20 @@ def create_api(core: AmoraCore, *, own_core: bool = False, voice=None) -> FastAP
                     finally:
                         if own_core:
                             core.close()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        inferway = core.cognition._providers.get("inferway")
+        start = getattr(inferway, "start_transport", None)
+        stop = getattr(inferway, "stop_transport", None)
+        try:
+            if callable(start):
+                await start()
+            async with runtime_lifespan(app):
+                yield
+        finally:
+            if callable(stop):
+                await stop()
 
     settings = SecuritySettings.from_environment()
     if settings.cloud and len((core.secrets.get("LOCAL_API_TOKEN") or "").encode()) < 32:

@@ -1164,6 +1164,7 @@ export class DiscordWorker {
           }
           continue;
         }
+        if (!await this.selectedMemorySendAllowed(item)) continue;
         let externalMessageId = null;
         const sendStarted = performance.now();
         try {
@@ -1207,6 +1208,11 @@ export class DiscordWorker {
     }
   }
 
+  async selectedMemorySendAllowed(item) {
+    if (!item.metadata?.selected_memory_ids?.length) return true;
+    return (await this.core.authorizeOutboundSend(item.id))?.allowed === true;
+  }
+
   async sendCheckpointedOutbound(item) {
     const claim = item.metadata.discord_delivery_claim;
     const {lease, chunks, receipts} = claim;
@@ -1226,6 +1232,7 @@ export class DiscordWorker {
       }
       const segment = {lease, index, phase:'prepare'};
       await this.core.ackOutbound(item.id,{sent:false,segment});
+      if (!await this.selectedMemorySendAllowed(item)) return;
       let created;
       try {
         const previousExists = previousMessageId

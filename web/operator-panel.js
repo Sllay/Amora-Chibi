@@ -1,4 +1,12 @@
 import { OperatorState } from "./operator-state.mjs?v=20261115-1";
+import {
+  applyConfirmedResult,
+  authorizedHistory,
+  buildRelationshipAttempt,
+  classifyRelationshipError,
+  entityOptionLabel,
+  observedRevision,
+} from "./c3-people-relationships.mjs?v=20261219-c3";
 
 const $ = (id) => document.getElementById(id);
 const operatorState = new OperatorState(globalThis.localStorage);
@@ -47,6 +55,7 @@ const state = {
   profiles: [],
   entities: [],
   relationships: [],
+  relationshipHistory: [],
   relationTypes: [],
   symmetricTypes: new Set(),
   selectedEntityId: null,
@@ -231,7 +240,7 @@ function renderPeopleList() {
 function entityOption(entity, selected = false) {
   const option = document.createElement("option");
   option.value = entity.id;
-  option.textContent = `${entity.name} · ${entity.id}`;
+  option.textContent = entityOptionLabel(entity, state.entities);
   option.selected = selected;
   return option;
 }
@@ -274,7 +283,8 @@ function renderRelationships() {
     const title = document.createElement("strong");
     title.textContent = `${item.source_name} ${RELATION_LABELS[item.relation_type] || item.relation_type} ${item.target_name}`;
     const meta = document.createElement("small");
-    meta.textContent = `${item.relation_type} · confiança ${Number(item.confidence).toFixed(2)} · ${item.source_of_truth}`;
+    const revision = observedRevision(item);
+    meta.textContent = `${item.relation_type} · confiança ${Number(item.confidence).toFixed(2)} · ${item.source_of_truth}${revision ? ` · revisão ${revision}` : ""}`;
     text.append(title, meta);
     const remove = document.createElement("button");
     remove.type = "button";
@@ -282,6 +292,23 @@ function renderRelationships() {
     remove.textContent = "Remover";
     remove.addEventListener("click", () => removeRelationship(item));
     row.append(text, remove);
+    list.appendChild(row);
+  }
+}
+
+function renderRelationshipHistory() {
+  const list = $("relationshipHistory");
+  if (!list) return;
+  const history = authorizedHistory(state.relationshipHistory);
+  list.replaceChildren();
+  if (!history.length) return;
+  const heading = document.createElement("small");
+  heading.textContent = "Histórico autorizado";
+  list.appendChild(heading);
+  for (const item of history) {
+    const row = document.createElement("div");
+    row.className = "relation-row";
+    row.textContent = `${item.source_name} ${RELATION_LABELS[item.relation_type] || item.relation_type} ${item.target_name} (encerrada)`;
     list.appendChild(row);
   }
 }
@@ -386,7 +413,10 @@ $("profileForm").addEventListener("submit", async (event) => {
 
 $("relationshipForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const payload = {
+  // Relationship change is separate from profile (ficha) editing: it has its
+  // own confirmation and sync state, and nothing is shown as saved until the
+  // server accepts.
+  const basePayload = {
     source_id: $("relationshipSource").value,
     relation_type: $("relationshipType").value,
     target_id: $("relationshipTarget").value,
@@ -394,22 +424,59 @@ $("relationshipForm").addEventListener("submit", async (event) => {
     mirror: $("relationshipMirror").checked,
     confirm_revision: false,
   };
-  const current = state.relationships.find((item) => item.source_id === payload.source_id && item.relation_type === payload.relation_type && item.target_id === payload.target_id);
-  if (current && Number(current.confidence) !== payload.confidence) {
+  const attempt = buildRelationshipAttempt(state.relationships, basePayload);
+  if (attempt.needsRevisionConfirm) {
     if (!confirm("Essa relação já existe com outra confiança. Criar uma revisão no histórico?")) return;
-    payload.confirm_revision = true;
+    attempt.payload.confirm_revision = true;
   }
+  if (attempt.needsSwapConfirm) {
+    const old = attempt.replaced;
+    if (!confirm(`Trocar a relação ativa: ${old.source_name} deixa de ser ${RELATION_LABELS[old.relation_type] || old.relation_type} ${old.target_name} e vai para o histórico autorizado. Confirmar?`)) return;
+    attempt.payload.confirm_revision = true;
+  }
+  const syncState = $("relationshipSyncState");
+  const submitButton = $("relationshipForm").querySelector('button[type="submit"]');
+  syncState.textContent = "aguardando confirmação do servidor…";
+  if (submitButton) submitButton.disabled = true;
   try {
-    await operatorApi("/v1/operator/relationships", {
+    const response = await operatorApi("/v1/operator/relationships", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(attempt.payload),
     });
-    await loadRelationships();
+    const result = applyConfirmedResult(state.relationships, response);
+    if (result.needsReload) {
+      await loadRelationships();
+    } else {
+      state.relationships = result.relationships;
+      state.relationshipHistory = [];
+    }
     renderRelationships();
+    renderRelationshipHistory();
     renderPeopleList();
+    syncState.textContent = "sincronizado — confirmado pelo servidor";
   } catch (error) {
-    alert(humanError(error));
+    const result = classifyRelationshipError(error, state.relationships);
+    // Conflict/failure: keep the displayed data, never substitute it locally.
+    syncState.textContent = result.status === "conflict"
+      ? "conflito: a relação mudou no servidor desde que foi carregada. Nada foi alterado aqui — recarregue Pessoas e tente de novo."
+      : `não sincronizou: ${humanError(error)}. Nada foi alterado aqui.`;
+  } finally {
+    if (submitButton) submitButton.disabled = false;
+  }
+});
+
+$("showRelationshipHistory").addEventListener("click", async () => {
+  try {
+    const payload = await operatorApi("/v1/operator/relationships?include_history=true");
+    state.relationshipHistory = payload.history || [];
+    renderRelationshipHistory();
+    if (!authorizedHistory(state.relationshipHistory).length) {
+      $("relationshipHistory").textContent = "Nenhuma relação encerrada no histórico autorizado.";
+    }
+  } catch (error) {
+    state.relationshipHistory = [];
+    $("relationshipHistory").textContent = humanError(error);
   }
 });
 
@@ -426,9 +493,11 @@ async function removeRelationship(item) {
     await operatorApi(`/v1/operator/relationships?${query}`, { method: "DELETE" });
     await loadRelationships();
     renderRelationships();
+    renderRelationshipHistory();
     renderPeopleList();
+    $("relationshipSyncState").textContent = "sincronizado — confirmado pelo servidor";
   } catch (error) {
-    alert(humanError(error));
+    $("relationshipSyncState").textContent = `não sincronizou: ${humanError(error)}. Nada foi alterado aqui.`;
   }
 }
 
@@ -452,9 +521,12 @@ async function loadPeople() {
   // Never display stale family edges as if they were verified.
   state.relationships = relationsResult.status === "fulfilled"
     ? (relationsResult.value.relationships || []) : [];
+  state.relationshipHistory = relationsResult.status === "fulfilled"
+    ? (relationsResult.value.history || []) : [];
   if (state.selectedEntityId && !state.profiles.some((item) => item.entity_id === state.selectedEntityId)) state.selectedEntityId = null;
   renderPeopleList();
   renderRelationships();
+  renderRelationshipHistory();
   if (relationsResult.status === "rejected") {
     $("relationshipList").textContent =
       `Não foi possível carregar parentescos: ${humanError(relationsResult.reason)}. As fichas continuam disponíveis.`;
@@ -466,6 +538,7 @@ async function loadPeople() {
 async function loadRelationships() {
   const payload = await operatorApi("/v1/operator/relationships");
   state.relationships = payload.relationships || [];
+  state.relationshipHistory = payload.history || [];
 }
 
 async function loadBindings(entityId) {
