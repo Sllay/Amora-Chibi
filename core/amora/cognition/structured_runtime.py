@@ -626,6 +626,13 @@ class CognitiveEngine(ProductionCognitiveEngine):
                         validated = validate(context, raw, enforce_dialogue_plan=full_filter,
                                              enforce_questions=private_questions)
                     except RealizationError as rejection:
+                        if rejection.code in {"FOLLOWUP_NOT_AUTHORIZED", "CLOSING_MODE_VIOLATION"}:
+                            rejected_frame = RealizationFrame.model_validate(raw)
+                            logging.getLogger(__name__).info(
+                                "question_contract_rejected provider=%s code=%s count=%s closing=%s moves=%s",
+                                descriptor.name, rejection.code,
+                                RealizationValidator.question_count(rejected_frame),
+                                rejected_frame.closing.value, len(rejected_frame.moves))
                         if not private_questions or detail is not None or adaptive:
                             raise
                         plan = context.dialogue_plan
@@ -647,15 +654,18 @@ class CognitiveEngine(ProductionCognitiveEngine):
                                      else RealizationValidator.recover_trailing_followup(context, raw))
                         if validated is None:
                             if (os.getenv("AMORA_C5_INFERWAY_RETRY", "0") != "1"
-                                    or descriptor.name != "inferway" or is_durable
+                                    or descriptor.name not in {"inferway", "gemini"} or is_durable
                                     or not request.is_owner_private_reply_surface()
                                     or (plan.get("ask_followup") and not required_rewrite and not optional_rewrite)
                                     or context.temporal_opportunity or context._fiction_scene
                                     or context._detail_section or context._continuity_evidence
                                     or "SCHEDULED_REMINDER" in context.reason_codes):
                                 raise
-                            # Isolated C5 only. One same-route rewrite within the
-                            # existing attempt window; never emit the rejected draft.
+                            # C5 owner-private only. At most one same-route rewrite
+                            # per eligible free-route attempt, within the existing
+                            # total/attempt windows; never emit the rejected draft.
+                            # The fallback must obey the same contract and recovery,
+                            # rather than terminating on its first avoidable error.
                             spent = perf_counter() - provider_started
                             # The free route can deliver a useful rewrite after
                             # 20 seconds. Preserve the same total attempt window
@@ -674,7 +684,11 @@ class CognitiveEngine(ProductionCognitiveEngine):
                                     if required_rewrite else
                                     "Return the useful answer itself as a statement: closing=statement. "
                                     "Do not include question or follow-up moves, ask any question, "
-                                    "or invite a follow-up. Do not claim to have acted."
+                                    "or invite a follow-up. Do not claim to have acted. "
+                                    "Responda diretamente ao pedido original em português, com "
+                                    "uma fala completa. Se faltar informação, diga qual detalhe "
+                                    "não sabe, preserve o que está comprovado e encerre sem "
+                                    "pergunta, convite ou troca de assunto."
                                 )
                             )
                             rewrite_plan["closing_mode"] = "question" if required_rewrite else "statement"

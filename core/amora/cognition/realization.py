@@ -90,6 +90,18 @@ _INTERROGATIVE_ADDRESSED_RE = re.compile(
 )
 
 
+# A sentence reporting a past act can contain an embedded interrogative
+# without asking anything now. Do not confuse "Você me contou como..." with
+# "Você quer me contar como...". Explicit present questions and '?' still win.
+_REPORTED_DECLARATIVE_RE = re.compile(
+    r"^(?:e\s+)?(?:voce|tu|vc)\s+(?:(?:ja|tambem|mesmo)\s+)?"
+    r"(?:(?:me|nos)\s+)?(?:contou|contaste|falou|falaste|disse|disseste|"
+    r"explicou|explicaste|mostrou|mostraste|descreveu|descreveste|"
+    r"mencionou|mencionaste|perguntou|perguntaste|lembrou|lembrou-se|"
+    r"decidiu|decidiste|combinou|combinaste|ensinou|ensinaste)\b"
+)
+
+
 def _normalize_for_question_scan(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     without_marks = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
@@ -120,6 +132,11 @@ def genuine_questions(text: str) -> list[str]:
             questions.append(sentence)
             continue
         if _INTERROGATIVE_ADDRESSED_RE.search(normalized):
+            if (sentence.endswith((".", "!"))
+                    and _REPORTED_DECLARATIVE_RE.match(normalized)
+                    and not re.search(r"\b(?:o que|como|quando|onde|quem|qual|quais|por ?que)$",
+                                      normalized.rstrip(" .!"))):
+                continue
             # Subordinate opener with a declarative main clause after the
             # comma ("quando você chegou, eu ri") is narration, not a question.
             head, _, tail = normalized.partition(",")
@@ -283,40 +300,58 @@ class RealizationValidator:
         frame = RealizationFrame.model_validate(raw)  # prior validation already checked schema
         if frame.self_choices:
             return None
-        last = frame.moves[-1]
-        # Spaces preserve offsets and protect punctuation inside quotations.
-        masked = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), last.text)
-        match = re.search(r"(?:^|(?<=[.!])\s+)([^.!?\n]+[.!?]?)\s*$", masked)
-        if match is None:
-            return None
-        suffix = last.text[match.start(1):].strip()
-        # Our question validator also recognizes imperatives without '?'.
-        # Recover only an explicit standalone request, not ambiguous
-        # declarative clauses or quoted questions, in that non-question case.
-        if not genuine_questions(suffix):
-            return None
-        if not match.group(1).rstrip().endswith("?"):
-            normalized = _normalize_for_question_scan(_QUOTED_SPAN_RE.sub(" ", suffix))
-            normalized = re.sub(r"^(?:e\s+)?(?:por favor[, ]+)?", "", normalized)
-            if not _SOLICITATION_RE.match(normalized):
+        question_kinds = {"ask_followup", "ask_question", "request_more"}
+        moves = list(frame.moves)
+        changed = False
+        # A mislabeled closing is metadata, not speech. A complete draft
+        # with no genuine questions and no question move can be relabeled.
+        # Never delete actual answer content to repair metadata.
+        if (frame.closing == RealizationClosing.QUESTION
+                and cls.question_count(frame) == 0
+                and all(move.kind not in question_kinds for move in moves)):
+            repaired = frame.model_copy(update={"closing": RealizationClosing.STATEMENT})
+            changed = True
+            reason = "UNAUTHORIZED_QUESTION_CLOSING_REPAIRED"
+        else:
+            # Strip only a contiguous suffix of independent question sentences.
+            # Preserving offsets inside quotations prevents removing cited text;
+            # no reconstruction, punctuation invention or middle-of-answer edit.
+            while moves:
+                last = moves[-1]
+                masked = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), last.text)
+                match = re.search(r"(?:^|(?<=[.!?])\s+)([^.!?\n]+[.!?]?)\s*$", masked)
+                if match is None:
+                    break
+                suffix = last.text[match.start(1):].strip()
+                if not genuine_questions(suffix):
+                    break
+                if not match.group(1).rstrip().endswith("?"):
+                    normalized = _normalize_for_question_scan(_QUOTED_SPAN_RE.sub(" ", suffix))
+                    normalized = re.sub(r"^(?:e\s+)?(?:por favor[, ]+)?", "", normalized)
+                    if not _SOLICITATION_RE.match(normalized):
+                        break
+                prefix = last.text[:match.start(1)].rstrip()
+                if prefix:
+                    if last.kind in question_kinds:
+                        return None
+                    moves[-1] = last.model_copy(update={"text": prefix})
+                else:
+                    moves.pop()
+                changed = True
+            # Never turn a question-only frame or an unfinished clause into
+            # an answer, or keep any embedded unauthorized question.
+            if (not changed or not moves
+                    or not moves[-1].text.rstrip().endswith((".", "!"))):
                 return None
-        prefix = last.text[:match.start(1)].rstrip()
-        moves = list(frame.moves[:-1])
-        if prefix:
-            if not prefix.endswith((".", "!")) or last.kind in {"ask_followup", "ask_question", "request_more"}:
-                return None
-            moves.append(last.model_copy(update={"text": prefix}))
-        # Never turn a question-only frame, or an unfinished fragment, into a reply.
-        if not moves or not moves[-1].text.rstrip().endswith((".", "!")):
-            return None
-        repaired = frame.model_copy(update={"moves": moves, "closing": RealizationClosing.STATEMENT})
+            repaired = frame.model_copy(update={"moves": moves, "closing": RealizationClosing.STATEMENT})
+            reason = "UNAUTHORIZED_TRAILING_FOLLOWUP_REMOVED"
         try:
             result = cls.parse_and_validate(context, repaired.model_dump(mode="json"),
                                             enforce_dialogue_plan=False, enforce_questions=True)
         except RealizationError:
             return None
         return ValidatedRealization(result.frame, result.text,
-                                    (*result.reason_codes, "UNAUTHORIZED_TRAILING_FOLLOWUP_REMOVED"))
+                                    (*result.reason_codes, reason))
 
     @classmethod
     def accept_without_semantic_filter(
@@ -838,6 +873,12 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
                 else "ask_followup é falso: não inclua pergunta em nenhuma parte da fala, "
                 "nem embutida no meio nem em move separado; uma citação literal de outra "
                 "pessoa pode conter interrogação, porque citar não é perguntar. "
+                "Se uma lembrança ou detalhe solicitado estiver ausente, responda ao ponto "
+                "com o que a evidência sustenta e diga especificamente o que não recorda; "
+                "isso já é uma resposta completa. Não devolva a tarefa ao interlocutor, "
+                "não sugira outro assunto e não preencha a lacuna com invenção. "
+                "Antes de emitir o JSON, confira que a fala termina em afirmação, "
+                "que os moves não pedem continuação e que closing não é question. "
             )
         )
         + (
