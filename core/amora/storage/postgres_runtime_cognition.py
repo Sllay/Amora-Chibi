@@ -151,7 +151,7 @@ def cognition_statements() -> dict[str,ReviewedStatement]:
     # UUIDs are read from validated internal turn identifiers and encoded into
     # JSON. A bound jsonb array is a single reviewed query, never dynamic SQL.
     add(OWNER_DAY_REPLIES, """
-        SELECT account_scope,conversation_id,text,metadata_json
+        SELECT id,account_scope,conversation_id,text,metadata_json
         FROM amora_pg_v18_lab.messaging_outbound_queue
         WHERE platform='discord' AND target_entity_id=%s AND status='sent'
           AND metadata_json::jsonb ->> 'cognitive_turn_id' IN (

@@ -5,7 +5,7 @@ PAGE=64
 PAGES=8
 
 
-def recall_episodes(store,owner,topic,*,exclude_turn=None,remote=False,session=None,before=None):
+def recall_episodes(store,owner,topic,*,exclude_turn=None,remote=False,session=None,before=None,include_delivery_evidence=False):
     terms=topic_terms(topic)
     if owner!="PERSON_BK" or not terms or (remote and (not session or before is None)):
         return {},True
@@ -27,7 +27,7 @@ def recall_episodes(store,owner,topic,*,exclude_turn=None,remote=False,session=N
         if len(rows)<PAGE:
             complete=True
             break
-    matches=store.owner_turn_conversations(owner,picked)
+    matches=store.owner_turn_conversations(owner,picked,include_delivery_evidence=include_delivery_evidence)
     if remote:
         matches={k:v for k,v in matches.items()
                  if v["remote_processing_allowed"] and v["privacy_scope"]=="PERSONAL"

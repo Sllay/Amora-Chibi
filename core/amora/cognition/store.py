@@ -143,7 +143,7 @@ class CognitiveStore:
     @trace_stage("history_read")
     def owner_day_conversations(
         self, owner_id: str, start_utc, end_utc, *, terms=frozenset(),
-        limit: int = 4, scan_limit: int = 512,
+        limit: int = 4, scan_limit: int = 512, include_delivery_evidence: bool = False,
     ) -> tuple[list[dict], bool]:
         """Retrieve real owner DM inputs and sent Amora replies, read-only.
 
@@ -152,6 +152,7 @@ class CognitiveStore:
         checked by the same trusted observed_timestamp as normal Core history.
         """
         from amora.cognition.temporal import observed_timestamp
+        from amora.memory.recall_delivery import history_source_reference, sent_reply_reference
         from amora.memory.recall_intent import topic_terms
         from amora.messaging.session_identity import messaging_session_ref
 
@@ -179,6 +180,8 @@ class CognitiveStore:
                 "at": instant,
                 "user_text": text,
                 "reply_text": None,
+                **({"delivery_evidence": {"source": history_source_reference(row)}}
+                   if include_delivery_evidence else {}),
             })
         # Never describe a queued, cancelled or failed draft as "she said".
         visible = selected[:limit]
@@ -193,6 +196,8 @@ class CognitiveStore:
                             "discord", reply["account_scope"], reply["conversation_id"])
                         and reply["text"] and reply["text"].strip()):
                     entry["reply_text"] = reply["text"].strip()
+                    if include_delivery_evidence:
+                        entry["delivery_evidence"]["reply"] = sent_reply_reference(reply)
         return visible, scanned_complete
 
 
@@ -233,7 +238,7 @@ class CognitiveStore:
         placeholders = ",".join("?" for _ in turn_ids)
         with trace_lock(self._lock):
             reply_rows = self._conn.execute(
-                "SELECT account_scope,conversation_id,text,metadata_json "
+                "SELECT id,account_scope,conversation_id,text,metadata_json "
                 "FROM messaging_outbound_queue "
                 "WHERE platform='discord' AND target_entity_id=? AND status='sent' "
                 "AND json_extract(metadata_json,'$.cognitive_turn_id') IN (" + placeholders + ") "
@@ -243,7 +248,7 @@ class CognitiveStore:
         return reply_rows
 
     @trace_stage("history_read")
-    def owner_turn_conversations(self, owner_id: str, turn_ids) -> dict[str, dict]:
+    def owner_turn_conversations(self, owner_id: str, turn_ids, *, include_delivery_evidence: bool = False) -> dict[str, dict]:
         """Join an eligible memory's source turn to delivered DM speech.
 
         Uses the original, never rewritten, persisted user utterance and sent
@@ -251,6 +256,7 @@ class CognitiveStore:
         remote provider, or storage side effect is involved.
         """
         from uuid import UUID
+        from amora.memory.recall_delivery import history_source_reference, sent_reply_reference
         from amora.cognition.temporal import observed_timestamp
         from amora.messaging.session_identity import messaging_session_ref
 
@@ -280,6 +286,8 @@ class CognitiveStore:
                 "remote_processing_allowed": bool(message.remote_processing_allowed),
                 "privacy_scope": message.privacy_scope.value,
                 "reply_text": None,
+                **({"delivery_evidence": {"source": history_source_reference(row)}}
+                   if include_delivery_evidence else {}),
             }
         if matches:
             reply_rows = self._owner_day_outbound_rows(owner_id, tuple(matches))
@@ -291,6 +299,8 @@ class CognitiveStore:
                             "discord", reply["account_scope"], reply["conversation_id"])
                         and reply["text"] and reply["text"].strip()):
                     found["reply_text"] = reply["text"].strip()
+                    if include_delivery_evidence:
+                        found["delivery_evidence"]["reply"] = sent_reply_reference(reply)
         return matches
 
     def _owner_turn_source_rows(self, owner_id, turn_ids):

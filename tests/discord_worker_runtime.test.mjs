@@ -327,3 +327,52 @@ test('Project-recall rate limit defers to a fresh outbox authorization instead o
   await worker.flushOutbound();
   assert.equal(posts,1);
 });
+
+for (const reason of ['MEMORY_RECALL_PERSISTENT_FOUND', 'MEMORY_RECALL_PUBLIC_FOUND',
+  'MEMORY_RECALL_EPISODIC_FOUND', 'TEMPORAL_RECALL_FOUND', 'MEMORY_DISCLOSURE_AUTHORIZED']) {
+  test(`Discord rechecks legacy recall/disclosure before publication: ${reason}`, async () => {
+    const worker = makeWorker();
+    worker.getRealtimeTransport = () => null;
+    worker.runtime.validateOutbound = () => ({ok:true});
+    let claimed = false;
+    const item = {id:'legacy-recall', text:'Synthetic authorized excerpt.',
+      metadata:{cognitive_reason_codes:[reason]}};
+    const calls = [];
+    worker.core.claimOutbound = async () => {
+      if (claimed) return {messages:[]};
+      claimed = true;
+      return {messages:[item]};
+    };
+    worker.core.authorizeOutboundSend = async () => {calls.push('authorize'); return {allowed:false};};
+    worker.core.ackOutbound = async () => assert.fail('revoked output acknowledged');
+    worker.sendOutbound = async () => assert.fail('revoked output published');
+    await worker.flushOutbound();
+    assert.deepEqual(calls,['authorize']);
+  });
+}
+
+test('Legacy recall POST leaves retry to the outbox to obtain fresh authorization', async () => {
+  const worker = makeWorker();
+  const {DiscordRestClient} = await import('../workers/discord/http.mjs');
+  let posts = 0;
+  worker.rest = new DiscordRestClient({token:'synthetic', sleep:async () => assert.fail('stale retry'),
+    fetchImpl:async () => {posts++; return new Response('{"retry_after":1}',{status:429});}});
+  worker.getRealtimeTransport = () => null;
+  worker.runtime.validateOutbound = () => ({ok:true});
+  const item = {id:'legacy-recall-rate-limit', platform:'discord', conversation_id:'synthetic-dm',
+    text:'Projeto Boreal.', metadata:{cognitive_reason_codes:['MEMORY_RECALL_PERSISTENT_FOUND']}};
+  let available = true, allowed = true;
+  worker.core.claimOutbound = async () => {
+    if (!available) return {messages:[]};
+    available = false;
+    return {messages:[item]};
+  };
+  worker.core.authorizeOutboundSend = async () => ({allowed});
+  worker.core.ackOutbound = async () => assert.fail('never sent');
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+  available = true;
+  allowed = false;
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+});

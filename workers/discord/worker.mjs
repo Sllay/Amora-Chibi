@@ -93,11 +93,18 @@ function isRetryableCoreError(error) {
   return RETRYABLE_CORE_STATUS.has(Number(error?.status || 0));
 }
 
-function isProjectRecall(item) {
+function isExplicitRecall(item) {
   const metadata = item.metadata ?? {};
   return Object.hasOwn(metadata, 'project_recall_sources')
+    || Object.hasOwn(metadata, 'explicit_recall_evidence') || Object.hasOwn(metadata, 'memory_disclosure')
+    || Boolean(metadata.memory_recall_ids?.length)
+    || (metadata.generation_stage === 'temporal_recall' && Boolean(metadata.memory_recall_count))
     || (Array.isArray(metadata.cognitive_reason_codes)
-      && metadata.cognitive_reason_codes.includes('MEMORY_RECALL_PROJECT_NAMES_FOUND'));
+      && metadata.cognitive_reason_codes.some(reason => [
+        'MEMORY_RECALL_PROJECT_NAMES_FOUND', 'MEMORY_RECALL_PERSISTENT_FOUND',
+        'MEMORY_RECALL_PUBLIC_FOUND', 'MEMORY_RECALL_EPISODIC_FOUND', 'TEMPORAL_RECALL_FOUND',
+        'MEMORY_DISCLOSURE_AUTHORIZED',
+      ].includes(reason)));
 }
 
 function isDefinitiveDiscordSendFailure(error) {
@@ -1216,7 +1223,7 @@ export class DiscordWorker {
   }
 
   async selectedMemorySendAllowed(item) {
-    if (!isProjectRecall(item) && !item.metadata?.selected_memory_ids?.length) return true;
+    if (!isExplicitRecall(item) && !item.metadata?.selected_memory_ids?.length) return true;
     return (await this.core.authorizeOutboundSend(item.id))?.allowed === true;
   }
 
@@ -1245,7 +1252,7 @@ export class DiscordWorker {
         const previousExists = previousMessageId
           && this.runtime.state(item.conversation_id, previousMessageId)?.deleted !== true;
         created = await this.rest.request(path,{method:'POST',
-          ...(isProjectRecall(item) ? {maxAttempts: 1} : {}),
+          ...(isExplicitRecall(item) ? {maxAttempts: 1} : {}),
           body:discordReplyPayload(chunks[index],{
           replyToMessageId: index > 0 && previousExists ? previousMessageId : item.reply_to_message_id,
           nonce: discordNonce(item.id, index),
@@ -1410,7 +1417,7 @@ export class DiscordWorker {
           method: 'POST',
           ...(index === 0 && screenshot
             ? { multipart: screenshotMultipart(payload, screenshot), maxAttempts: 1 }
-            : { body: payload, ...(isProjectRecall(item) ? {maxAttempts: 1} : {}) }),
+            : { body: payload, ...(isExplicitRecall(item) ? {maxAttempts: 1} : {}) }),
         });
       } catch (error) {
         // A definitive 4xx means the screenshot upload was rejected and no

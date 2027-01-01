@@ -1333,7 +1333,9 @@ class PlatformMessagingService:
         """Answer a verified owner's explicit date query from original evidence."""
         from amora.events import PrivacyScope
         from amora.cognition.temporal import conversation_zone
+        from amora.memory.recall_delivery import make_recall_evidence
 
+        evidence = None
         shared = message.channel_type != ChannelType.DM
         records = []
         complete = True
@@ -1354,7 +1356,7 @@ class PlatformMessagingService:
         else:
             start, end = intent.utc_bounds()
             records, complete = self.cognition.store.owner_day_conversations(
-                OWNER_ENTITY_ID, start, end, terms=intent.topic, limit=4,
+                OWNER_ENTITY_ID, start, end, terms=intent.topic, limit=4, include_delivery_evidence=True,
             )
             if not records:
                 reason = "TEMPORAL_RECALL_NO_MATCH" if complete else "TEMPORAL_RECALL_INCOMPLETE"
@@ -1380,6 +1382,14 @@ class PlatformMessagingService:
                 # Avoid Discord's message length limit without changing evidence.
                 if len(text) > 1900:
                     text = text[:1899] + "…"
+                evidence = make_recall_evidence(
+                    self.cognition.compiler.memory.store, self.cognition.store, [], records,
+                    text=text, session_id=request.session_id)
+                if evidence is None:
+                    records = []
+                    complete = False
+                    reason = "TEMPORAL_RECALL_INCOMPLETE"
+                    text = "Não consegui confirmar essas conversas com segurança agora."
 
         if shared and (not public_text_allowed(text)
                        or not audience_text_allowed(text, audience_id=request.session_id)):
@@ -1400,6 +1410,7 @@ class PlatformMessagingService:
                 "generation_error_code": None, "cognitive_reason_codes": [reason],
                 "memory_recall_count": len(records) if not shared else 0,
                 "memory_recall_source": "verified_conversation_history" if not shared else "restricted",
+                **({"explicit_recall_evidence": evidence} if evidence else {}),
                 "memory_recall_search_complete": complete if not shared else False,
                 "transport_revision": message.transport_revision,
                 "delivery_message_id": message.message_id,
@@ -1411,7 +1422,10 @@ class PlatformMessagingService:
     def _explicit_recall_result(self, message, decision, request, intent) -> InboundResult:
         from amora.events import PrivacyScope
         from amora.memory.recall_intent import topic_terms
+        from amora.memory.recall_delivery import make_recall_evidence, FOUND
 
+        evidence = None
+        rendered_history = []
         shared = message.channel_type != ChannelType.DM
         records = []
         episodes = {}
@@ -1479,12 +1493,13 @@ class PlatformMessagingService:
                     turn_ids = [item.metadata.get("turn_id") for item in records
                                 if item.metadata.get("turn_id")]
                     episodes = self.cognition.store.owner_turn_conversations(
-                        OWNER_ENTITY_ID, turn_ids) if turn_ids else {}
+                        OWNER_ENTITY_ID, turn_ids, include_delivery_evidence=True) if turn_ids else {}
                     if episodes:
                         from amora.cognition.temporal import conversation_zone
                         zone = conversation_zone()
                         lines = []
-                        for row in list(episodes.values())[:3]:
+                        rendered_history = list(episodes.values())[:3]
+                        for row in rendered_history:
                             at = row["at"].astimezone(zone).strftime("%d/%m/%Y %H:%M")
                             original = " ".join(row["user_text"].split())
                             reply = " ".join((row["reply_text"] or "").split())
@@ -1503,11 +1518,12 @@ class PlatformMessagingService:
             elif not shared and not intent.generic:
                 from amora.memory.owner_evidence import recall_episodes,render_episodes
                 episodes,episode_complete=recall_episodes(self.cognition.store,OWNER_ENTITY_ID,
-                    intent.topic,exclude_turn=request.turn_id)
+                    intent.topic,exclude_turn=request.turn_id,include_delivery_evidence=True)
                 complete=complete and episode_complete
                 if episodes:
                     reason="MEMORY_RECALL_EPISODIC_FOUND"
                     text=render_episodes(episodes)
+                    rendered_history = list(episodes.values())
                 elif not complete:
                     reason="MEMORY_RECALL_SEARCH_INCOMPLETE"
                     text="Não consegui achar essa lembrança ainda. Lembra de algum nome ou detalhe que me ajude a procurar?"
@@ -1525,6 +1541,19 @@ class PlatformMessagingService:
             else:
                 reason = "MEMORY_RECALL_NO_MATCH"
                 text = "Não achei essa lembrança por aqui. Não quer dizer que você não tenha me contado. Lembra de algum detalhe?"
+        if reason in FOUND:
+            evidence = make_recall_evidence(
+                self.cognition.compiler.memory.store, self.cognition.store, records, rendered_history,
+                text=text, session_id=request.session_id, public_only=shared)
+            if evidence is None:
+                records, episodes = [], {}
+                rendered_history = []
+                complete = False
+                reason = "MEMORY_RECALL_SHARED_SCOPE_RESTRICTED" if shared else "MEMORY_RECALL_SEARCH_INCOMPLETE"
+                text = ("Aqui só consigo consultar lembranças públicas sem uma autorização específica. "
+                        "Se quiser, me pede para compartilhar aqui o que lembro de um assunto seu, "
+                        "ou me chama no privado." if shared else
+                        "Não consegui confirmar essa lembrança com segurança agora.")
         if shared and (not public_text_allowed(text) or not audience_text_allowed(text, audience_id=request.session_id)):
             return InboundResult(decision=decision.model_copy(update={
                 "action": RoutingAction.SILENCE,
@@ -1545,7 +1574,8 @@ class PlatformMessagingService:
                     "verified_project_labels" if intent.project_catalog and not shared else "persistent_store"),
                 **({"memory_recall_project_count": project_count} if intent.project_catalog and not shared else {}),
                 **({"project_recall_sources": project_sources} if project_count else {}),
-                "memory_recall_episode_count": len(episodes) if not shared else 0,
+                "memory_recall_episode_count": len(rendered_history) if not shared else 0,
+                **({"explicit_recall_evidence": evidence} if evidence else {}),
                 "memory_recall_episode_search_complete": episode_complete,
                 "memory_recall_search_complete": complete,
                 # The group receives no private record IDs or status.
