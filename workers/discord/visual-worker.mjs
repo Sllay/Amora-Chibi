@@ -134,6 +134,14 @@ export class DiscordVisualEnrichmentWorker {
             safeLog('STALE_CLAIM');
             continue;
           }
+          if (status === 413) {
+            // An ingress limit rejected the payload. Preserve the asset and
+            // release only this live claim via CAS, rather than retrying the
+            // same bytes every lease period or starving the remaining queue.
+            await this._deferDeterministic(work, 'CORE_VISUAL_CONTENT_TOO_LARGE', 21_600);
+            safeLog('CONTENT_DEFERRED', 'CORE_VISUAL_CONTENT_TOO_LARGE');
+            continue;
+          }
           if (status === 422) {
             await this._deferDeterministic(work, 'CORE_VISUAL_CONTENT_REJECTED', 21_600);
             continue;

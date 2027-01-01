@@ -552,6 +552,18 @@ class SecurityMiddleware:
                 # This exact authenticated route may carry up to 5 MiB of
                 # JSON; other JSON routes remain capped at 256 KiB.
                 maximum = 5 * 1024 * 1024
+            elif (
+                not self.worker
+                and path == "/v1/messaging/worker/visual/content"
+                and scope["method"] == "POST"
+                and role == "messaging"
+            ):
+                # The detached sticker queue carries the original plus an
+                # optional temporal storyboard (each <= 1 MiB decoded).
+                # Two Base64 fields require ~2.67 MiB plus bounded metadata.
+                # Keep an exact, authenticated 3 MiB JSON cap; media, schema,
+                # consent and claim/CAS checks still run inside the route.
+                maximum = 3 * 1024 * 1024
             else:
                 maximum = 256 * 1024
             if path == "/v1/pairing/redeem" or self.worker:
