@@ -174,3 +174,49 @@ def test_old_private_memory_and_new_memory_survive_full_core_restart(tmp_path: P
             assert backend.opened_connections == 0
         finally:
             manager.execute("DROP SCHEMA IF EXISTS amora_pg_v18_lab CASCADE")
+
+
+def test_legacy_binding_state_uses_existing_postgres_diagnostic_query(tmp_path, monkeypatch):
+    """The deployed PostgreSQL mapping must keep invalid records diagnostic-only."""
+    from amora.identity import PlatformIdentityBinding
+
+    monkeypatch.setenv("AMORA_HOME", str(tmp_path / "legacy-binding-home"))
+    monkeypatch.setenv("AMORA_MODE", "local")
+    legacy = "synthetic-legacy-handle"
+    native = "123456789012345678"
+    with closing(_raw()) as manager:
+        manager.execute("DROP SCHEMA IF EXISTS amora_pg_v18_lab CASCADE")
+        try:
+            prepare_disposable_core_v18(manager)
+            backend = synthetic_core_backend(_raw, max_connections=16)
+            core = AmoraCore.bootstrap(storage=backend)
+            try:
+                core.profiles.upsert_binding(PlatformIdentityBinding(
+                    platform="discord", identifier_type="discord_user_id",
+                    external_actor_id=native, entity_id="PERSON_BK",
+                ))
+                stamp = core.clock.now().isoformat()
+                manager.execute("""
+                    INSERT INTO amora_pg_v18_lab.platform_identity_bindings(
+                        platform,identifier_type,external_actor_id,account_scope,
+                        entity_id,trust,confidence,enabled,created_at,updated_at
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    """, ("discord", "user_id", legacy, "primary", "PERSON_BK",
+                          "operator_verified", 1.0, 1, stamp, stamp))
+                report = core.health_report()
+                assert report["platform_identity_binding_count"] == 1
+                assert report["invalid_platform_identity_binding_count"] == 1
+                assert core.profiles.resolve_actor(
+                    platform="discord", identifier_type="user_id",
+                    external_actor_id=legacy,
+                ) is None
+                assert core.profiles.has_verified_discord_binding(
+                    entity_id="PERSON_BK", identifier_type="discord_user_id",
+                    external_actor_id=native, account_scope="primary",
+                )
+                assert len(core.database.platform_binding_admin_rows_for("PERSON_BK")) == 2
+            finally:
+                core.close()
+            assert backend.opened_connections == 0
+        finally:
+            manager.execute("DROP SCHEMA IF EXISTS amora_pg_v18_lab CASCADE")

@@ -9,7 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from amora.time import Clock
 
@@ -137,6 +137,7 @@ class PersonProfileStore(Protocol):
         account_scope: str,
     ) -> str | None: ...
     def platform_bindings_for(self, entity_id: str) -> tuple[PlatformIdentityBinding, ...]: ...
+    def platform_binding_admin_rows_for(self, entity_id: str) -> tuple[dict[str, object], ...]: ...
     def has_verified_platform_binding(self, *, platform: str, identifier_type: str,
                                       external_actor_id: str, account_scope: str,
                                       entity_id: str) -> bool: ...
@@ -351,10 +352,22 @@ class PersonProfileService:
 
     def state(self) -> dict[str, object]:
         profiles = self.profiles()
-        bindings = sum(len(self.store.platform_bindings_for(profile.entity_id)) for profile in profiles)
+        # This is an aggregate diagnostic, not an identity lookup. Inspect each
+        # persisted row independently so a legacy invalid binding cannot crash
+        # the whole state response. Keep the strict authority path unchanged.
+        bindings = invalid_bindings = 0
+        for profile in profiles:
+            for raw in self.store.platform_binding_admin_rows_for(profile.entity_id):
+                try:
+                    PlatformIdentityBinding.model_validate(raw)
+                except ValidationError:
+                    invalid_bindings += 1
+                else:
+                    bindings += 1
         return {
             "person_profile_count": len(profiles),
             "platform_identity_binding_count": bindings,
+            "invalid_platform_identity_binding_count": invalid_bindings,
             "people_profile_revision": self.catalog_revision,
             "people_profile_fingerprint": self.catalog_fingerprint,
             "private_binding_import_count": self.private_binding_import_count,
