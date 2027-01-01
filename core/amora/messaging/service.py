@@ -1415,6 +1415,7 @@ class PlatformMessagingService:
         shared = message.channel_type != ChannelType.DM
         records = []
         episodes = {}
+        project_count = 0
         episode_complete = True
         complete = True
         if shared and not self.attention.floor.validate_reply(message, decision):
@@ -1426,6 +1427,26 @@ class PlatformMessagingService:
                                          PrivacyScope.PUBLIC, PrivacyScope.SOCIAL}:
             reason = "MEMORY_RECALL_PRIVACY_BLOCKED"
             text = "Não posso consultar lembranças nesse contexto."
+        elif intent.project_catalog:
+            if shared:
+                # A collection of private historical names is never disclosed
+                # to a group based on a broad recall request.
+                reason = "MEMORY_RECALL_SHARED_SCOPE_RESTRICTED"
+                text = "Pra listar os nossos projetos antigos, me chama no privado."
+                complete = False
+            else:
+                from amora.memory.project_catalog import owner_project_names, render_project_names
+                names, episode_complete = owner_project_names(
+                    self.cognition.compiler.memory.store, self.cognition.store,
+                    OWNER_ENTITY_ID, exclude_turn=request.turn_id,
+                )
+                # Filtered history exhaustion does not establish an exhaustive
+                # catalog across every possible historical memory source.
+                complete = False
+                project_count = len(names)
+                reason = ("MEMORY_RECALL_PROJECT_NAMES_FOUND" if names
+                          else "MEMORY_RECALL_PROJECT_NAMES_INCOMPLETE")
+                text = render_project_names(names)
         elif not intent.generic and not topic_terms(intent.topic):
             reason = "MEMORY_RECALL_NEEDS_TOPIC"
             text = "Qual informação você quer que eu procure na memória?"
@@ -1488,10 +1509,10 @@ class PlatformMessagingService:
                     text=render_episodes(episodes)
                 elif not complete:
                     reason="MEMORY_RECALL_SEARCH_INCOMPLETE"
-                    text="Não encontrei uma correspondência nessa busca limitada. Pode indicar o assunto com mais detalhes?"
+                    text="Não consegui achar essa lembrança ainda. Lembra de algum nome ou detalhe que me ajude a procurar?"
                 else:
                     reason="MEMORY_RECALL_NO_MATCH"
-                    text="Não encontrei uma lembrança correspondente no armazenamento. Isso não significa que você nunca me contou. Pode me dar mais detalhes?"
+                    text="Não achei essa lembrança por aqui. Não quer dizer que você não tenha me contado. Lembra de algum detalhe?"
             elif shared:
                 reason = "MEMORY_RECALL_SHARED_SCOPE_RESTRICTED"
                 text = ("Aqui só consigo consultar lembranças públicas sem uma autorização específica. "
@@ -1499,10 +1520,10 @@ class PlatformMessagingService:
                         "ou me chama no privado.")
             elif not complete:
                 reason = "MEMORY_RECALL_SEARCH_INCOMPLETE"
-                text = "Não encontrei uma correspondência nessa busca limitada. Pode indicar o assunto com mais detalhes?"
+                text = "Não consegui achar essa lembrança ainda. Lembra de algum nome ou detalhe que me ajude a procurar?"
             else:
                 reason = "MEMORY_RECALL_NO_MATCH"
-                text = "Não encontrei uma lembrança correspondente no armazenamento. Isso não significa que você nunca me contou. Pode me dar mais detalhes?"
+                text = "Não achei essa lembrança por aqui. Não quer dizer que você não tenha me contado. Lembra de algum detalhe?"
         if shared and (not public_text_allowed(text) or not audience_text_allowed(text, audience_id=request.session_id)):
             return InboundResult(decision=decision.model_copy(update={
                 "action": RoutingAction.SILENCE,
@@ -1519,7 +1540,9 @@ class PlatformMessagingService:
                 "local_control": True, "cognitive_turn_id": str(request.turn_id),
                 "generation_stage": "persistent_recall", "provider": "local_control",
                 "generation_error_code": None, "cognitive_reason_codes": [reason],
-                "memory_recall_count": len(records), "memory_recall_source": "persistent_store",
+                "memory_recall_count": len(records), "memory_recall_source": (
+                    "verified_project_labels" if intent.project_catalog and not shared else "persistent_store"),
+                **({"memory_recall_project_count": project_count} if intent.project_catalog and not shared else {}),
                 "memory_recall_episode_count": len(episodes) if not shared else 0,
                 "memory_recall_episode_search_complete": episode_complete,
                 "memory_recall_search_complete": complete,

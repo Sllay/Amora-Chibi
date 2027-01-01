@@ -144,8 +144,9 @@ def cognition_statements() -> dict[str,ReviewedStatement]:
           AND (%s=0 OR (m.remote_processing_allowed=1 AND m.privacy_scope='PERSONAL'))
           AND (%s::text IS NULL OR m.session_id=%s)
           AND (%s::timestamptz IS NULL OR m.started_at::timestamptz<%s::timestamptz)
+          AND (%s=0 OR position('projet' in lower(m.raw_text))>0)
         ORDER BY m.started_at DESC,m.id DESC LIMIT %s OFFSET %s
-    """,8,64)
+    """,9,64)
 
     # UUIDs are read from validated internal turn identifiers and encoded into
     # JSON. A bound jsonb array is a single reviewed query, never dynamic SQL.

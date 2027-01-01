@@ -320,8 +320,9 @@ class CognitiveStore:
             return self._conn.execute(sql, (owner_id, *turn_ids)).fetchall()
 
 
-    def owner_topic_source_rows(self,owner_id,*,remote=False,session=None,before=None,limit=64,offset=0):
-        if owner_id!="PERSON_BK" or (remote and (not session or before is None)):
+    def owner_topic_source_rows(self,owner_id,*,remote=False,session=None,before=None,limit=64,offset=0,
+                                project_only=False):
+        if owner_id!="PERSON_BK" or (remote and (not session or before is None or project_only)):
             return []
         stamp=before.isoformat() if before is not None else None
         sql = """
@@ -345,10 +346,11 @@ class CognitiveStore:
               AND (?=0 OR (m.remote_processing_allowed=1 AND m.privacy_scope='PERSONAL'))
               AND (? IS NULL OR m.session_id=?)
               AND (? IS NULL OR julianday(m.started_at)<julianday(?))
+              AND (?=0 OR instr(lower(m.raw_text), 'projet')>0)
             ORDER BY m.started_at DESC,m.id DESC LIMIT ? OFFSET ?
         """
         with trace_lock(self._lock):
-            return self._conn.execute(sql,(owner_id,int(remote),session,session,stamp,stamp,
+            return self._conn.execute(sql,(owner_id,int(remote),session,session,stamp,stamp,int(project_only),
                 max(1,min(64,int(limit))),max(0,min(448,int(offset))))).fetchall()
 
     def source_invalidated(self, session_id, native_message_hash, revision):
