@@ -142,3 +142,74 @@ def test_language_auth_observation_is_redacted_and_not_persisted(tmp_path: Path,
         assert core.database.event_count() == before
     finally:
         core.close()
+
+
+def test_state_reports_legacy_invalid_identity_bindings_without_changing_authority(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import pytest
+    from pydantic import ValidationError
+    from amora.identity import PlatformIdentityBinding
+
+    core = _core(tmp_path, monkeypatch)
+    legacy_name = "synthetic-old-handle"
+    native_id = "123456789012345678"
+    try:
+        core.profiles.upsert_binding(PlatformIdentityBinding(
+            platform="discord", identifier_type="discord_user_id",
+            external_actor_id=native_id, entity_id="PERSON_BK",
+        ))
+        core.profiles.upsert_binding(PlatformIdentityBinding(
+            platform="discord", identifier_type="user_id",
+            external_actor_id="999999999999999999", entity_id="PERSON_BK",
+            enabled=False,
+        ))
+        now = core.clock.now().isoformat()
+        with core.database._lock, core.database._conn:
+            core.database._conn.execute(
+                """INSERT INTO platform_identity_bindings(
+                       platform, identifier_type, external_actor_id, account_scope,
+                       entity_id, trust, confidence, enabled, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ("discord", "user_id", legacy_name, "primary", "PERSON_BK",
+                 "operator_verified", 1.0, 1, now, now),
+            )
+        before = core.database.platform_binding_admin_rows_for("PERSON_BK")
+        token = core.secrets.get("LOCAL_API_TOKEN")
+        with TestClient(create_api(core), raise_server_exceptions=False) as client:
+            assert client.get("/health").status_code == 200
+            assert client.get("/ready").status_code == 200
+            assert client.get("/v1/state").status_code == 401
+            response = client.get("/v1/state", headers={"Authorization": f"Bearer {token}"})
+            assert response.status_code == 200
+            report = response.json()
+            assert report["platform_identity_binding_count"] == 2
+            assert report["invalid_platform_identity_binding_count"] == 1
+            assert legacy_name not in response.text
+            assert native_id not in response.text
+        assert core.database.platform_binding_admin_rows_for("PERSON_BK") == before
+        assert core.profiles.resolve_actor(
+            platform="discord", identifier_type="user_id",
+            external_actor_id=legacy_name,
+        ) is None
+        assert not core.profiles.has_verified_discord_binding(
+            entity_id="PERSON_BK", identifier_type="user_id",
+            external_actor_id=legacy_name, account_scope="primary",
+        )
+        assert core.profiles.has_verified_discord_binding(
+            entity_id="PERSON_BK", identifier_type="discord_user_id",
+            external_actor_id=native_id, account_scope="primary",
+        )
+        assert not core.profiles.has_verified_discord_binding(
+            entity_id="PERSON_BK", identifier_type="user_id",
+            external_actor_id="999999999999999999", account_scope="primary",
+        )
+        with pytest.raises(ValidationError):
+            core.profiles.bindings_for("PERSON_BK")
+        with pytest.raises(ValidationError):
+            PlatformIdentityBinding(
+                platform="discord", identifier_type="user_id",
+                external_actor_id=legacy_name, entity_id="PERSON_BK",
+            )
+    finally:
+        core.close()
