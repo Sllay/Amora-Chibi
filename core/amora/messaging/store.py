@@ -401,6 +401,11 @@ class MessagingStore:
         return expected=={row["turn_id"]:(row["native_id"],int(row["transport_revision"])) for row in rows}
 
     def _selected_memories_deliverable(self, message, now):
+        from amora.memory.project_catalog import project_recall_delivery_allowed
+        if not project_recall_delivery_allowed(
+                self.database._conn, message, now,
+                postgres=self.database.backend.capabilities.name == "postgres-candidate"):
+            return False
         ids = message.metadata.get("selected_memory_ids", [])
         if not isinstance(ids, list) or len(ids) > 32:
             return False

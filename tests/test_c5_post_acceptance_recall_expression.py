@@ -154,3 +154,130 @@ def test_new_friendship_does_not_reinterpret_historical_family_care():
     context = context.model_copy(update={"dialogue_plan": plan.model_dump(mode="json")})
     assert "relação atual diferente não reescreve" in realization_instruction(context)
     assert context.memories[0].content == historical_fact
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_claim", "after_claim", "never"])
+async def test_project_recall_revalidates_exact_history_revision(lab, monkeypatch, when):
+    from amora.messaging import MessagingPlatform, OutboundStatus
+    core, _, _ = lab
+    _bind_bk(core)
+    monkeypatch.setattr(core.cognition, "respond", lambda *a, **k: pytest.fail("local recall only"))
+    src = _request(marked=False, native="history-revocation", allowed=False)
+    src.text = "Meu projeto Boreal será um jogo."
+    _record(core, src)
+    output = (await core.messaging.receive(_dm(core, "history-recall", "Você lembra dos nomes dos projetos antigos?"))).outbound[0]
+    assert "Boreal" in output.text
+    assert len(output.metadata["project_recall_sources"]) == 1
+    assert output.metadata["project_recall_sources"][0]["source"]["revision"] == 1
+    assert src.text not in str(output.metadata["project_recall_sources"])
+    def revoke():
+        core.messaging.reflections.invalidate_source(
+            src.session_id, src.metadata["native_message_id_hash"], through_revision=1)
+    if when == "before_claim":
+        revoke()
+    claims = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+    if when == "before_claim":
+        assert output.id not in [item.id for item in claims]
+    else:
+        assert output.id in [item.id for item in claims]
+        if when == "after_claim":
+            revoke()
+        assert core.messaging_store.outbound_memory_send_allowed(output.id) is (when == "never")
+    if when != "never":
+        assert core.messaging_store.get_outbound(output.id).status == OutboundStatus.CANCELLED
+        assert not core.messaging_store.outbound_memory_send_allowed(output.id)
+        assert "Boreal" not in owner_project_names(core.memory.store, core.cognition.store, "PERSON_BK")[0]
+        # The old evidence is retained, but only a later, independent revision can be recalled.
+        old = core.cognition.store.get_message_by_dedupe(f"cognitive-input:{src.turn_id}")
+        assert old.raw_text == src.text
+        new = _request(marked=False, native="history-revocation", revision=2, allowed=False)
+        new.text = "Meu projeto Aurora será um jogo."
+        _record(core, new)
+        retry = (await core.messaging.receive(_dm(core, "new-recall", "Você lembra dos nomes dos projetos antigos?"))).outbound[0]
+        assert "Aurora" in retry.text and "Boreal" not in retry.text
+        assert retry.id in [item.id for item in core.messaging_store.claim_outbound(
+            platform=MessagingPlatform.DISCORD, account_scope="primary")]
+        assert core.messaging_store.outbound_memory_send_allowed(retry.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_claim", "after_claim", "never"])
+async def test_project_recall_revalidates_direct_local_memory(lab, when):
+    from amora.messaging import MessagingPlatform, OutboundStatus
+    core, _, _ = lab
+    _bind_bk(core)
+    record = _memory(core, "Meu projeto Fornalha é um jogo.", remote=False)
+    out = (await core.messaging.receive(_dm(core, "memory-recall", "Quais eram os nomes dos meus projetos antigos?"))).outbound[0]
+    assert "Fornalha" in out.text
+    assert out.metadata["project_recall_sources"][0]["memory"]["id"] == str(record.id)
+    if when == "before_claim":
+        assert core.memory.archive(record.id)
+    claims = core.messaging_store.claim_outbound(platform=MessagingPlatform.DISCORD, account_scope="primary")
+    if when == "before_claim":
+        assert out.id not in [item.id for item in claims]
+    else:
+        assert out.id in [item.id for item in claims]
+        if when == "after_claim":
+            assert core.memory.archive(record.id)
+        assert core.messaging_store.outbound_memory_send_allowed(out.id) is (when == "never")
+    if when != "never":
+        assert core.messaging_store.get_outbound(out.id).status == OutboundStatus.CANCELLED
+    assert core.memory.get(record.id).content == record.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["missing_refs", "wrong_owner", "wrong_revision", "wrong_text", "missing_label"])
+async def test_project_recall_delivery_fails_closed_on_bad_evidence(lab, mutation):
+    core, _, _ = lab
+    _bind_bk(core)
+    src = _request(marked=False, native="malformed-reference")
+    src.text = "Meu projeto Boreal será um jogo."
+    _record(core, src)
+    out = (await core.messaging.receive(_dm(core, "bad-ref-recall", "Você lembra dos nomes dos projetos antigos?"))).outbound[0]
+    if mutation == "missing_refs":
+        out.metadata.pop("project_recall_sources")
+    elif mutation == "wrong_owner":
+        out.target_entity_id = "ENTITY_CHATGPT"
+    elif mutation == "wrong_revision":
+        out.metadata["project_recall_sources"][0]["source"]["revision"] += 1
+    elif mutation == "wrong_text":
+        out.text += " Projeto Inventado."
+    elif mutation == "missing_label":
+        out.metadata["project_recall_sources"][0].pop("label_sha256")
+    assert not core.messaging_store._selected_memories_deliverable(out, core.clock.now())
+
+
+@pytest.mark.asyncio
+async def test_project_recall_memory_with_link_revalidates_both_evidences(lab):
+    from amora.messaging import MessagingPlatform
+    from amora.memory import MemoryCandidate, MemoryKind, MemoryProvenance, ProvenanceKind
+    core, _, _ = lab
+    _bind_bk(core)
+    # Deliberately bypass the filtered history path to exercise the memory-link
+    # fallback with its independent memory/archive and source-revision checks.
+    src = _request(marked=False, native="linked-project-source", allowed=False)
+    src.text = "Meu projeto Boreal será um jogo."
+    _record(core, src)
+    record = core.memory.remember(MemoryCandidate(
+        kind=MemoryKind.EPISODIC, content=src.text,
+        provenance=MemoryProvenance(kind=ProvenanceKind.USER_ASSERTION, source="test", actor_id="PERSON_BK"),
+        owner_entity_id="PERSON_BK", remote_processing_allowed=False,
+        metadata={"turn_id": str(src.turn_id)}, entity_refs={"PERSON_BK":1.0},
+        importance=1, novelty=1, future_consequence=1,
+    )).memory
+    assert record
+    original = core.cognition.store.owner_topic_source_rows
+    core.cognition.store.owner_topic_source_rows = lambda *a, **k: []
+    try:
+        out = (await core.messaging.receive(_dm(core, "linked-recall", "Você lembra dos nomes dos projetos antigos?"))).outbound[0]
+    finally:
+        core.cognition.store.owner_topic_source_rows = original
+    evidence = out.metadata["project_recall_sources"][0]
+    assert evidence["memory"]["id"] == str(record.id)
+    assert evidence["source"]["turn_id"] == str(src.turn_id)
+    assert out.id in [item.id for item in core.messaging_store.claim_outbound(
+        platform=MessagingPlatform.DISCORD, account_scope="primary")]
+    assert core.messaging_store.outbound_memory_send_allowed(out.id)
+    core.messaging.reflections.invalidate_source(src.session_id, src.metadata["native_message_id_hash"], through_revision=1)
+    assert not core.messaging_store.outbound_memory_send_allowed(out.id)

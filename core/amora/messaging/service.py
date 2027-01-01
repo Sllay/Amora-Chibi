@@ -1416,6 +1416,7 @@ class PlatformMessagingService:
         records = []
         episodes = {}
         project_count = 0
+        project_sources = []
         episode_complete = True
         complete = True
         if shared and not self.attention.floor.validate_reply(message, decision):
@@ -1435,8 +1436,8 @@ class PlatformMessagingService:
                 text = "Pra listar os nossos projetos antigos, me chama no privado."
                 complete = False
             else:
-                from amora.memory.project_catalog import owner_project_names, render_project_names
-                names, episode_complete = owner_project_names(
+                from amora.memory.project_catalog import owner_project_evidence, render_project_names
+                names, project_sources, episode_complete = owner_project_evidence(
                     self.cognition.compiler.memory.store, self.cognition.store,
                     OWNER_ENTITY_ID, exclude_turn=request.turn_id,
                 )
@@ -1543,6 +1544,7 @@ class PlatformMessagingService:
                 "memory_recall_count": len(records), "memory_recall_source": (
                     "verified_project_labels" if intent.project_catalog and not shared else "persistent_store"),
                 **({"memory_recall_project_count": project_count} if intent.project_catalog and not shared else {}),
+                **({"project_recall_sources": project_sources} if project_count else {}),
                 "memory_recall_episode_count": len(episodes) if not shared else 0,
                 "memory_recall_episode_search_complete": episode_complete,
                 "memory_recall_search_complete": complete,
