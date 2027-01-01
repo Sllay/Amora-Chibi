@@ -242,3 +242,137 @@ for (const allowed of [true, false]) {
     assert.deepEqual(calls, allowed ? ['authorize', 'send'] : ['authorize']);
   });
 }
+
+for (const allowed of [true, false]) {
+  test(`Discord revalidates project recall immediately before sending (allowed=${allowed})`, async () => {
+    const worker = makeWorker();
+    worker.getRealtimeTransport = () => null;
+    worker.runtime.validateOutbound = () => ({ok: true});
+    const item = {id: 'catalog-test', metadata: {
+      cognitive_reason_codes: ['MEMORY_RECALL_PROJECT_NAMES_FOUND'],
+      project_recall_sources: [{source: {turn_id: 'synthetic'}}],
+    }, text: 'Projeto Boreal.'};
+    const calls = [];
+    let claimed = false;
+    worker.core.claimOutbound = async () => {
+      if (claimed) return {messages: []};
+      claimed = true;
+      return {messages: [item]};
+    };
+    worker.core.authorizeOutboundSend = async id => {
+      assert.equal(id, item.id);
+      calls.push('authorize');
+      return {allowed};
+    };
+    worker.sendOutbound = async () => {
+      calls.push('send');
+      return '123456789000000101';
+    };
+    worker.core.ackOutbound = async () => {};
+    await worker.flushOutbound();
+    assert.deepEqual(calls, allowed ? ['authorize', 'send'] : ['authorize']);
+  });
+}
+
+test('Discord never bypasses authorization for a project recall with missing sources', async () => {
+  const worker = makeWorker();
+  let attempts = 0;
+  worker.core.authorizeOutboundSend = async () => { attempts++; return {allowed:false}; };
+  assert.equal(await worker.selectedMemorySendAllowed({id:'invalid', metadata:{
+    cognitive_reason_codes:['MEMORY_RECALL_PROJECT_NAMES_FOUND']}}),false);
+  assert.equal(attempts,1);
+});
+
+test('Project-recall POST cannot retry internally after the authorization check', async () => {
+  const worker = makeWorker();
+  const requests = [];
+  worker.rest.request = async (path, options) => {
+    requests.push(options);
+    return {id:'123456789000000101'};
+  };
+  worker.runtime.rememberBotMessage = () => {};
+  const result = await worker.sendOutbound({
+    id:'synthetic-project-recall', platform:'discord', conversation_id:'synthetic-dm',
+    text:'Projeto Boreal.', metadata:{project_recall_sources:[{source:{turn_id:'synthetic'}}]},
+  });
+  assert.equal(result,'123456789000000101');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].maxAttempts,1);
+});
+
+test('Project-recall rate limit defers to a fresh outbox authorization instead of retrying stale text', async () => {
+  const worker = makeWorker();
+  const {DiscordRestClient} = await import('../workers/discord/http.mjs');
+  let posts = 0;
+  worker.rest = new DiscordRestClient({token:'synthetic', sleep:async () => assert.fail('stale retry'),
+    fetchImpl:async () => {posts++; return new Response('{"retry_after":1}',{status:429});}});
+  worker.getRealtimeTransport = () => null;
+  worker.runtime.validateOutbound = () => ({ok:true});
+  const item = {id:'project-rate-limit', platform:'discord', conversation_id:'synthetic-dm',
+    text:'Projeto Boreal.', metadata:{project_recall_sources:[{source:{turn_id:'synthetic'}}]}};
+  let available = true;
+  let allowed = true;
+  worker.core.claimOutbound = async () => {
+    if (!available) return {messages:[]};
+    available = false;
+    return {messages:[item]};
+  };
+  worker.core.authorizeOutboundSend = async () => ({allowed});
+  worker.core.ackOutbound = async () => assert.fail('never sent');
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+  // Simulate the next claim after lease expiry with the source now revoked.
+  available = true;
+  allowed = false;
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+});
+
+for (const reason of ['MEMORY_RECALL_PERSISTENT_FOUND', 'MEMORY_RECALL_PUBLIC_FOUND',
+  'MEMORY_RECALL_EPISODIC_FOUND', 'TEMPORAL_RECALL_FOUND', 'MEMORY_DISCLOSURE_AUTHORIZED']) {
+  test(`Discord rechecks legacy recall/disclosure before publication: ${reason}`, async () => {
+    const worker = makeWorker();
+    worker.getRealtimeTransport = () => null;
+    worker.runtime.validateOutbound = () => ({ok:true});
+    let claimed = false;
+    const item = {id:'legacy-recall', text:'Synthetic authorized excerpt.',
+      metadata:{cognitive_reason_codes:[reason]}};
+    const calls = [];
+    worker.core.claimOutbound = async () => {
+      if (claimed) return {messages:[]};
+      claimed = true;
+      return {messages:[item]};
+    };
+    worker.core.authorizeOutboundSend = async () => {calls.push('authorize'); return {allowed:false};};
+    worker.core.ackOutbound = async () => assert.fail('revoked output acknowledged');
+    worker.sendOutbound = async () => assert.fail('revoked output published');
+    await worker.flushOutbound();
+    assert.deepEqual(calls,['authorize']);
+  });
+}
+
+test('Legacy recall POST leaves retry to the outbox to obtain fresh authorization', async () => {
+  const worker = makeWorker();
+  const {DiscordRestClient} = await import('../workers/discord/http.mjs');
+  let posts = 0;
+  worker.rest = new DiscordRestClient({token:'synthetic', sleep:async () => assert.fail('stale retry'),
+    fetchImpl:async () => {posts++; return new Response('{"retry_after":1}',{status:429});}});
+  worker.getRealtimeTransport = () => null;
+  worker.runtime.validateOutbound = () => ({ok:true});
+  const item = {id:'legacy-recall-rate-limit', platform:'discord', conversation_id:'synthetic-dm',
+    text:'Projeto Boreal.', metadata:{cognitive_reason_codes:['MEMORY_RECALL_PERSISTENT_FOUND']}};
+  let available = true, allowed = true;
+  worker.core.claimOutbound = async () => {
+    if (!available) return {messages:[]};
+    available = false;
+    return {messages:[item]};
+  };
+  worker.core.authorizeOutboundSend = async () => ({allowed});
+  worker.core.ackOutbound = async () => assert.fail('never sent');
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+  available = true;
+  allowed = false;
+  await worker.flushOutbound();
+  assert.equal(posts,1);
+});

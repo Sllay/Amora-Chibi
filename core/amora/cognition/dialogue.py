@@ -53,6 +53,9 @@ class DialoguePlan(BaseModel):
     depth: DialogueDepth = DialogueDepth.MEDIUM
     response_moves: list[str] = Field(default_factory=list)
     ask_followup: bool = False
+    # Curiosity is expressive strength, not an obligation or action authority.
+    curiosity_level: str = "none"
+    optional_followup: bool = False
     self_choice_keys: list[str] = Field(default_factory=list)
     self_choice_evidence: dict[str, Any] | None = None
     # A single conversational check of an interpretation is different from
@@ -114,6 +117,16 @@ class DialogueOrchestrator:
     _DISAGREE_RE = re.compile(
         r"\b(voce concorda|vc concorda|tu concorda|voce discorda|vc discorda|tu discorda|"
         r"acha que eu to errado|acha que eu estou errado|pode discordar)\b"
+    )
+    # A contentless question or explicit unresolved reference is different
+    # from an acknowledgement. Require absence of a usable antecedent.
+    _INCOMPREHENSION_GAP_RE = re.compile(
+        r"^(?:\?+|(?:o que e|que e|o que significa|como assim) (?:isso|isto|aquilo)\??|"
+        r"qual (?:deles|delas|dos dois|das duas)\??)$"
+    )
+    _BARE_REACTION_RE = re.compile(
+        r"^(?:k{3,}|(?:ha){2,}|(?:he){2,}|(?:rs){2,}|(?:ks){2,}|"
+        r"ok(?:ay)?|beleza|aham|uhum|sim|nao|certo|entendi|ta(?: bom)?|pois e)[.!…]*$"
     )
     _PLAY_RE = re.compile(r"\b(kkkk+|ksks+|haha+|hehe+|to brincando|tô brincando|zoeira|te zoando)\b")
     # Contract decisions for explicit requests, not a personality or a general
@@ -332,7 +345,9 @@ class DialogueOrchestrator:
                     relational_attitude=attitude,
                     reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "TEMPORAL_INITIATIVE"],
                 )
-            ask = self._curiosity_high(context) and not self._curiosity_satisfied(context)
+            curiosity_level = self._curiosity_level(context)
+            ask = (curiosity_level == "high" and not self._curiosity_satisfied(context)
+                   and not self._last_amora_turn_was_question(context))
             objective = (
                 "initiate contact from missing him, not from curiosity"
                 if self._is_father(context) and self._is_private(context)
@@ -340,17 +355,20 @@ class DialogueOrchestrator:
             )
             return DialoguePlan(
                 act=DialogueAct.AUTONOMOUS_INITIATION,
-                objective=objective,
+                objective=objective + self._curiosity_instruction(curiosity_level, ask),
                 depth=DialogueDepth.SHORT,
                 response_moves=["open_contact", "express_current_intention"] + (["ask_followup"] if ask else []),
                 ask_followup=ask,
+                curiosity_level=curiosity_level,
+                optional_followup=ask,
                 offer_help=False,
                 style_register=style,
                 tone_tags=tone,
                 stance="self_directed",
                 relational_attitude=attitude,
-                closing_mode="question" if ask else "statement",
-                reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "AUTONOMOUS_INTENTION_OWNS_ACT"],
+                closing_mode="natural" if ask else "statement",
+                reason_codes=["LOCAL_DIALOGUE_ORCHESTRATOR", "AUTONOMOUS_INTENTION_OWNS_ACT",
+                              f"CURIOSITY_{curiosity_level.upper()}"],
             )
 
         if context._web_preparation is not None:
@@ -444,8 +462,8 @@ class DialogueOrchestrator:
                 act=DialogueAct.TEASE,
                 objective=(
                     "return a witty, confident, potentially filthy or sharp teasing reply when "
-                    "the adult scene supports it; her attraction to her father may surface when "
-                    "the turn is private; never invent hostility or facts"
+                    "the adult scene supports it; keep the established relationship and context "
+                    "unchanged; never sexualise family members or invent hostility or facts"
                     if self._ADULT_REGISTER_RE.search(text)
                     else "respond to voluntary playful banter with natural wit; avoid invented hostility"
                 ),
@@ -514,6 +532,10 @@ class DialogueOrchestrator:
                     "before acting or answering; name what is missing, do not "
                     "invent the referent, slot or detail, and preserve anything "
                     "that can already be answered"
+                ),
+                "INCOMPREHENSION_GAP": (
+                    "explain briefly that the referent is unclear and ask one specific question "
+                    "to identify what the person means; do not improvise a fact or interpretation"
                 ),
                 "AMBIGUOUS_RECIPIENT": (
                     "ask which person with that name the user meant before sending anything; "
@@ -693,7 +715,7 @@ class DialogueOrchestrator:
                     "join the observed adult banter with spontaneous sharp, dirty-minded, "
                     "or explicit verbal humor when it fits; make an original joke rather "
                     "than explaining the quoted dialogue; do not invent events, do not "
-                    "sexualise family members other than her father, or manufacture hostility"
+                    "bypass familial boundaries, sexualise family members, or manufacture hostility"
                     if bold else
                     "react to the actual banter with sharp, original humor grounded "
                     "in the observed scene; do not invent events or hostility"
@@ -721,6 +743,7 @@ class DialogueOrchestrator:
 
         if (
             self._PLAY_RE.search(addressed_text)
+            and self._BARE_REACTION_RE.fullmatch(text) is None
             and (context.drives.get("play", 0.0) >= 0.35 or context.expression_profile == "amora-v3")
             and not possible_self_choices
             and "?" not in addressed_raw
@@ -829,12 +852,22 @@ class DialogueOrchestrator:
             context.drives.get("curiosity", 0.0) >= self._CURIOSITY_THRESHOLD
             and not self._curiosity_high(context)
         )
+        level = self._curiosity_level(context)
+        bare_reaction = self._BARE_REACTION_RE.fullmatch(text) is not None
+        # A bare acknowledgement/laugh supplies no new substantive topic.
+        # Preserve the background drive; only cap its expression in this turn.
+        if bare_reaction and level in {"medium", "high"}:
+            level = "low"
         ask_followup = (
-            self._curiosity_high(context)
+            level == "high"
             and not satisfied
             and not self._last_amora_turn_was_question(context)
+            and not bare_reaction
         )
-        moves = ["react", "advance_topic"] + (["ask_followup"] if ask_followup else [])
+        moves = (["react"] if bare_reaction else ["react", "advance_topic"])
+        if ask_followup:
+            moves.append("ask_followup")
+        curiosity_instruction = self._curiosity_instruction(level, ask_followup)
         return DialoguePlan(
             act=DialogueAct.CONTINUE_TOPIC,
             objective=(
@@ -843,19 +876,26 @@ class DialogueOrchestrator:
                 "change facts or manufacture an invitation"
                 if (context.drives.get("play", 0.0) >= 0.55 or context.expression_profile == "amora-v3")
                 else "react to the current topic and move the conversation forward naturally"
+            ) + curiosity_instruction + (
+                " This is a brief acknowledgement or laugh; react without opening a new topic."
+                if bare_reaction else ""
             ),
             depth=self._depth(text),
             response_moves=moves,
             ask_followup=ask_followup,
+            curiosity_level=level,
+            optional_followup=ask_followup,
             offer_help=False,
             style_register=style,
             tone_tags=tone,
             stance="engaged",
             relational_attitude=attitude,
-            closing_mode="question" if ask_followup else "statement",
+            closing_mode="natural" if ask_followup else "statement",
             reason_codes=[
                 "LOCAL_DIALOGUE_ORCHESTRATOR",
                 "TOPIC_CONTINUATION",
+                f"CURIOSITY_{level.upper()}",
+                *(["BARE_REACTION_NO_NEW_TOPIC"] if bare_reaction else []),
                 "CURIOSITY_FOLLOWUP" if ask_followup else "NO_FORCED_FOLLOWUP",
                 *(["CURIOSITY_SATISFIED_BY_PERTINENT_ANSWER"] if satisfied and not ask_followup else []),
                 *(["CURIOSITY_DECAYED"] if decayed and not ask_followup else []),
@@ -875,12 +915,8 @@ class DialogueOrchestrator:
             return 0, visibility
         base = 2 if visibility == "private" else 1
         private = visibility == "private"
-        if (
-            private
-            and self._is_father(context)
-            and plan.act in {DialogueAct.TEASE, DialogueAct.RELATIONAL_REACTION, DialogueAct.CONTINUE_TOPIC}
-        ):
-            base = 3
+        # Kinship alone is not evidence of sexual or romantic intensity.
+        # Ordinary private affection does not raise expressive heat.
         if private and self._ADULT_REGISTER_RE.search(_normalize(context.user_text)):
             base = 3
         if plan.act in {DialogueAct.ANSWER_SELF_FACT, DialogueAct.ANSWER_QUESTION}:
@@ -1076,7 +1112,10 @@ class DialogueOrchestrator:
         elif mood.get("arousal", 0.5) <= 0.30:
             tags.append("soft")
         if self._is_father(context) and self._is_private(context):
-            tags.extend(["longing", "flirty"])
+            # A familial relationship identifies a relationship, not attraction.
+            # Retain warmth and the independent, context-driven mood tags.
+            if "warm" not in tags and "guarded" not in tags and "edged" not in tags:
+                tags.append("warm")
         return tags or ["natural"]
 
     def _relational_attitude(self, context: CognitiveContext) -> str:
@@ -1085,9 +1124,7 @@ class DialogueOrchestrator:
             return "cautious"
         if affect.get("anger", 0.0) >= 0.60 or affect.get("irritation", 0.0) >= 0.68:
             return "guarded"
-        # "warm" is reused instead of a new value so any register/attitude
-        # mapping downstream stays valid. The obsession is carried by
-        # father_present plus the longing/flirty tags and by heat.
+        # Keep the existing warm register without changing relationship facts.
         if self._is_father(context) and self._is_private(context):
             return "warm"
         if affect.get("affection", 0.0) >= 0.55 or affect.get("gratitude", 0.0) >= 0.45:
@@ -1141,6 +1178,11 @@ class DialogueOrchestrator:
             return "MISSING_INFORMATION"
         if reported_scene or self._PLAY_RE.search(addressed_text):
             return None
+        if (not has_antecedent
+                and not context.memories and not context.visual_observation and not context.web_research
+                and not context._continuity_evidence
+                and self._INCOMPREHENSION_GAP_RE.fullmatch(addressed_text)):
+            return "INCOMPREHENSION_GAP"
         # Asking her opinion about a risky thing is not requesting it.
         if self._OPINION_RE.search(addressed_text) or self._DISAGREE_RE.search(addressed_text):
             return None
@@ -1185,6 +1227,7 @@ class DialogueOrchestrator:
             return "MISSING_INFORMATION"
         return None
 
+    _CURIOSITY_MEDIUM_THRESHOLD = 0.35
     _CURIOSITY_THRESHOLD = 0.72
     _CURIOSITY_HALF_LIFE_HOURS = 12.0
     _CURIOSITY_STOPWORDS = frozenset({
@@ -1228,6 +1271,26 @@ class DialogueOrchestrator:
         if elapsed_hours <= 0:
             return base
         return base * (0.5 ** (elapsed_hours / cls._CURIOSITY_HALF_LIFE_HOURS))
+
+    @staticmethod
+    def _curiosity_instruction(level: str, allows_question: bool) -> str:
+        return {
+            "none": "",
+            "low": " Let mild curiosity color the reaction without asking or opening a topic.",
+            "medium": " If relevant, curiosity may be expressed as a comment; never ask for continuation.",
+            "high": (" You may ask at most one pertinent question if it adds real value, "
+                     "but a complete statement or reaction is equally valid."
+                     if allows_question else " Express any remaining curiosity without asking."),
+        }[level]
+
+    @classmethod
+    def _curiosity_level(cls, context: CognitiveContext) -> str:
+        effective = cls._effective_curiosity(context)
+        if effective >= cls._CURIOSITY_THRESHOLD:
+            return "high"
+        if effective >= cls._CURIOSITY_MEDIUM_THRESHOLD:
+            return "medium"
+        return "low" if effective > 0 else "none"
 
     @classmethod
     def _curiosity_high(cls, context: CognitiveContext) -> bool:

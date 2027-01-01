@@ -56,6 +56,7 @@ def topic_terms(value: str) -> frozenset[str]:
 class RecallIntent:
     topic: str
     generic: bool = False
+    project_catalog: bool = False
 
 
 _GENERIC = re.compile(
@@ -71,6 +72,18 @@ _NAMED = re.compile(
     r"(?:sobre|acerca de|do|da|dos|das|de)\s+(.+)$"
 )
 
+
+# A request for project NAMES is a narrow collection lookup, not a request
+# to match filler like "nomes" or "antigos" inside every memory.
+_PROJECT_CATALOG_TOPIC = re.compile(
+    r"^(?:(?:os )?nomes (?:dos|de|dos meus|dos nossos) )?"
+    r"(?:(?:os|meus|nossos) )?projetos(?: (?:antigos|anteriores|passados))?$"
+)
+_PROJECT_CATALOG_QUESTION = re.compile(
+    r"^quais(?:(?: eram| sao| foram))? (?:os )?(?:(?:nomes (?:dos|de|dos meus|dos nossos)) )?"
+    r"(?:(?:meus|nossos) )?projetos(?: (?:antigos|anteriores|passados))?"
+    r"(?: que (?:eu )?(?:te )?(?:falei|contei|comentei|mencionei))?$"
+)
 
 _SHORT_RECALL = re.compile(
     r"^(?:e\s+)?a\s+(?:memoria|lembranca)\s+(?:sobre|do|da|dos|das|de)\s+(.+)$"
@@ -90,6 +103,8 @@ def parse_recall_intent(value: str) -> RecallIntent | None:
     text = _POLITE_RECALL.sub("", text, count=1)
     text = _PRIOR_CHAT_REFERENCE.sub("", text, count=1)
 
+    if _PROJECT_CATALOG_QUESTION.fullmatch(text):
+        return RecallIntent("projetos", project_catalog=True)
     if _GENERIC.fullmatch(text):
         return RecallIntent("", generic=True)
     compound = re.fullmatch(
@@ -103,6 +118,8 @@ def parse_recall_intent(value: str) -> RecallIntent | None:
     if not match:
         return None
     topic = re.sub(r"^que\s+(?:eu\s+)?(?:falei|contei|disse|comentei)\s+(?:sobre|do|da|de)\s+", "", match.group(1)).strip()
+    if _PROJECT_CATALOG_TOPIC.fullmatch(topic):
+        return RecallIntent("projetos", project_catalog=True)
     if len(topic) > 160 or len(topic_terms(topic)) > 12:
         return None
     return RecallIntent(topic)

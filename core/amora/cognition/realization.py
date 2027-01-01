@@ -12,6 +12,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .models import CognitiveContext
 
 
+def optional_curiosity_question(plan: dict) -> bool:
+    """An explicitly optional question is not a necessary clarification."""
+    return (
+        plan.get("optional_followup") is True
+        and plan.get("curiosity_level") == "high"
+        and plan.get("ask_followup") is True
+        and plan.get("closing_mode") == "natural"
+        and plan.get("act") in {"continue_topic", "autonomous_initiation"}
+        and "CLARIFICATION_REQUIRED" not in (plan.get("reason_codes") or [])
+    )
+
+
 def response_semantic_filter_enabled() -> bool:
     """Temporary operator switch for Core's conversational output gate.
 
@@ -380,6 +392,19 @@ class RealizationValidator:
                 )
             if any(kind in {"ask_followup", "ask_question", "request_more"} for kind in emitted_kinds):
                 raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "follow-up move is not authorized")
+        elif optional_curiosity_question(plan):
+            # Zero is acceptable. One must be represented as a question;
+            # two/undeclared follow-up moves remain contract violations.
+            if question_count > 1:
+                raise RealizationError(
+                    "FOLLOWUP_NOT_AUTHORIZED", "at most one optional curiosity question is authorized",
+                )
+            question_moves = sum(kind in {"ask_followup", "ask_question", "request_more"}
+                                 for kind in emitted_kinds)
+            if question_moves > 1 or (question_moves and not question_count):
+                raise RealizationError("FOLLOWUP_NOT_AUTHORIZED", "invalid optional curiosity move")
+            if bool(question_count) != (frame.closing == RealizationClosing.QUESTION):
+                raise RealizationError("CLOSING_MODE_VIOLATION", "optional question closing must match the speech")
         elif closing_mode == "question":
             # The plan authorized exactly one question (clarification or
             # curiosity): the delivered text must actually ask it, once.
@@ -777,6 +802,12 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
         "que faça sentido para Amora; se faltarem fatos, assuma incerteza sem inventar. "
         "Em conversa com histórico, use de verdade o que já foi dito, identifique quem disse o quê "
         "e não troque aconselhamento genérico por profundidade. "
+        "Fidelidade factual na expressão: ao recordar uma cena, mantenha os participantes, "
+        "o gesto, seu destinatário, o local do gesto e a relação no momento original. "
+        "Não transforme carinho familiar, conforto ou saudade em romance, atração ou duplo sentido. "
+        "Tom expressivo e interpretação atual não alteram o significado de um relato passado; "
+        "uma relação atual diferente não reescreve a relação histórica. "
+        "Se a intenção do gesto não estiver comprovada, descreva o que ocorreu sem inventar intenção. "
         "Profundidade é especificidade e continuidade, não textão, pergunta forçada ou palestra. "
         "Se a pessoa pediu esclarecimento ou insistiu numa escolha, responda primeiro ao ponto "
         "com uma posição possível, incerteza honesta ou recusa específica e curta. "
@@ -796,6 +827,11 @@ def realization_instruction(context: CognitiveContext, *, compact_support: bool 
             "não mude de assunto e não crie move ask_followup. Também pode terminar afirmando. "
             if plan.get("allow_reflective_question", False)
             else (
+                "Curiosidade alta permite, mas não exige, UMA pergunta pertinente. "
+                "Uma reação ou afirmação completa sem perguntas é válida; não invente assunto "
+                "nem pergunte só para prolongar a conversa. Se perguntar, closing=question; "
+                "se não perguntar, closing=statement ou none. "
+                if optional_curiosity_question(plan) else
                 "ask_followup é verdadeiro: faça exatamente UMA pergunta pertinente, "
                 "a que o objetivo do plano pede, sem transformar a fala em interrogatório. "
                 if plan.get("ask_followup", False)

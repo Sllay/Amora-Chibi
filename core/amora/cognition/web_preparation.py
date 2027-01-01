@@ -54,7 +54,7 @@ def recall_preparation(text: str) -> RecallPreparation | None:
     if _VAGUE_DECISION.fullmatch(normalized):
         return RecallPreparation("decision")
     intent = parse_recall_intent(text)
-    if intent and intent.generic:
+    if intent and (intent.generic or intent.project_catalog):
         return None
     match = _NAME_RECALL.fullmatch(text.strip())
     if match:

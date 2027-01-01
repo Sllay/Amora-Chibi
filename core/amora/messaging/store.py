@@ -401,6 +401,16 @@ class MessagingStore:
         return expected=={row["turn_id"]:(row["native_id"],int(row["transport_revision"])) for row in rows}
 
     def _selected_memories_deliverable(self, message, now):
+        from amora.memory.project_catalog import project_recall_delivery_allowed
+        from amora.memory.recall_delivery import explicit_recall_delivery_allowed
+        if not explicit_recall_delivery_allowed(
+                self.database._conn, message, now,
+                postgres=self.database.backend.capabilities.name == "postgres-candidate"):
+            return False
+        if not project_recall_delivery_allowed(
+                self.database._conn, message, now,
+                postgres=self.database.backend.capabilities.name == "postgres-candidate"):
+            return False
         ids = message.metadata.get("selected_memory_ids", [])
         if not isinstance(ids, list) or len(ids) > 32:
             return False
@@ -432,7 +442,14 @@ class MessagingStore:
             if (row is None or row["status"] != "claimed" or not row["claim_expires_at"]
                     or datetime.fromisoformat(row["claim_expires_at"]) < now):
                 return False
-            if self._selected_memories_deliverable(self._outbound_from_row(row), now):
+            candidate = self._outbound_from_row(row)
+            reasons = candidate.metadata.get("cognitive_reason_codes", [])
+            disclosure = ("memory_disclosure" in candidate.metadata
+                          or isinstance(reasons, list) and "MEMORY_DISCLOSURE_AUTHORIZED" in reasons)
+            if disclosure and not self.disclosure_is_current(candidate):
+                self.cancel_outbound(outbound_id, reason="MEMORY_DISCLOSURE_STALE")
+                return False
+            if self._selected_memories_deliverable(candidate, now):
                 return True
             self.cancel_outbound(outbound_id, reason="SELECTED_MEMORY_REVOKED")
             return False

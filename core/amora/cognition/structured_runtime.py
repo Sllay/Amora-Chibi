@@ -22,7 +22,7 @@ from .providers_nvidia import NvidiaStreamTimeout
 from .numes_stream_diagnostics import ACTIVE_NUMES_LIVENESS, NumesConnectionLiveness
 from .providers_structured import GeminiCognitiveProvider
 from .realization import (RealizationError, RealizationFrame, RealizationValidator, ValidatedRealization,
-    dialogue_plan_enforcement_required, ordinary_web_literal_echo,
+    dialogue_plan_enforcement_required, ordinary_web_literal_echo, optional_curiosity_question,
     response_semantic_filter_enabled)
 from .speech import SpeechSegmenter
 from .service import SegmentSink
@@ -636,18 +636,20 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             and rejection.code in {"FOLLOWUP_NOT_AUTHORIZED", "CLOSING_MODE_VIOLATION"}
                             and RealizationValidator.question_count(RealizationFrame.model_validate(raw)) != 1
                         )
+                        optional_rewrite = (optional_curiosity_question(plan)
+                                            and rejection.code in {"FOLLOWUP_NOT_AUTHORIZED", "CLOSING_MODE_VIOLATION"})
                         noask_recovery = rejection.code == "FOLLOWUP_NOT_AUTHORIZED" and not full_filter
-                        if not required_rewrite and not noask_recovery:
+                        if not required_rewrite and not noask_recovery and not optional_rewrite:
                             raise
                         # Mandatory clarification is never repaired by deleting a
                         # question. Only the same-route, validated rewrite below.
-                        validated = (None if required_rewrite
+                        validated = (None if required_rewrite or optional_rewrite
                                      else RealizationValidator.recover_trailing_followup(context, raw))
                         if validated is None:
                             if (os.getenv("AMORA_C5_INFERWAY_RETRY", "0") != "1"
                                     or descriptor.name != "inferway" or is_durable
                                     or not request.is_owner_private_reply_surface()
-                                    or (plan.get("ask_followup") and not required_rewrite)
+                                    or (plan.get("ask_followup") and not required_rewrite and not optional_rewrite)
                                     or context.temporal_opportunity or context._fiction_scene
                                     or context._detail_section or context._continuity_evidence
                                     or "SCHEDULED_REMINDER" in context.reason_codes):
@@ -676,7 +678,20 @@ class CognitiveEngine(ProductionCognitiveEngine):
                                 )
                             )
                             rewrite_plan["closing_mode"] = "question" if required_rewrite else "statement"
+                            if optional_rewrite:
+                                # Treat this bounded repair as a statement-only turn.
+                                # Never force a question after an optional one failed.
+                                rewrite_plan["ask_followup"] = False
+                                rewrite_plan["optional_followup"] = False
+                                rewrite_plan["objective"] += (
+                                    " This repair revokes any earlier optional question permission."
+                                )
+                                rewrite_plan["response_moves"] = [
+                                    kind for kind in rewrite_plan.get("response_moves", [])
+                                    if kind not in {"ask_followup", "ask_question", "request_more"}
+                                ]
                             rewrite_context = context.model_copy(update={"dialogue_plan": rewrite_plan})
+                            validation_context = rewrite_context if optional_rewrite else context
                             second = dict(await asyncio.wait_for(
                                 timed_realize(lambda _context: realize(rewrite_context)), timeout=retry_seconds,
                             ))
@@ -691,15 +706,15 @@ class CognitiveEngine(ProductionCognitiveEngine):
                             retry_usage["latency_ms"] = (perf_counter() - provider_started) * 1000.0
                             usage = retry_usage
                             try:
-                                validated = validate(context, second, enforce_dialogue_plan=full_filter,
+                                validated = validate(validation_context, second, enforce_dialogue_plan=full_filter,
                                                      enforce_questions=True)
                             except RealizationError as second_rejection:
-                                if required_rewrite or second_rejection.code != "FOLLOWUP_NOT_AUTHORIZED":
+                                if required_rewrite or (optional_rewrite and full_filter) or second_rejection.code != "FOLLOWUP_NOT_AUTHORIZED":
                                     raise
                                 # Apply the same already-authorized local recovery
                                 # to the rewrite, without another provider call.
                                 # Never emit a question-only or mid-question draft.
-                                validated = RealizationValidator.recover_trailing_followup(context, second)
+                                validated = RealizationValidator.recover_trailing_followup(validation_context, second)
                                 if validated is None:
                                     raise
                             validated = ValidatedRealization(validated.frame, validated.text,

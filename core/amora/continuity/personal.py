@@ -62,6 +62,10 @@ def answer(core, query):
     vague = bool(_VAGUE.fullmatch(normalized))
     if not intent and not vague:
         return None
+    if intent and intent.project_catalog:
+        from amora.memory.project_catalog import owner_project_names, render_project_names
+        names, _ = owner_project_names(core.memory.store, core.cognition.store, _OWNER)
+        return render_project_names(names)
     if intent and not intent.generic and not topic_terms(intent.topic):
         return "Qual lembrança você quer que eu procure?"
     generic = vague or intent.generic
