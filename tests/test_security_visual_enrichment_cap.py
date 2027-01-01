@@ -125,3 +125,66 @@ async def test_visual_cap_rejects_streamed_oversize(cloud_messaging):
         result = await direct.post(PATH, content=chunks(), headers=headers)
     assert result.status_code == 413
     assert emitted == 4
+
+
+def test_disabled_sticker_vision_preserves_pending_and_inflight_claims(cloud_messaging, monkeypatch):
+    from datetime import timedelta
+
+    import httpx
+    from amora.messaging import MessagingPlatform
+    from amora.messaging.groq_vision import GroqQwenVisionAnalyzer
+    from amora.messaging.visual_routes import configure_visual_analyzer
+
+    core, client, headers = cloud_messaging
+    service = core.messaging.visual_enrichment
+    core.secrets.set("GROQ_API_KEY", "synthetic-not-real")
+    monkeypatch.delenv("AMORA_ENABLE_GROQ_STICKER_VISION", raising=False)
+    assert configure_visual_analyzer(core) is False
+
+    async def fail_external_post(*args, **kwargs):
+        raise AssertionError("remote HTTP forbidden")
+    monkeypatch.setattr(httpx.AsyncClient, "post", fail_external_post)
+    _observe(core, service, _message(_sticker(), remote_processing_allowed=True))
+    claim_path = "/v1/messaging/worker/visual?platform=discord"
+    for _ in range(3):
+        result = client.get(claim_path, headers=headers)
+        assert result.status_code == 200 and result.json() == {"work": []}
+
+    # Opt-in only after verification; the original pending record is still there.
+    monkeypatch.setenv("AMORA_ENABLE_GROQ_STICKER_VISION", "1")
+    assert configure_visual_analyzer(core) is True
+    assert isinstance(service.analyzer, GroqQwenVisionAnalyzer)
+    claim = client.get(claim_path, headers=headers).json()["work"][0]
+    key = dict(platform=MessagingPlatform.DISCORD, account_scope=claim["account_scope"],
+               scope_id=claim["scope_id"], kind=claim["kind"], native_id=claim["native_id"])
+    before = service.memory.get(**key)
+    assert before is not None and before.visual_claimed_until is not None
+
+    # A claim issued before the halt is not dropped or sent to a paid provider.
+    monkeypatch.setenv("AMORA_ENABLE_GROQ_STICKER_VISION", "0")
+    assert configure_visual_analyzer(core) is False
+    source = _png()
+    payload = {k: claim[k] for k in (
+        "platform", "account_scope", "scope_id", "kind", "native_id",
+        "expected_fingerprint", "claim_token")}
+    payload.update(content_mime="image/png", content_base64=base64.b64encode(source).decode())
+    response = client.post(PATH, headers=headers, json=payload)
+    assert response.status_code == 200
+    assert response.json()["status"] == "deferred"
+    assert response.json()["reason_code"] == "VISUAL_ANALYZER_UNAVAILABLE"
+    deferred = service.memory.get(**key)
+    assert deferred.fingerprint == before.fingerprint
+    assert deferred.semantic_revision == before.semantic_revision
+    assert deferred.content_fingerprint == hashlib.sha256(source).hexdigest()
+    assert deferred.visual_claimed_until is None
+    assert core.secrets.get("GROQ_API_KEY") == "synthetic-not-real"
+
+    # Time and resumption do not lose the record or require a duplicate message.
+    service.memory.clock.advance(timedelta(seconds=61))
+    assert client.get(claim_path, headers=headers).json() == {"work": []}
+    monkeypatch.setenv("AMORA_ENABLE_GROQ_STICKER_VISION", "1")
+    assert configure_visual_analyzer(core) is True
+    recovered = client.get(claim_path, headers=headers).json()["work"][0]
+    assert recovered["native_id"] == claim["native_id"]
+    assert recovered["expected_fingerprint"] == claim["expected_fingerprint"]
+    assert recovered["claim_token"] != claim["claim_token"]

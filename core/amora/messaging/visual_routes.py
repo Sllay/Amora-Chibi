@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from fastapi import Depends, HTTPException, Query, status
@@ -41,14 +42,20 @@ class VisualDeferRequest(VisualAssetKey):
 
 
 def configure_visual_analyzer(core) -> bool:
-    """Attach the default remote analyzer only when its secret is configured.
+    """Enable Groq asset enrichment only after an explicit free-tier approval.
 
-    The visual queue remains valid without a remote provider: jobs defer instead
-    of making Core startup depend on an external API. Tests and future providers
-    may install another analyzer before route registration and are never replaced.
+    A configured credential alone is not evidence of zero cost. Keep the
+    detached queue durable and idle by default. This flag is intentionally
+    independent of dialogue fallback, incoming image perception and STT.
+    Other explicitly installed analyzers remain untouched.
     """
 
     service = core.messaging.visual_enrichment
+    enabled = os.getenv("AMORA_ENABLE_GROQ_STICKER_VISION", "0").strip() == "1"
+    if not enabled:
+        if isinstance(service.analyzer, GroqQwenVisionAnalyzer):
+            service.analyzer = None
+        return service.analyzer is not None
     if service.analyzer is not None:
         return True
     candidate = GroqQwenVisionAnalyzer(core.secrets)
@@ -70,6 +77,11 @@ def register_visual_enrichment_routes(app, core, require_auth) -> None:
         limit: int = Query(default=1, ge=1, le=32),
         lease_seconds: int = Query(default=120, ge=5, le=900),
     ):
+        # No provider: leave pending records and leases intact, without asking
+        # the worker to repeatedly download assets. Previously issued claims
+        # can still complete through the content endpoint's normal defer path.
+        if core.messaging.visual_enrichment.analyzer is None:
+            return {"work": []}
         claims = core.messaging.visual_enrichment.claim(
             platform=platform,
             account_scope=account_scope,

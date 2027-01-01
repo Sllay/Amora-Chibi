@@ -149,7 +149,15 @@ def test_adapter_defers_animated_formats_until_renderer_contract_exists(tmp_path
     assert analyzer.supports_mime("application/json") is False
 
 
-def test_route_configuration_is_optional_and_secret_backed(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("flag", [None, "", "0", "true", "typo"])
+def test_route_configuration_requires_explicit_free_tier_enablement(
+    tmp_path: Path, monkeypatch, flag
+) -> None:
+    if flag is None:
+        monkeypatch.delenv("AMORA_ENABLE_GROQ_STICKER_VISION", raising=False)
+    else:
+        monkeypatch.setenv("AMORA_ENABLE_GROQ_STICKER_VISION", flag)
+    monkeypatch.setenv("AMORA_BLOCK_GROQ_DIALOGUE_FALLBACK", "1")
     monkeypatch.setenv("AMORA_HOME", str(tmp_path / ".amora"))
     core = AmoraCore.bootstrap(clock=SimulatedClock())
     try:
@@ -158,8 +166,15 @@ def test_route_configuration_is_optional_and_secret_backed(tmp_path: Path, monke
         assert core.messaging.visual_enrichment.analyzer is None
 
         core.secrets.set("GROQ_API_KEY", "unit-test-groq-token")
+        assert configure_visual_analyzer(core) is False
+        assert core.messaging.visual_enrichment.analyzer is None
+
+        monkeypatch.setenv("AMORA_ENABLE_GROQ_STICKER_VISION", "1")
         assert configure_visual_analyzer(core) is True
         assert isinstance(core.messaging.visual_enrichment.analyzer, GroqQwenVisionAnalyzer)
+        monkeypatch.delenv("AMORA_ENABLE_GROQ_STICKER_VISION")
+        assert configure_visual_analyzer(core) is False
+        assert core.messaging.visual_enrichment.analyzer is None
     finally:
         core.close()
 
