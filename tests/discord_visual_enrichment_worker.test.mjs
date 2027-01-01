@@ -236,3 +236,24 @@ test('Lottie and failed temporal decoders defer without pretending to see any fr
   assert.equal(failedCore.calls.submit.length, 0);
   assert.equal(failedCore.calls.defer[0].payload.errorCode, 'TEMPORAL_SOURCE_INVALID');
 });
+
+test('413 submit is a deterministic transport rejection; defer exactly once and move on', async () => {
+  const rejected = work();
+  const other = work({ native_id: '234567890123456789', claim_token: 'other-claim-token-1234' });
+  const core = coreStub({
+    claimed: [rejected, other],
+    submitImpl: async (item) => {
+      if (item.native_id === rejected.native_id) {
+        throw Object.assign(new Error('body too large'), { status: 413, code: 'CORE_HTTP_413' });
+      }
+      return { status: 'enriched' };
+    },
+  });
+  const worker = new DiscordVisualEnrichmentWorker({ core, fetchMedia: mediaStub(), maxDrain: 2 });
+  assert.equal(await worker.drain(), 2);
+  assert.deepEqual(core.calls.submit.map(x => x.item.native_id), [rejected.native_id, other.native_id]);
+  assert.deepEqual(core.calls.defer, [{
+    item: rejected,
+    payload: { errorCode: 'CORE_VISUAL_CONTENT_TOO_LARGE', retryAfterSeconds: 21_600 },
+  }]);
+});
