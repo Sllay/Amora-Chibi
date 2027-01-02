@@ -14,14 +14,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pip-audit==2.10.1
-      - name: Test temporary Pillow exception guards
-        run: python -m unittest discover -s tests -p test_pillow_temporary_exception.py
-      - name: Audit all locked Core dependencies (temporary, exact advisory exception)
+      - name: Audit all locked Core dependencies (no exception)
         run: |
           mkdir -p reports
-          status=0
-          pip-audit -r deploy/python.lock --no-deps --disable-pip --progress-spinner off --format json --output reports/python-audit.json || status=$?
-          python tools/ci/pillow_temporary_exception.py --report reports/python-audit.json --audit-status "$status"
+          pip-audit -r deploy/python.lock --no-deps --disable-pip --progress-spinner off --format json --output reports/python-audit.json
       - name: Audit all locked Voice Worker dependencies (no exception)
         if: success() || failure()
         run: |

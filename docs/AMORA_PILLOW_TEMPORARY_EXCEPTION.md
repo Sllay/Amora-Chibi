@@ -7,3 +7,7 @@ Owner authorization relayed by Uriel on 31 December 2026: one advisory only, no 
 - No relaxation of Voice Worker dependency audit, Trivy HIGH/CRITICAL scan, or any other advisory. Auditor errors, incomplete reports, additional vulnerabilities, changed pin, expiry, or availability of the fixed release block the gate.
 - Deadline: 15 January 2027 UTC (exclusive). No automatic extension. CI also checks the official PyPI endpoint for 13.1.0 before accepting the exception.
 - Removal: upgrade and repin Pillow to a published fixed release, remove the temporary guard and test and restore the unmodified strict Core audit invocation; verify visual/regression tests and both security scanner jobs. Keep this decision record for audit history.
+
+## Closure — 2 January 2027
+
+The fixed Pillow 13.1.0 release is available on [PyPI](https://pypi.org/project/Pillow/13.1.0/) and listed as patched by the official advisory. The replacement lock and package floor require 13.1.0, the temporary guard and its tests are removed, and the strict Core dependency audit is restored without ignored advisories. This record is historical; it does not authorize any ongoing waiver.
